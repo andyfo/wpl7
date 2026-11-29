@@ -30,7 +30,11 @@ export async function backupOffsite(
     ctx.info('Nothing left to copy - every destination already has this backup.');
   }
   if (failed > 0) ctx.warn(`${failed} destination(s) failed and will be retried.`);
-  ctx.setResult({ backupId: ctx.payload.backupId, copied: ok, failed });
+  // Settings -> Backups, "Keep backups on the server too" off: once every copy is done, the backup
+  // leaves its server. This job is done with its files by now.
+  const leftServer = ok > 0 && (await s.offsite.removeLocalOnceCopied(ctx.payload.backupId, [ctx.jobId]));
+  if (leftServer) ctx.info('Removed from the server: its remote copies are done, and "Keep backups on the server too" is off.');
+  ctx.setResult({ backupId: ctx.payload.backupId, copied: ok, failed, ...(leftServer ? { leftServer } : {}) });
 }
 
 // ---------------------------------------------------------------------------

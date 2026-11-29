@@ -1,4 +1,4 @@
-// @docs backups/delete-old, security/privacy, servers/resources, sites/move
+// @docs backups/delete-old, backups/offsite, security/privacy, servers/resources, sites/move
 import dns from 'node:dns/promises';
 import { and, eq, inArray, lt, sql } from 'drizzle-orm';
 import { batches, jobs, moveCleanups, serverStats, sessions, siteStats } from '../db/schema.js';
@@ -75,9 +75,21 @@ export async function runHousekeeping(
   }
   checkCanceled();
 
-  // After the local prune, never before: an offsite copy is what allows a local file to
-  // be dropped, so removing it first would turn a pruned backup into a deleted one.
-  const purged = await s.offsite.applyRetention().catch((err: unknown) => {
+  // "Keep backups on the server too" off: the ones whose remote copies are all done leave their
+  // server. Each upload does this for its own backup; this catches the ones from before the setting
+  // was switched off, or that a job was using then.
+  if (s.settings.get('backupKeepLocal') === false) {
+    const left = await s.offsite.removeAllLocalOnceCopied({ checkCanceled });
+    result.backupsLeftServer = left;
+    if (left > 0) log.info(`Backups on the server: removed the files of ${left} backup(s) whose remote copies are done`);
+    checkCanceled();
+  }
+
+  // After the local prune, never before: a copy goes only once its backup has left the server, so
+  // the server's retention goes first. As on the server unless Settings -> Backups says otherwise.
+  // A copy that cannot be removed stays, and says why here.
+  const copyLog = { info: () => undefined, warn: (m: string) => log.warn(m), error: (m: string) => log.warn(m) };
+  const purged = await s.offsite.applyRetention(s.offsite.retention(), copyLog).catch((err: unknown) => {
     log.warn(`Offsite retention failed: ${errorText(err)}`);
     return 0;
   });

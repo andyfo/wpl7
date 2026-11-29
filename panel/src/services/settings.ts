@@ -23,6 +23,21 @@ export interface PanelSettings {
   /** The same for the panel's own database backups. 0 = never. */
   panelBackupKeepDays: number;
   /**
+   * Whether a backup keeps its files on its server once every remote copy of it is done. False =
+   * they are removed then, and the backup is listed as remote only (OffsiteService.removeLocalOnceCopied).
+   */
+  backupKeepLocal: boolean;
+  /**
+   * The remote copies' retention, kept by OffsiteService.applyRetention at every destination the
+   * panel prunes: scheduled backups and panel snapshots kept per site, 0 = every one; and the
+   * days a site's or the panel's backups are kept, 0 = not by age. Null = as on the server:
+   * `backupRetention`, and the backup's own keep period (`backupKeepDays`, a site's own, or
+   * `panelBackupKeepDays`).
+   */
+  remoteBackupRetention: number | null;
+  remoteBackupKeepDays: number | null;
+  remotePanelBackupKeepDays: number | null;
+  /**
    * Whether an update backs a site up first: always, never, or `ask` whoever starts it. A site can
    * say otherwise (`sites.backup_before_updates`). Schedules have a switch of their own.
    */
@@ -178,6 +193,10 @@ const KEY_MAP: Record<keyof PanelSettings, string> = {
   backupRetention: 'backup.retention',
   backupKeepDays: 'backup.keepDays',
   panelBackupKeepDays: 'backup.panelKeepDays',
+  backupKeepLocal: 'backup.keepLocal',
+  remoteBackupRetention: 'backup.remoteRetention',
+  remoteBackupKeepDays: 'backup.remoteKeepDays',
+  remotePanelBackupKeepDays: 'backup.remotePanelKeepDays',
   backupBeforeUpdates: 'backup.beforeUpdates',
   monitorUptimeIntervalSec: 'monitor.uptimeIntervalSec',
   monitorStatsIntervalSec: 'monitor.statsIntervalSec',

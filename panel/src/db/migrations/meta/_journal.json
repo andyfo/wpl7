@@ -253,6 +253,13 @@
       "when": 1795278529130,
       "tag": "0035_site_groups",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "6",
+      "when": 1795975047571,
+      "tag": "0036_remote_backup_retention",
+      "breakpoints": true
     }
   ]
 }

@@ -14,7 +14,9 @@ import {
 } from '../../src/db/schema.js';
 import { hostExec } from '../../src/lib/exec.js';
 import { JobContext } from '../../src/jobs/context.js';
-import { panelSnapshot } from '../../src/jobs/handlers/offsite.js';
+import { backupOffsite, panelSnapshot } from '../../src/jobs/handlers/offsite.js';
+import type { RemoteRetention } from '../../src/services/offsite.js';
+import { runHousekeeping } from '../../src/services/housekeeping.js';
 import type { EphemeralOpts, RunResult } from '../../src/services/docker.js';
 import { sitePaths } from '../../src/services/siteSpec.js';
 import { makeWorld, type TestWorld } from '../helpers.js';
@@ -54,6 +56,13 @@ const addDestination = (w: TestWorld, patch: Partial<Parameters<TestWorld['offsi
     secrets: { secretAccessKey: 'sekrit' },
     ...patch,
   });
+
+/** A remote retention of the newest `count` per site, and none by age. */
+const keepCopies = (count: number): RemoteRetention => ({ count, daysFor: () => 0, shortestDays: Infinity });
+/** One of every backup's days old, and no count. */
+const keepDays = (days: number): RemoteRetention => ({ count: 0, daysFor: () => days, shortestDays: days });
+
+const DAY = 24 * 3600_000;
 
 const copiesOf = (w: TestWorld, backupId: number) =>
   w.db.select().from(backupCopies).where(eq(backupCopies.backupId, backupId)).all();
@@ -354,15 +363,17 @@ describe('retention and deletion', () => {
   it('offsite retention purges the oldest extras, per site', async () => {
     const w = await makeWorld({ exec: hostExec });
     const site = makeSite(w);
-    const dest = addDestination(w, { retentionScheduled: 2 });
+    const dest = addDestination(w);
     const made: BackupRow[] = [];
     for (let i = 0; i < 4; i++) {
       made.push(await w.core.backup.create(site, 'scheduled', {}));
       await new Promise((r) => setTimeout(r, 5));
     }
     for (const b of made) seedCompleteCopy(w, b, dest, b.createdAt);
+    // Past the server's retention: the files went, the copies are what is left.
+    for (const b of made.slice(0, 2)) await w.core.backup.removeLocalFiles(b);
 
-    expect(await w.offsite.applyRetention()).toBe(2);
+    expect(await w.offsite.applyRetention(keepCopies(2))).toBe(2);
     const purges = rcloneCalls(w).filter((c) => c.argv.includes(' purge '));
     expect(purges).toHaveLength(2);
     // The two oldest go; the two newest stay.
@@ -377,12 +388,13 @@ describe('retention and deletion', () => {
   it('never deletes anything at a destination whose provider owns retention', async () => {
     const w = await makeWorld({ exec: hostExec });
     const site = makeSite(w);
-    const dest = addDestination(w, { retentionScheduled: 1, retentionMode: 'external' });
+    const dest = addDestination(w, { retentionMode: 'external' });
     for (let i = 0; i < 3; i++) {
       seedCompleteCopy(w, await w.core.backup.create(site, 'scheduled', {}), dest);
       await new Promise((r) => setTimeout(r, 5));
     }
-    expect(await w.offsite.applyRetention()).toBe(0);
+    for (const b of w.db.select().from(backups).all()) await w.core.backup.removeLocalFiles(b);
+    expect(await w.offsite.applyRetention({ count: 1, daysFor: () => 1, shortestDays: 1 }, undefined, Date.now() + 10 * DAY)).toBe(0);
     expect(rcloneCalls(w).filter((c) => c.argv.includes(' purge '))).toHaveLength(0);
     expect(w.db.select().from(backupCopies).all()).toHaveLength(3);
   });
@@ -435,6 +447,349 @@ describe('retention and deletion', () => {
     await w.offsite.purgeCopies([copy]);
     expect(w.offsite.dropEmptyBackups()).toBe(1);
     expect(w.db.select().from(backups).all()).toHaveLength(0);
+  });
+});
+
+describe('remote retention', () => {
+  /** A copy of `backup` at `dest`, complete unless `patch` says otherwise. */
+  const copyAt = (w: TestWorld, backup: BackupRow, dest: BackupDestinationRow, patch: Partial<typeof backupCopies.$inferInsert> = {}) =>
+    w.db
+      .insert(backupCopies)
+      .values({
+        backupId: backup.id,
+        destinationId: dest.id,
+        status: 'complete',
+        remotePath: `b/panel.example.com/${backup.siteSlug}/${path.basename(backup.path)}`,
+        completedAt: backup.createdAt,
+        createdAt: backup.createdAt,
+        ...patch,
+      })
+      .returning()
+      .get();
+  /** `n` backups of the site, oldest first, the oldest `n` days old, a day apart. */
+  const dailyBackups = async (w: TestWorld, site: SiteRow, n: number, type: 'scheduled' | 'manual' = 'scheduled') => {
+    const made: BackupRow[] = [];
+    for (let i = 0; i < n; i++) {
+      const b = await w.core.backup.create(site, type, {});
+      const createdAt = Date.now() - (n - i) * DAY;
+      w.db.update(backups).set({ createdAt }).where(eq(backups.id, b.id)).run();
+      made.push({ ...b, createdAt });
+    }
+    return made;
+  };
+  /** As the server's retention leaves a backup it took the files of: listed as remote only. */
+  const offServer = async (w: TestWorld, ...made: BackupRow[]) => {
+    for (const b of made) await w.core.backup.removeLocalFiles(b);
+  };
+  const copiedIds = (w: TestWorld) => w.db.select().from(backupCopies).all().map((c) => c.backupId).sort((a, b) => a - b);
+  const rowIds = (w: TestWorld) => w.db.select().from(backups).all().map((r) => r.id).sort((a, b) => a - b);
+
+  it("purges the copies of backups past their site's newest N, only once the files have left the server", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    const dest = addDestination(w);
+    const [b1, b2, b3, b4] = await dailyBackups(w, site, 4);
+    for (const b of [b1!, b2!, b3!, b4!]) copyAt(w, b, dest);
+    await offServer(w, b1!, b2!);
+
+    // b3 is past the newest 1 as well, but still on its server: its copy stays, and is not made again.
+    expect(await w.offsite.applyRetention(keepCopies(1))).toBe(2);
+    expect(copiedIds(w)).toEqual([b3!.id, b4!.id]);
+    // The two remote only ones are gone with their last copy.
+    expect(rowIds(w)).toEqual([b3!.id, b4!.id]);
+    expect(w.offsite.tick().created).toBe(0);
+  });
+
+  it('keeps the newest copy each site has at a destination, a deleted site\'s too', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const old = makeSite(w, 'shop');
+    const dest = addDestination(w);
+    const [o1, o2] = await dailyBackups(w, old, 2);
+    copyAt(w, o1!, dest);
+    copyAt(w, o2!, dest);
+    await offServer(w, o1!, o2!);
+    // The site is deleted, and a new one takes its name and two backups of its own.
+    w.db.delete(sites).where(eq(sites.id, old.id)).run();
+    const site = makeSite(w, 'shop');
+    const [n1, n2] = await dailyBackups(w, site, 2);
+    copyAt(w, n1!, dest);
+    copyAt(w, n2!, dest);
+
+    expect(await w.offsite.applyRetention(keepCopies(2))).toBe(1);
+    expect(copiedIds(w)).toEqual([o2!.id, n1!.id, n2!.id]);
+  });
+
+  it('purges copies past their keep period, but for the newest complete one of each site there', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    const dest = addDestination(w);
+    const [b1, b2, b3] = await dailyBackups(w, site, 3);
+    copyAt(w, b1!, dest);
+    copyAt(w, b2!, dest);
+    copyAt(w, b3!, dest, { status: 'failed', nextAttemptAt: null });
+    await offServer(w, b1!, b2!, b3!);
+
+    expect(await w.offsite.applyRetention(keepDays(0.5))).toBe(1);
+    expect(w.db.select().from(backupCopies).where(eq(backupCopies.status, 'complete')).all().map((c) => c.backupId)).toEqual([b2!.id]);
+  });
+
+  it("keeps manual and final backups' copies, whatever their age", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    const dest = addDestination(w);
+    const [manual] = await dailyBackups(w, site, 1, 'manual');
+    const [, newer] = await dailyBackups(w, site, 2);
+    copyAt(w, manual!, dest);
+    copyAt(w, newer!, dest);
+    await offServer(w, manual!);
+    expect(await w.offsite.applyRetention({ count: 1, daysFor: () => 0.5, shortestDays: 0.5 })).toBe(0);
+    expect(copiedIds(w)).toEqual([manual!.id, newer!.id].sort((a, b) => a - b));
+  });
+
+  it('leaves a copy alone while it is fetched back, or its backup is being deleted', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    const dest = addDestination(w);
+    const [b1, b2, b3] = await dailyBackups(w, site, 3);
+    for (const b of [b1!, b2!, b3!]) copyAt(w, b, dest);
+    await offServer(w, b1!, b2!);
+    w.worker.enqueue('backup.fetch', { backupId: b1!.id, destinationId: dest.id }, undefined, { lane: 'offsite:1' });
+    w.worker.enqueue('backup.delete', { backupIds: [b2!.id] }, undefined, { lane: 'backup-delete' });
+
+    expect(await w.offsite.applyRetention(keepCopies(1))).toBe(0);
+    expect(copiedIds(w)).toEqual([b1!.id, b2!.id, b3!.id]);
+  });
+});
+
+describe('Settings -> Backups, for the remote copies', () => {
+  const log = { info: () => undefined, warn: () => undefined };
+  const copyAt = (w: TestWorld, backup: BackupRow, dest: BackupDestinationRow, status = 'complete') =>
+    w.db
+      .insert(backupCopies)
+      .values({
+        backupId: backup.id,
+        destinationId: dest.id,
+        status,
+        remotePath: `b/panel.example.com/${backup.siteSlug}/${path.basename(backup.path)}`,
+        completedAt: status === 'complete' ? Date.now() : null,
+        createdAt: Date.now(),
+      })
+      .returning()
+      .get();
+  const fourCopied = async (w: TestWorld) => {
+    const site = makeSite(w);
+    const dest = addDestination(w);
+    const made: BackupRow[] = [];
+    for (let i = 0; i < 4; i++) {
+      made.push(await w.core.backup.create(site, 'scheduled', {}));
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    for (const b of made) copyAt(w, b, dest);
+    return { site, dest, made };
+  };
+  const rowOf = (w: TestWorld, id: number) => w.db.select().from(backups).where(eq(backups.id, id)).get();
+  const removeOnce = (w: TestWorld, id: number) => w.offsite.removeLocalOnceCopied(id);
+
+  it('keeps remote copies as on the server when nothing is set: no backup is left remote only', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const { made } = await fourCopied(w);
+    w.deps.settings.update({ backupRetention: 2 });
+
+    await runHousekeeping(w.core, log);
+    expect(w.db.select().from(backups).all().map((r) => [r.id, r.filesPresent])).toEqual([
+      [made[2]!.id, 1],
+      [made[3]!.id, 1],
+    ]);
+    expect(w.db.select().from(backupCopies).all().map((c) => c.backupId).sort((a, b) => a - b)).toEqual([made[2]!.id, made[3]!.id]);
+  });
+
+  it('keeps them for longer when the remote copies have a count of their own', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const { made } = await fourCopied(w);
+    w.deps.settings.update({ backupRetention: 2, remoteBackupRetention: 3 });
+
+    await runHousekeeping(w.core, log);
+    expect(rowOf(w, made[0]!.id)).toBeUndefined();
+    expect(rowOf(w, made[1]!.id)!.filesPresent).toBe(0); // remote only
+    expect(rowOf(w, made[2]!.id)!.filesPresent).toBe(1);
+    expect(w.db.select().from(backupCopies).all()).toHaveLength(3);
+  });
+
+  it('keeps a copy while its backup is on the server, however short the remote values', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const { made } = await fourCopied(w);
+    w.deps.settings.update({ backupRetention: 10, remoteBackupRetention: 1 });
+
+    expect((await runHousekeeping(w.core, log)).offsiteCopiesPurged).toBe(0);
+    expect(w.db.select().from(backupCopies).all()).toHaveLength(4);
+    // And nothing to make again the next minute.
+    expect(w.offsite.tick().created).toBe(0);
+    expect(made.map((b) => rowOf(w, b.id)!.filesPresent)).toEqual([1, 1, 1, 1]);
+  });
+
+  it("follows a site's own keep period, unless the remote copies have one of their own", async () => {
+    for (const remoteBackupKeepDays of [null, 30]) {
+      const w = await makeWorld({ exec: hostExec });
+      const site = makeSite(w);
+      const dest = addDestination(w);
+      const old = await w.core.backup.create(site, 'scheduled', {});
+      w.db.update(backups).set({ createdAt: Date.now() - 10 * DAY }).where(eq(backups.id, old.id)).run();
+      const newest = await w.core.backup.create(site, 'scheduled', {});
+      copyAt(w, old, dest);
+      copyAt(w, newest, dest);
+      w.db.update(sites).set({ backupKeepDays: 7 }).where(eq(sites.id, site.id)).run();
+      w.deps.settings.update({ backupKeepDays: 60, remoteBackupKeepDays });
+
+      await runHousekeeping(w.core, log);
+      // Past the site's 7 days on the server either way; at the destination, gone with it, or kept
+      // for the remote copies' own 30 days.
+      if (remoteBackupKeepDays === null) expect(rowOf(w, old.id)).toBeUndefined();
+      else expect(rowOf(w, old.id)!.filesPresent).toBe(0);
+      expect(rowOf(w, newest.id)!.filesPresent).toBe(1);
+    }
+  });
+
+  it('keeps the files after the upload by default, and removes them once copied with the switch off', async () => {
+    for (const keepLocal of [true, false]) {
+      const w = await makeWorld({ exec: hostExec });
+      const site = makeSite(w);
+      addDestination(w);
+      const backup = await w.core.backup.create(site, 'scheduled', {});
+      if (!keepLocal) w.deps.settings.update({ backupKeepLocal: false });
+      w.offsite.tick();
+      const job = w.db.select().from(jobs).where(eq(jobs.type, 'backup.offsite')).get()!;
+
+      await backupOffsite(new JobContext(job.id, { backupId: backup.id }, w.db) as never, w.core);
+      expect(copiesOf(w, backup.id)[0]!.status).toBe('complete');
+      expect(rowOf(w, backup.id)!.filesPresent).toBe(keepLocal ? 1 : 0);
+      expect(fs.existsSync(backup.path)).toBe(keepLocal);
+    }
+  });
+
+  it('removes them only once every copy is done, and not during a download or after a fetch back', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const site = makeSite(w);
+    const one = addDestination(w);
+    const two = addDestination(w, { name: 'second' });
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    await w.core.backup.create(site, 'scheduled', {}); // a newer one: this is not the site's newest
+    copyAt(w, backup, one);
+    const second = copyAt(w, backup, two, 'pending');
+
+    for (const patch of [{ status: 'pending' }, { status: 'failed', nextAttemptAt: Date.now() + 60_000 }, { status: 'failed', nextAttemptAt: null }]) {
+      w.db.update(backupCopies).set(patch).where(eq(backupCopies.id, second.id)).run();
+      expect(await removeOnce(w, backup.id)).toBe(false);
+    }
+    w.db.update(backupCopies).set({ status: 'complete', nextAttemptAt: null }).where(eq(backupCopies.id, second.id)).run();
+    const reading = w.core.backup.startReading(backup.id);
+    expect(await removeOnce(w, backup.id)).toBe(false);
+    reading();
+    w.db
+      .insert(jobs)
+      .values({ type: 'backup.fetch', payload: JSON.stringify({ backupId: backup.id, destinationId: one.id }), status: 'succeeded', createdAt: Date.now(), finishedAt: Date.now() })
+      .run();
+    expect(await removeOnce(w, backup.id)).toBe(false);
+    expect(fs.existsSync(backup.path)).toBe(true);
+
+    w.db.delete(jobs).where(eq(jobs.type, 'backup.fetch')).run();
+    expect(await removeOnce(w, backup.id)).toBe(true);
+    expect(fs.existsSync(backup.path)).toBe(false);
+  });
+
+  it('waits for a destination that takes the backup and has no copy of it yet', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const site = makeSite(w);
+    const one = addDestination(w);
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    await w.core.backup.create(site, 'scheduled', {});
+    copyAt(w, backup, one);
+    // Added since, to copy every backup there is: its turn comes first.
+    const added = addDestination(w, { name: 'added', backfill: 'all' });
+    expect(await removeOnce(w, backup.id)).toBe(false);
+    // Paused, it takes nothing.
+    w.offsite.update(added.id, { enabled: false });
+    expect(await removeOnce(w, backup.id)).toBe(true);
+  });
+
+  it("keeps the panel's snapshots, and a site's newest when its only copies are where the provider decides", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const dest = addDestination(w, { retentionMode: 'external' });
+    const job = w.worker.enqueue('panel.snapshot', {}, undefined, { serverId: 1 });
+    await panelSnapshot(new JobContext(job.id, {}, w.db) as never, w.core);
+    const snapshot = w.db.select().from(backups).where(eq(backups.type, 'panel')).get()!;
+    w.db.delete(backupCopies).run(); // the snapshot's own kick made a pending one
+    copyAt(w, snapshot, dest);
+    expect(await removeOnce(w, snapshot.id)).toBe(false);
+
+    const site = makeSite(w);
+    const first = await w.core.backup.create(site, 'scheduled', {});
+    copyAt(w, first, dest);
+    expect(await removeOnce(w, first.id)).toBe(false);
+    await w.core.backup.create(site, 'scheduled', {});
+    expect(await removeOnce(w, first.id)).toBe(true);
+  });
+
+  it('has housekeeping remove the ones copied before the switch went off', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const { made } = await fourCopied(w);
+    const waiting = await w.core.backup.create(w.db.select().from(sites).get()!, 'scheduled', {});
+    w.offsite.tick(); // a pending copy for the newest
+    w.deps.settings.update({ backupKeepLocal: false, backupRetention: 10 });
+
+    const result = await runHousekeeping(w.core, log);
+    expect(result.backupsLeftServer).toBe(4);
+    expect(made.map((b) => rowOf(w, b.id)!.filesPresent)).toEqual([0, 0, 0, 0]);
+    expect(rowOf(w, waiting.id)!.filesPresent).toBe(1);
+  });
+
+  it('reads an upload back where the destination keeps no checksums, once its files are to leave the server', async () => {
+    for (const keepLocal of [true, false]) {
+      const w = await makeWorld({ exec: hostExec });
+      w.deps.settings.update({ backupKeepLocal: keepLocal });
+      const site = makeSite(w);
+      addDestination(w, {
+        provider: 'ftp',
+        config: { host: 'ftp.example.com', port: '21', user: 'backup', tls: 'explicit', path: 'backups' },
+        secrets: { pass: 'sekrit' },
+      });
+      const backup = await w.core.backup.create(site, 'scheduled', {});
+      w.offsite.tick();
+      await w.offsite.uploadBackup(backup.id);
+      const check = rcloneCalls(w).find((c) => / check /.test(c.argv))!;
+      expect(check.argv.includes('--download')).toBe(!keepLocal);
+    }
+  });
+
+  it('counts the backups a destination is the only place of', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const { dest, made } = await fourCopied(w);
+    const other = addDestination(w, { name: 'other' });
+    copyAt(w, made[1]!, other);
+    for (const b of made.slice(0, 2)) await w.core.backup.removeLocalFiles(b);
+    expect(w.offsite.toDto(w.offsite.byId(dest.id)).stats.onlyHere).toBe(1);
+  });
+});
+
+describe('downloads and retention', () => {
+  it('leaves a backup alone while a download reads it', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    const dest = addDestination(w);
+    const old = await w.core.backup.create(site, 'scheduled', {});
+    await new Promise((r) => setTimeout(r, 5));
+    await w.core.backup.create(site, 'scheduled', {});
+    w.db
+      .insert(backupCopies)
+      .values({ backupId: old.id, destinationId: dest.id, status: 'complete', remotePath: 'b/x', completedAt: Date.now(), createdAt: Date.now() })
+      .run();
+
+    const done = w.core.backup.startReading(old.id);
+    expect(await w.core.backup.prune(1)).toEqual({ deleted: 0, offsiteOnly: 0 });
+    done();
+    expect(await w.core.backup.prune(1)).toEqual({ deleted: 0, offsiteOnly: 1 });
   });
 });
 
@@ -819,7 +1174,7 @@ describe('encryption', () => {
     const w = await makeWorld({ exec: hostExec });
     const dest = encrypted(w);
     const before = w.offsite.revealCrypt(dest.id);
-    w.offsite.update(dest.id, { retentionScheduled: 90, cryptPassword: 'try-to-change-me', cryptSalt: 'and-this' });
+    w.offsite.update(dest.id, { bwlimit: '2M', cryptPassword: 'try-to-change-me', cryptSalt: 'and-this' });
     expect(w.offsite.revealCrypt(dest.id)).toEqual(before);
   });
 

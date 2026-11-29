@@ -250,6 +250,9 @@ export function registerBackupRoutes(app: FastifyInstance, deps: AppDeps): void 
       throw conflict('This backup exists only at a remote destination; fetch it back first');
     }
     const handle = deps.backup.handleForBackup(backup);
+    // Counted as being read until the response is over: retention leaves its files alone meanwhile.
+    const done = deps.backup.startReading(backup.id);
+    reply.raw.on('close', done);
     const part = req.query.part;
     if (part) {
       // One half of a site's backup, as a file a person restores by hand: the files for FTP, the

@@ -501,4 +501,27 @@ describe('PUT /api/settings: how long backups are kept', () => {
       expect((await settings(payload)).statusCode, JSON.stringify(payload)).toBe(400);
     }
   });
+
+  it('keeps remote copies as on the server, and the server its files, until told otherwise', async () => {
+    const ctx = await authedApp();
+    const settings = async (payload: unknown) =>
+      ctx.app.inject({ method: 'PUT', url: '/api/settings', headers: ctx.headers, payload });
+    const before = await ctx.app.inject({ method: 'GET', url: '/api/settings', headers: ctx.headers });
+    expect(before.json().settings).toMatchObject({
+      backupKeepLocal: true,
+      remoteBackupRetention: null,
+      remoteBackupKeepDays: null,
+      remotePanelBackupKeepDays: null,
+    });
+
+    const set = await settings({ backupKeepLocal: false, remoteBackupRetention: 0, remoteBackupKeepDays: 365, remotePanelBackupKeepDays: 90 });
+    expect(set.statusCode, set.body).toBe(200);
+    expect(set.json().settings).toMatchObject({ backupKeepLocal: false, remoteBackupRetention: 0, remoteBackupKeepDays: 365, remotePanelBackupKeepDays: 90 });
+    // null is "as on the server" again.
+    const cleared = await settings({ remoteBackupRetention: null, remoteBackupKeepDays: null });
+    expect(cleared.json().settings).toMatchObject({ remoteBackupRetention: null, remoteBackupKeepDays: null, remotePanelBackupKeepDays: 90 });
+    for (const payload of [{ remoteBackupRetention: -1 }, { remoteBackupRetention: 10_001 }, { remoteBackupKeepDays: 3651 }, { backupKeepLocal: 'no' }]) {
+      expect((await settings(payload)).statusCode, JSON.stringify(payload)).toBe(400);
+    }
+  });
 });

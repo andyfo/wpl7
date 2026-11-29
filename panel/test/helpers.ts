@@ -1789,7 +1789,7 @@ export async function makeWorld(
   dnsAccount.onChange = () => void traefikDns.kickAll();
   // No settle: the fake relay has logged the test message by the time sendmail returns.
   const mail = new MailService(db, config, servers, settings, log, opts.resolver, dns, 0);
-  const offsite = new OffsiteService(db, config, servers, backup, mail, log);
+  const offsite = new OffsiteService(db, config, servers, backup, mail, log, settings);
   // No host SSH in tests: server 1's own exec port is the panel, which is what a dev-mode
   // (uncontainerized) panel looks like anyway.
   const storage = new StorageService(db, config, servers, backup, log, null);

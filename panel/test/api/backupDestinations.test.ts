@@ -119,10 +119,10 @@ describe('backup destinations API', () => {
       method: 'PATCH',
       url: `/api/backup-destinations/${created.id}`,
       headers,
-      payload: { config: { bucket: 'other' }, retentionScheduled: 90 },
+      payload: { config: { bucket: 'other' }, bwlimit: '2M' },
     });
     expect(patched.statusCode).toBe(200);
-    expect(patched.json()).toMatchObject({ retentionScheduled: 90, secretsSet: ['secretAccessKey'] });
+    expect(patched.json()).toMatchObject({ bwlimit: '2M', secretsSet: ['secretAccessKey'] });
     expect(patched.json().config.bucket).toBe('other');
     expect(world.offsite.secretsOf(world.offsite.byId(created.id)).secretAccessKey).toBe('sekrit');
 
@@ -134,6 +134,18 @@ describe('backup destinations API', () => {
       payload: { secrets: { secretAccessKey: '' } },
     });
     expect(cleared.statusCode).toBe(400);
+  });
+
+  it('refuses a count of its own: the remote copies are kept as Settings says', async () => {
+    const { app, headers } = await authedApp();
+    const created = await app.inject({ method: 'POST', url: '/api/backup-destinations', headers, payload: { ...S3, retentionScheduled: 365 } });
+    expect(created.statusCode).toBe(400);
+    expect(created.json().error.message).toMatch(/remoteBackupRetention/);
+
+    const made = (await app.inject({ method: 'POST', url: '/api/backup-destinations', headers, payload: S3 })).json();
+    expect(made).not.toHaveProperty('retentionScheduled');
+    const patched = await app.inject({ method: 'PATCH', url: `/api/backup-destinations/${made.id}`, headers, payload: { retentionScheduled: 90 } });
+    expect(patched.statusCode).toBe(400);
   });
 
   it('refuses to change the provider of an existing destination', async () => {

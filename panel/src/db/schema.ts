@@ -271,11 +271,17 @@ export const backupDestinations = sqliteTable('backup_destinations', {
   copyTypes: text('copy_types').notNull(),
   /** Only backups created at or after this are eligible - how backfill is controlled. */
   copyFromTs: integer('copy_from_ts').notNull(),
-  /** Scheduled backups kept per site at this destination; 0 = keep every one. */
+  /**
+   * No longer read or written: how long copies are kept is set for every destination in Settings ->
+   * Backups (migration 0036 took this count over). Kept for a panel taken back to an older version,
+   * which reads it as the scheduled backups kept per site here, 0 = every one.
+   */
   retentionScheduled: integer('retention_scheduled').notNull().default(30),
   /**
-   * 'panel' = the panel prunes old copies. 'external' = it never deletes anything here,
-   * for buckets with lifecycle rules, Object Lock, or a key without Delete.
+   * 'panel' = the panel prunes old copies, as the remote retention in Settings -> Backups says
+   * (`backup.remoteRetention`, `backup.remoteKeepDays`, `backup.remotePanelKeepDays`). 'external' =
+   * it never deletes anything here, for buckets with lifecycle rules, Object Lock, or a key
+   * without Delete.
    */
   retentionMode: text('retention_mode').notNull().default('panel'),
   /** rclone --bwlimit syntax, timetables included ("08:00,1M 20:00,off"). NULL = no limit. */

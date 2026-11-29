@@ -1,7 +1,7 @@
 // @docs backups/offsite, help/troubleshooting, reference/manual-recovery
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, lt, ne, sql } from 'drizzle-orm';
 import type { Db } from '../db/index.js';
 import {
   backupCopies,
@@ -31,7 +31,8 @@ import { badRequest, conflict, notFound } from '../lib/errors.js';
 import { shellQuote } from '../servers/sshExec.js';
 import type { ServerHandle, ServerRegistry } from '../servers/registry.js';
 import type { JobWorker } from '../jobs/worker.js';
-import { PRUNED_BACKUP_TYPES, type BackupService, type LogFn } from './backup.js';
+import { EXPIRING_BACKUP_TYPES, PRUNED_BACKUP_TYPES, type BackupService, type LogFn } from './backup.js';
+import type { SettingsService } from './settings.js';
 import type { MailService } from './mail.js';
 import type { Logger } from './index.js';
 
@@ -42,6 +43,14 @@ const MAX_ENQUEUE_PER_TICK = 20;
 /** Backups examined per destination per tick. */
 const MAX_CANDIDATES_PER_TICK = 500;
 const ALERT_INTERVAL_MS = 24 * 3600_000;
+const DAY_MS = 24 * 3600_000;
+
+/**
+ * Whether rclone can only compare sizes at this kind of destination: FTP, and WebDAV but for
+ * Nextcloud's and ownCloud's, keep no checksum of what they store.
+ */
+const checksSizeOnly = (provider: string, config: Record<string, string>): boolean =>
+  provider === 'ftp' || (provider === 'webdav' && !['nextcloud', 'owncloud'].includes(config.vendor ?? ''));
 
 export const offsiteLane = (serverId: number) => `offsite:${serverId}`;
 
@@ -55,7 +64,6 @@ export interface DestinationInput {
   secrets: Record<string, string>;
   enabled?: boolean;
   copyTypes?: readonly string[];
-  retentionScheduled?: number;
   retentionMode?: string;
   bwlimit?: string;
   /** 'crypt' encrypts everything before it leaves the server; 'none' (default) does not. */
@@ -63,6 +71,20 @@ export interface DestinationInput {
   /** Supply both to adopt an existing passphrase; omit them and the panel mints one. */
   cryptPassword?: string;
   cryptSalt?: string;
+}
+
+/**
+ * How long remote copies are kept (OffsiteService.applyRetention). retention() gives getters, read
+ * as each site and each copy is reached: a setting changed while the run is going counts from the
+ * next one on.
+ */
+export interface RemoteRetention {
+  /** The newest this many scheduled backups and panel snapshots of each site keep their copies; 0 = every one. */
+  readonly count: number;
+  /** After how many days this backup's copies go; 0 = not by age. */
+  daysFor(backup: BackupRow): number;
+  /** The shortest period daysFor gives any backup, above 0; Infinity when none goes by age. */
+  readonly shortestDays: number;
 }
 
 /** A job-shaped logger; the reconciler and the API pass a no-op. */
@@ -98,6 +120,7 @@ export class OffsiteService {
     private readonly backup: BackupService,
     private readonly mail: MailService,
     private readonly log: Logger,
+    private readonly settings: SettingsService,
   ) {}
 
   /**
@@ -178,7 +201,6 @@ export class OffsiteService {
         // 'all' reaches back to the beginning; 'none' and 'latest' start from now, and
         // 'latest' seeds one copy row per site below so today's backup still goes up.
         copyFromTs: backfill === 'all' ? 0 : now,
-        retentionScheduled: input.retentionScheduled ?? 30,
         retentionMode: input.retentionMode ?? 'panel',
         bwlimit: input.bwlimit || null,
         encryption: crypt ? 'crypt' : 'none',
@@ -232,7 +254,6 @@ export class OffsiteService {
         ...(patch.name !== undefined ? { name: patch.name } : {}),
         ...(patch.enabled !== undefined ? { enabled: patch.enabled ? 1 : 0 } : {}),
         ...(patch.copyTypes !== undefined ? { copyTypes: JSON.stringify(patch.copyTypes) } : {}),
-        ...(patch.retentionScheduled !== undefined ? { retentionScheduled: patch.retentionScheduled } : {}),
         ...(patch.retentionMode !== undefined ? { retentionMode: patch.retentionMode } : {}),
         ...(patch.bwlimit !== undefined ? { bwlimit: patch.bwlimit || null } : {}),
         ...(crypt !== undefined
@@ -491,9 +512,7 @@ export class OffsiteService {
 
   /** Drop copy rows that never completed; used when the local source goes away. */
   dropIncompleteCopies(backupId: number): number {
-    const doomed = this.copiesOf(backupId).filter((c) => c.status !== 'complete');
-    for (const copy of doomed) this.db.delete(backupCopies).where(eq(backupCopies.id, copy.id)).run();
-    return doomed.length;
+    return this.backup.dropIncompleteCopies(backupId);
   }
 
   // ------------------------------------------------------------------ transfers
@@ -590,7 +609,12 @@ export class OffsiteService {
     // and compares that, which is a real comparison rather than the size-only fallback a
     // plain `check` degrades to when the far side has no usable hash.
     const verb = dest.encryption === 'crypt' ? 'cryptcheck' : 'check';
-    await this.rclone(handle, dest, [verb, '/data', remote.target, '--one-way'], {
+    // Where the files leave the server once copied (backup.keepLocal), a backend whose objects carry
+    // no hash rclone can compare is checked by reading the copy back: a size alone is not enough to
+    // delete the only other copy on.
+    const readBack = verb === 'check' && checksSizeOnly(dest.provider, this.configOf(dest)) && this.settings.get('backupKeepLocal') === false && backup.type !== 'panel';
+    if (readBack) ctx.info('Reading the copy back to compare it: this destination keeps no checksums.');
+    await this.rclone(handle, dest, [verb, '/data', remote.target, '--one-way', ...(readBack ? ['--download'] : [])], {
       binds: [`${this.backup.backupDir(backup)}:/data:ro`],
       timeoutMs: 2 * 3600_000,
       what: `verify at ${dest.name}`,
@@ -812,39 +836,230 @@ export class OffsiteService {
   // ------------------------------------------------------------------ retention
 
   /**
-   * Per-destination retention, applied after the local prune. Each destination keeps its
-   * own count of scheduled backups per site, which is the point of having one: a week
-   * locally and a year in the bucket is a sensible shape, and only works if the two
-   * retentions are independent.
+   * The remote retention Settings -> Backups sets: the remote copies' own values, or the server's
+   * where they are left empty - `backup.retention`, and each backup's own keep period
+   * (BackupService.keepDaysOf).
    */
-  async applyRetention(ctx: CopyLog = silentLog): Promise<number> {
+  retention(): RemoteRetention {
+    const { settings, backup, db } = this;
+    const own = (key: 'remoteBackupRetention' | 'remoteBackupKeepDays' | 'remotePanelBackupKeepDays'): number | null =>
+      settings.get(key) ?? null;
+    const server = {
+      get sites() {
+        return settings.get('backupKeepDays') || 0;
+      },
+      get panel() {
+        return settings.get('panelBackupKeepDays') || 0;
+      },
+    };
+    return {
+      get count() {
+        return own('remoteBackupRetention') ?? (settings.get('backupRetention') || 10);
+      },
+      daysFor(row: BackupRow) {
+        return own(row.type === 'panel' ? 'remotePanelBackupKeepDays' : 'remoteBackupKeepDays') ?? backup.keepDaysOf(row, server);
+      },
+      get shortestDays() {
+        const siteDays = own('remoteBackupKeepDays');
+        const periods = [
+          ...(siteDays !== null
+            ? [siteDays]
+            : [server.sites, ...db.select({ days: sites.backupKeepDays }).from(sites).where(isNotNull(sites.backupKeepDays)).all().map((r) => r.days ?? 0)]),
+          own('remotePanelBackupKeepDays') ?? server.panel,
+        ].filter((days) => days > 0);
+        return periods.length > 0 ? Math.min(...periods) : Infinity;
+      },
+    };
+  }
+
+  /**
+   * The remote retention, at every destination the panel prunes, after the server's own. It is set
+   * once for all of them, and is the server's unless Settings says otherwise: a week on the server
+   * and a year in the bucket is a sensible shape, and only works if the two can differ.
+   *
+   * As on the server: a copy goes once its backup is not among its site's newest `count` scheduled
+   * backups and panel snapshots, or is older than its keep period (the kinds EXPIRING_BACKUP_TYPES
+   * names). Manual and final backups' copies stay, and so does the newest copy each site has at a
+   * destination. A copy never goes while its backup is still on its server: what the server keeps is
+   * offsite too, and a server that cannot be reached loses nothing in the bucket.
+   */
+  async applyRetention(policy: RemoteRetention = this.retention(), ctx: CopyLog = silentLog, now = Date.now()): Promise<number> {
     let removed = 0;
     for (const dest of this.list()) {
-      if (dest.retentionMode === 'external' || dest.retentionScheduled <= 0) continue;
-      const rows = this.db
-        .select({ copy: backupCopies, backup: backups })
-        .from(backupCopies)
-        .innerJoin(backups, eq(backups.id, backupCopies.backupId))
-        .where(and(eq(backupCopies.destinationId, dest.id), eq(backupCopies.status, 'complete')))
-        .all()
-        .filter((r) => (PRUNED_BACKUP_TYPES as readonly string[]).includes(r.backup.type));
-
-      const bySlug = new Map<string, typeof rows>();
-      for (const row of rows) {
-        const list = bySlug.get(row.backup.siteSlug) ?? [];
-        list.push(row);
-        bySlug.set(row.backup.siteSlug, list);
-      }
-      for (const list of bySlug.values()) {
-        list.sort((a, b) => b.backup.createdAt - a.backup.createdAt);
-        const extra = list.slice(dest.retentionScheduled);
-        if (extra.length === 0) continue;
-        const result = await this.purgeCopies(extra.map((r) => r.copy), ctx);
-        removed += result.purged;
-      }
+      if (dest.retentionMode === 'external') continue;
+      removed += await this.pruneCopies(dest, policy, ctx);
+      removed += await this.expireCopies(dest, policy, ctx, now);
     }
     if (removed > 0) this.dropEmptyBackups();
     return removed;
+  }
+
+  /** The copies here of backups past their site's newest `count`, ranked as the server ranks them. */
+  private async pruneCopies(dest: BackupDestinationRow, policy: RemoteRetention, ctx: CopyLog): Promise<number> {
+    const slugs = this.db
+      .selectDistinct({ slug: backups.siteSlug })
+      .from(backupCopies)
+      .innerJoin(backups, eq(backups.id, backupCopies.backupId))
+      .where(and(eq(backupCopies.destinationId, dest.id), eq(backupCopies.status, 'complete'), inArray(backups.type, [...PRUNED_BACKUP_TYPES])))
+      .orderBy(asc(backups.siteSlug))
+      .all()
+      .map((r) => r.slug);
+    let removed = 0;
+    for (const slug of slugs) {
+      // Read for each site as it is reached, like the server's prune: a setting changed or a
+      // deletion queued while the sites before it were pruned counts too.
+      const keep = policy.count;
+      if (keep <= 0) continue;
+      const staying = new Set(this.backup.prunedRanking(slug, this.backup.goingAway()).slice(0, keep).map((b) => b.id));
+      const copies = this.db
+        .select({ id: backupCopies.id })
+        .from(backupCopies)
+        .innerJoin(backups, eq(backups.id, backupCopies.backupId))
+        .where(
+          and(
+            eq(backupCopies.destinationId, dest.id),
+            eq(backupCopies.status, 'complete'),
+            eq(backups.siteSlug, slug),
+            inArray(backups.type, [...PRUNED_BACKUP_TYPES]),
+          ),
+        )
+        .orderBy(asc(backups.createdAt), asc(backups.id))
+        .all();
+      for (const { id } of copies) removed += await this.retireCopy(id, dest.id, (b) => !staying.has(b.id), ctx);
+    }
+    return removed;
+  }
+
+  /** The copies here older than their backup's keep period. */
+  private async expireCopies(dest: BackupDestinationRow, policy: RemoteRetention, ctx: CopyLog, now: number): Promise<number> {
+    const shortest = policy.shortestDays;
+    if (!Number.isFinite(shortest)) return 0; // nothing goes by age
+    const copies = this.db
+      .select({ id: backupCopies.id })
+      .from(backupCopies)
+      .innerJoin(backups, eq(backups.id, backupCopies.backupId))
+      .where(
+        and(
+          eq(backupCopies.destinationId, dest.id),
+          eq(backupCopies.status, 'complete'),
+          inArray(backups.type, [...EXPIRING_BACKUP_TYPES]),
+          lt(backups.createdAt, now - shortest * DAY_MS),
+        ),
+      )
+      .orderBy(asc(backups.createdAt), asc(backups.id))
+      .all();
+    let removed = 0;
+    for (const { id } of copies) {
+      removed += await this.retireCopy(
+        id,
+        dest.id,
+        (b) => {
+          const days = policy.daysFor(b);
+          return days > 0 && b.createdAt < now - days * DAY_MS;
+        },
+        ctx,
+      );
+    }
+    return removed;
+  }
+
+  /**
+   * Retention's part in one copy, its copy and backup read again as it is reached: purged when `past`
+   * says its backup is past retention, unless the copy is gone or not complete, the backup is still
+   * on its server, is being deleted (the deletion purges it), fetched back or copied, or this is the
+   * newest copy its site has at the destination. 1 when it was purged.
+   */
+  private async retireCopy(
+    copyId: number,
+    destinationId: number,
+    past: (backup: BackupRow) => boolean,
+    ctx: CopyLog,
+  ): Promise<number> {
+    const copy = this.db.select().from(backupCopies).where(eq(backupCopies.id, copyId)).get();
+    if (!copy || copy.status !== 'complete') return 0;
+    const backup = this.db.select().from(backups).where(eq(backups.id, copy.backupId)).get();
+    if (!backup || backup.filesPresent === 1 || !past(backup)) return 0;
+    const away = this.backup.goingAway();
+    if (away.has(backup.id) || this.backup.activeCopyJobFor(backup.id)) return 0;
+    // A site that is stopped, or whose copies keep failing, would otherwise have none here a while later.
+    if (this.backup.isNewestOfItsSite(backup, away, destinationId)) return 0;
+    // Its last copy takes the backup with it: counted as going away meanwhile, as a deletion's is,
+    // and its row goes as soon as the copy has - an empty row would pass for a site's newest.
+    const last = this.copiesOf(backup.id).every((c) => c.id === copy.id);
+    const purge = async () => {
+      const { purged } = await this.purgeCopies([copy], ctx);
+      if (purged > 0 && last && this.copiesOf(backup.id).length === 0) {
+        this.db.delete(backups).where(and(eq(backups.id, backup.id), eq(backups.filesPresent, 0))).run();
+      }
+      return purged;
+    };
+    return last ? this.backup.whileRemoving(backup.id, purge) : purge();
+  }
+
+  // ------------------------------------------------------------------ leaving the server
+
+  /**
+   * "Keep backups on the server too" off (`backup.keepLocal`): remove a backup's files from its
+   * server once every destination that takes it holds a complete copy, the row staying as remote
+   * only. False when the files stay for now: a copy still to be made or failed - its files are what
+   * a retry uploads, and a failure has to stay in sight -, a job using them (but for the ones
+   * `except` names: the upload asking), a download streaming them, a fetch back in the last week,
+   * or its deletion on the way.
+   *
+   * The panel's own snapshots always stay: they are what it is put back from when its database is
+   * lost (Manual recovery). A site's newest backup also stays when its only copies are at
+   * destinations whose provider deletes on a schedule the panel cannot see.
+   */
+  async removeLocalOnceCopied(backupId: number, except: readonly number[] = []): Promise<boolean> {
+    if (this.settings.get('backupKeepLocal') !== false) return false;
+    const row = this.db.select().from(backups).where(eq(backups.id, backupId)).get();
+    if (!row || row.status !== 'complete' || row.filesPresent === 0 || row.type === 'panel') return false;
+    const copies = this.copiesOf(row.id);
+    if (copies.length === 0 || copies.some((c) => c.status !== 'complete')) return false;
+    // One added or resumed since the upload has to have had its turn.
+    const destinations = this.list();
+    const waiting = destinations.some((d) => d.enabled === 1 && this.takes(d, row) && !copies.some((c) => c.destinationId === d.id));
+    if (waiting) return false;
+    const away = this.backup.goingAway();
+    const prunedHere = (id: number) => destinations.find((d) => d.id === id)?.retentionMode !== 'external';
+    if (!copies.some((c) => prunedHere(c.destinationId)) && this.backup.isNewestOfItsSite(row, away)) return false;
+    if (away.has(row.id) || this.backup.isBeingRead(row.id) || this.backup.fetchedLately(row.id)) return false;
+    if (this.backup.activeJobFor(row, except) || this.backup.relocationJobFor(row)) return false;
+    try {
+      await this.backup.removeLocalFiles(row);
+    } catch {
+      return false; // its server cannot be reached: the next run tries again
+    }
+    // A copy row a tick made meanwhile has nothing left to upload from.
+    this.backup.dropIncompleteCopies(row.id);
+    return true;
+  }
+
+  /** removeLocalOnceCopied for every backup it may take, oldest first. How many left their server. */
+  async removeAllLocalOnceCopied(opts: { checkCanceled?: () => void } = {}): Promise<number> {
+    const copied = sql`exists (select 1 from ${backupCopies} where ${backupCopies.backupId} = ${backups.id})`;
+    const undone = sql`exists (select 1 from ${backupCopies} where ${backupCopies.backupId} = ${backups.id} and ${backupCopies.status} <> 'complete')`;
+    const ids = this.db
+      .select({ id: backups.id })
+      .from(backups)
+      .where(and(eq(backups.status, 'complete'), eq(backups.filesPresent, 1), ne(backups.type, 'panel'), copied, sql`not ${undone}`))
+      .orderBy(asc(backups.createdAt), asc(backups.id))
+      .all();
+    let removed = 0;
+    for (const { id } of ids) {
+      opts.checkCanceled?.();
+      // The setting is read again for each one, inside: switched back on, the run stops removing.
+      if (await this.removeLocalOnceCopied(id)) removed++;
+    }
+    return removed;
+  }
+
+  /** Whether this destination copies this backup, as the reconciler decides it (reconcileDestination). */
+  private takes(dest: BackupDestinationRow, backup: BackupRow): boolean {
+    if (!this.copyTypesOf(dest).includes(backup.type) || backup.createdAt < dest.copyFromTs) return false;
+    if (backup.siteId === null) return true;
+    const site = this.db.select({ offsiteEnabled: sites.offsiteEnabled }).from(sites).where(eq(sites.id, backup.siteId)).get();
+    return !site || site.offsiteEnabled !== 0;
   }
 
   /**
@@ -1075,7 +1290,6 @@ export class OffsiteService {
       secretsSet: secretFieldKeys(row.provider).filter((k) => (this.secretsOf(row)[k] ?? '') !== ''),
       enabled: row.enabled === 1,
       copyTypes: this.copyTypesOf(row) as BackupType[],
-      retentionScheduled: row.retentionScheduled,
       retentionMode: row.retentionMode as 'panel' | 'external',
       bwlimit: row.bwlimit,
       encryption: row.encryption as 'none' | 'crypt',
@@ -1084,6 +1298,22 @@ export class OffsiteService {
         pending: by('pending') + by('uploading'),
         failed: by('failed'),
         bytes: Number(stats.find((s) => s.status === 'complete')?.bytes ?? 0),
+        // What removing the destination takes out of the panel's lists (dropEmptyBackups).
+        onlyHere: Number(
+          this.db
+            .select({ n: sql<number>`count(*)` })
+            .from(backupCopies)
+            .innerJoin(backups, eq(backups.id, backupCopies.backupId))
+            .where(
+              and(
+                eq(backupCopies.destinationId, row.id),
+                eq(backupCopies.status, 'complete'),
+                eq(backups.filesPresent, 0),
+                sql`not exists (select 1 from ${backupCopies} other where other.backup_id = ${backups.id} and other.destination_id <> ${row.id} and other.status = 'complete')`,
+              ),
+            )
+            .get()?.n ?? 0,
+        ),
       },
       lastSuccessAt: row.lastSuccessAt,
       lastFailureAt: row.lastFailureAt,

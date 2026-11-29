@@ -877,9 +877,10 @@ export interface BackupDestinationDto {
   secretsSet: string[];
   enabled: boolean;
   copyTypes: BackupType[];
-  /** Scheduled backups kept per site here; 0 = keep every one. */
-  retentionScheduled: number;
-  /** 'external' = the provider's own lifecycle rules own deletion; the panel never deletes. */
+  /**
+   * 'external' = the provider's own lifecycle rules own deletion; the panel never deletes. 'panel' =
+   * copies are kept as the remote retention in Settings -> Backups says, for every destination.
+   */
   retentionMode: 'panel' | 'external';
   bwlimit: string | null;
   /**
@@ -887,7 +888,8 @@ export interface BackupDestinationDto {
    * provider holds ciphertext only. Fixed once the destination holds any copy.
    */
   encryption: 'none' | 'crypt';
-  stats: { complete: number; pending: number; failed: number; bytes: number };
+  /** `onlyHere`: backups with no files on their server and no complete copy elsewhere. */
+  stats: { complete: number; pending: number; failed: number; bytes: number; onlyHere: number };
   lastSuccessAt: number | null;
   lastFailureAt: number | null;
   lastError: string | null;

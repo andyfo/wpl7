@@ -79,7 +79,7 @@ export function BackupStorage() {
       <Card title="Where backups are stored">
         <p className="mb-3 text-xs text-neutral-500">
           Written to the disk of the server that hosts the site. Schedule and retention live in{' '}
-          <Link className="underline" to="/settings">Settings</Link>.
+          <Link className="underline" to="/settings?tab=backups">Settings</Link>.
         </p>
         <table className="w-full text-sm">
           <tbody>
@@ -220,11 +220,17 @@ function DestinationCard({
           </div>
           <div className="measure mt-0.5 text-xs text-neutral-400">
             Copies {dest.copyTypes.join(', ')} ·{' '}
-            {dest.retentionMode === 'external'
-              ? 'retention managed by the provider'
-              : dest.retentionScheduled === 0
-                ? 'keeps every scheduled backup'
-                : `keeps the last ${dest.retentionScheduled} scheduled per site`}
+            {dest.retentionMode === 'external' ? (
+              'retention managed by the provider'
+            ) : (
+              <>
+                kept as{' '}
+                <Link className="underline" to="/settings?tab=backups">
+                  Settings → Backups
+                </Link>{' '}
+                says
+              </>
+            )}
             {dest.bwlimit && ` · limited to ${dest.bwlimit}`}
           </div>
           {dest.lastError && dest.stats.failed > 0 && (
@@ -453,12 +459,23 @@ function RemoveDestinationDialog({
         deleteRemote ? (
           <>
             Deletes the {dest.stats.complete} copy/copies this panel wrote to <b>{dest.name}</b>, then removes
-            the destination. Nothing else in the bucket is touched. <b>This cannot be undone.</b>
+            the destination. Nothing else in the bucket is touched.
+            {dest.stats.onlyHere > 0 && <> {dest.stats.onlyHere} backup(s) kept only there are deleted with them.</>}{' '}
+            <b>This cannot be undone.</b>
           </>
         ) : (
           <>
             The {dest.stats.complete} copy/copies already there are <b>left in place</b>; the panel stops
             tracking them.
+            {dest.stats.onlyHere > 0 && (
+              <>
+                {' '}
+                <b>
+                  {dest.stats.onlyHere} backup(s) kept only there leave the panel's lists
+                </b>
+                , and can then be restored by hand only.
+              </>
+            )}
             {dest.encryption === 'crypt' && (
               <> The passphrase goes with it — save it first if you want to read them later.</>
             )}
@@ -514,7 +531,6 @@ function DestinationModal({
   const [copyTypes, setCopyTypes] = useState<string[]>(
     existing?.copyTypes ?? ['scheduled', 'manual', 'final', 'panel'],
   );
-  const [retentionScheduled, setRetentionScheduled] = useState(existing?.retentionScheduled ?? 30);
   const [retentionMode, setRetentionMode] = useState(existing?.retentionMode ?? 'panel');
   const [bwlimit, setBwlimit] = useState(existing?.bwlimit ?? '');
   const [backfill, setBackfill] = useState<'none' | 'latest' | 'all'>('none');
@@ -537,7 +553,6 @@ function DestinationModal({
     config,
     secrets,
     copyTypes,
-    retentionScheduled,
     retentionMode,
     bwlimit,
     encryption: encrypt ? 'crypt' : 'none',
@@ -729,31 +744,19 @@ function DestinationModal({
                 copies.
               </span>
             </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field
-                label="Keep last N scheduled per site"
-                hint="0 keeps every one. Independent of the local retention."
-              >
-                <input
-                  className={inputClass}
-                  type="number"
-                  min={0}
-                  disabled={retentionMode === 'external'}
-                  value={retentionScheduled}
-                  onChange={(e) => setRetentionScheduled(Number(e.target.value))}
-                />
-              </Field>
-              <Field label="Bandwidth limit" hint='rclone syntax, e.g. "2M" or "08:00,1M 20:00,off".'>
-                <input className={inputClass} value={bwlimit} onChange={(e) => setBwlimit(e.target.value)} />
-              </Field>
-            </div>
+            <Field label="Bandwidth limit" hint='rclone syntax, e.g. "2M" or "08:00,1M 20:00,off".'>
+              <input className={inputClass} value={bwlimit} onChange={(e) => setBwlimit(e.target.value)} />
+            </Field>
             <Toggle
               checked={retentionMode === 'external'}
               onChange={(v) => setRetentionMode(v ? 'external' : 'panel')}
               label="Retention is managed by the provider"
             />
+            {/* No link: it would leave the form, and what is typed in it. */}
             <p className="text-xs text-neutral-500">
-              For buckets with lifecycle rules or Object Lock, or a key without delete permission.
+              {retentionMode === 'external'
+                ? 'The panel deletes nothing here. For buckets with lifecycle rules or Object Lock, or a key without delete permission.'
+                : 'Copies are kept as Settings → Backups says. Switch this on for buckets with lifecycle rules or Object Lock, or a key without delete permission.'}
             </p>
           </div>
         </details>
