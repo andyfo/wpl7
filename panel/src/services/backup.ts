@@ -1055,6 +1055,27 @@ export class BackupService {
    */
   async removeLocalFiles(row: BackupRow): Promise<void> {
     if (row.filesPresent === 0) return;
+    // Marked before the first await: a download asking meanwhile is refused (isLosingFiles) rather
+    // than streaming a folder on its way out.
+    this.losing.set(row.id, (this.losing.get(row.id) ?? 0) + 1);
+    try {
+      await this.removeFilesNow(row);
+    } finally {
+      const left = (this.losing.get(row.id) ?? 1) - 1;
+      if (left > 0) this.losing.set(row.id, left);
+      else this.losing.delete(row.id);
+    }
+  }
+
+  /** Backups whose files are being removed right now, by id, with how many removals of each. */
+  private readonly losing = new Map<number, number>();
+
+  /** Whether this backup's files are being removed from its server right now. */
+  isLosingFiles(id: number): boolean {
+    return this.losing.has(id);
+  }
+
+  private async removeFilesNow(row: BackupRow): Promise<void> {
     const owner = this.db
       .select({ id: backups.id })
       .from(backups)

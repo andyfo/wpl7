@@ -47,10 +47,18 @@ const DAY_MS = 24 * 3600_000;
 
 /**
  * Whether rclone can only compare sizes at this kind of destination: FTP, and WebDAV but for
- * Nextcloud's and ownCloud's, keep no checksum of what they store.
+ * Nextcloud's and ownCloud's, keep no checksum of what they store. Others may still lack one - an
+ * SFTP account that may run no command, a custom remote of any kind -, which comparedBySizeAlone
+ * finds out from what rclone says.
  */
 const checksSizeOnly = (provider: string, config: Record<string, string>): boolean =>
   provider === 'ftp' || (provider === 'webdav' && !['nextcloud', 'owncloud'].includes(config.vendor ?? ''));
+
+/**
+ * Whether `rclone check` compared some files by their size alone: its summary then says how many
+ * "hashes could not be checked" (fs/operations/check.go). Its exit code is 0 either way.
+ */
+export const comparedBySizeAlone = (output: string): boolean => /\b[1-9]\d* hashes could not be checked\b/.test(output);
 
 export const offsiteLane = (serverId: number) => `offsite:${serverId}`;
 
@@ -79,8 +87,15 @@ export interface DestinationInput {
  * next one on.
  */
 export interface RemoteRetention {
-  /** The newest this many scheduled backups and panel snapshots of each site keep their copies; 0 = every one. */
+  /** Scheduled backups and panel snapshots kept per site; 0 = every one. */
   readonly count: number;
+  /**
+   * True when `count` is the server's (Settings leaves it empty): the copies of a site's newest
+   * `count` backups stay, as the server ranks them. False: each destination keeps its own newest
+   * `count` copies of the site, so one that missed backups - paused, or failing - keeps as many
+   * recovery points as the others, as each destination's own count did before.
+   */
+  readonly countIsServers: boolean;
   /** After how many days this backup's copies go; 0 = not by age. */
   daysFor(backup: BackupRow): number;
   /** The shortest period daysFor gives any backup, above 0; Infinity when none goes by age. */
@@ -318,7 +333,7 @@ export class OffsiteService {
     const doomed = this.backup.pendingDeletion();
     const destinations = this.list().filter((d) => d.enabled === 1);
     for (const dest of destinations) created += this.reconcileDestination(dest, doomed);
-    const enqueued = this.enqueueDue(doomed);
+    const enqueued = this.enqueueDue(doomed) + this.enqueueLeaving(doomed);
     return { created, enqueued };
   }
 
@@ -524,11 +539,13 @@ export class OffsiteService {
    * only when every destination failed, so a red job on the Jobs page means "this backup is
    * nowhere" rather than "one of four buckets was grumpy".
    */
-  async uploadBackup(backupId: number, ctx: CopyLog = silentLog): Promise<{ ok: number; failed: number }> {
+  async uploadBackup(backupId: number, ctx: CopyLog = silentLog): Promise<{ ok: number; failed: number; verifiedAt: number[] }> {
     const pending = this.outstandingCopies(backupId);
-    if (pending.length === 0) return { ok: 0, failed: 0 };
+    if (pending.length === 0) return { ok: 0, failed: 0, verifiedAt: [] };
     let ok = 0;
     let failed = 0;
+    // The destinations whose copy was compared as strictly as removing the files asks for.
+    const verifiedAt: number[] = [];
 
     for (const copy of pending) {
       // Re-read per destination: a backup can be deleted while an earlier upload in this
@@ -546,7 +563,7 @@ export class OffsiteService {
       if (!dest || dest.enabled === 0) continue;
 
       try {
-        await this.uploadOne(backup, dest, copy, ctx);
+        if (await this.uploadOne(backup, dest, copy, ctx)) verifiedAt.push(dest.id);
         ok++;
       } catch (err) {
         failed++;
@@ -558,15 +575,16 @@ export class OffsiteService {
     if (failed > 0 && ok === 0) {
       throw new Error(`Offsite copy failed for every destination (${failed})`);
     }
-    return { ok, failed };
+    return { ok, failed, verifiedAt };
   }
 
+  /** Upload one copy and compare it; true when compared as strictly as removing the files asks (verifyCopy). */
   private async uploadOne(
     backup: BackupRow,
     dest: BackupDestinationRow,
     copy: BackupCopyRow,
     ctx: CopyLog,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const handle = this.servers.handleFor(backup.serverId);
     const remote = this.remoteFor(dest, backup);
     this.db
@@ -601,24 +619,11 @@ export class OffsiteService {
       what: `copy to ${dest.name}`,
     });
 
-    // Verify rather than trust the exit code: `check --one-way` compares hashes where the
-    // backend has them and sizes where it does not, which is the strongest statement that
-    // can be made about "the bytes arrived".
+    // Verify rather than trust the exit code. Strictly where the files leave the server once copied
+    // (backup.keepLocal): a size alone is not enough to delete the only other copy on.
     ctx.info('Verifying the uploaded copy…');
-    // `cryptcheck` is `check` for an encrypted remote: it encrypts the local file's hash
-    // and compares that, which is a real comparison rather than the size-only fallback a
-    // plain `check` degrades to when the far side has no usable hash.
-    const verb = dest.encryption === 'crypt' ? 'cryptcheck' : 'check';
-    // Where the files leave the server once copied (backup.keepLocal), a backend whose objects carry
-    // no hash rclone can compare is checked by reading the copy back: a size alone is not enough to
-    // delete the only other copy on.
-    const readBack = verb === 'check' && checksSizeOnly(dest.provider, this.configOf(dest)) && this.settings.get('backupKeepLocal') === false && backup.type !== 'panel';
-    if (readBack) ctx.info('Reading the copy back to compare it: this destination keeps no checksums.');
-    await this.rclone(handle, dest, [verb, '/data', remote.target, '--one-way', ...(readBack ? ['--download'] : [])], {
-      binds: [`${this.backup.backupDir(backup)}:/data:ro`],
-      timeoutMs: 2 * 3600_000,
-      what: `verify at ${dest.name}`,
-    });
+    const strict = this.settings.get('backupKeepLocal') === false && backup.type !== 'panel';
+    await this.verifyCopy(backup, dest, copy.remotePath, ctx, strict);
 
     const size = await this.rclone(handle, dest, ['size', remote.target, '--json'], {
       timeoutMs: 10 * 60_000,
@@ -644,6 +649,40 @@ export class OffsiteService {
       .where(eq(backupDestinations.id, dest.id))
       .run();
     ctx.info(`Backup #${backup.id} is now at "${dest.name}".`);
+    return strict;
+  }
+
+  /**
+   * Compare the copy at `remotePath` with the backup's files on its server; throws when it is missing
+   * or differs. `check --one-way` compares hashes where both sides have one, and sizes where not;
+   * `cryptcheck` is `check` for an encrypted remote, comparing the local file's hash encrypted.
+   * `strict` - the files are to leave the server - takes no comparison by size alone: where the
+   * destination keeps no checksum, or rclone says it compared some files without one, the copy is
+   * read back and compared byte for byte, at the destination's bandwidth limit and with an upload's
+   * time.
+   */
+  private async verifyCopy(backup: BackupRow, dest: BackupDestinationRow, remotePath: string, ctx: CopyLog, strict: boolean): Promise<void> {
+    const handle = this.servers.handleFor(backup.serverId);
+    const remote = this.remoteFor(dest, backup, remotePath);
+    const binds = [`${this.backup.backupDir(backup)}:/data:ro`];
+    const verb = dest.encryption === 'crypt' ? 'cryptcheck' : 'check';
+    let readBack = strict && verb === 'check' && checksSizeOnly(dest.provider, this.configOf(dest));
+    if (!readBack) {
+      const res = await this.rclone(handle, dest, [verb, '/data', remote.target, '--one-way'], {
+        binds,
+        timeoutMs: 2 * 3600_000,
+        what: `verify at ${dest.name}`,
+      });
+      readBack = strict && verb === 'check' && comparedBySizeAlone(`${res.stdout}\n${res.stderr}`);
+      if (!readBack) return;
+    }
+    ctx.info(`Reading the copy at "${dest.name}" back to compare it: rclone has no checksum of it to compare.`);
+    const bwlimit = dest.bwlimit ? ['--bwlimit', dest.bwlimit] : [];
+    await this.rclone(handle, dest, ['check', '/data', remote.target, '--one-way', '--download', ...bwlimit], {
+      binds,
+      timeoutMs: 12 * 3600_000,
+      what: `read-back at ${dest.name}`,
+    });
   }
 
   private recordFailure(copy: BackupCopyRow, dest: BackupDestinationRow, message: string): void {
@@ -856,6 +895,9 @@ export class OffsiteService {
       get count() {
         return own('remoteBackupRetention') ?? (settings.get('backupRetention') || 10);
       },
+      get countIsServers() {
+        return own('remoteBackupRetention') === null;
+      },
       daysFor(row: BackupRow) {
         return own(row.type === 'panel' ? 'remotePanelBackupKeepDays' : 'remoteBackupKeepDays') ?? backup.keepDaysOf(row, server);
       },
@@ -894,7 +936,7 @@ export class OffsiteService {
     return removed;
   }
 
-  /** The copies here of backups past their site's newest `count`, ranked as the server ranks them. */
+  /** The copies here past their site's newest `count`: of its backups as the server ranks them, or of the copies here. */
   private async pruneCopies(dest: BackupDestinationRow, policy: RemoteRetention, ctx: CopyLog): Promise<number> {
     const slugs = this.db
       .selectDistinct({ slug: backups.siteSlug })
@@ -910,9 +952,10 @@ export class OffsiteService {
       // deletion queued while the sites before it were pruned counts too.
       const keep = policy.count;
       if (keep <= 0) continue;
-      const staying = new Set(this.backup.prunedRanking(slug, this.backup.goingAway()).slice(0, keep).map((b) => b.id));
+      const away = this.backup.goingAway();
+      // Oldest first, newest last: the ranking of the copies here, when that is what the count is of.
       const copies = this.db
-        .select({ id: backupCopies.id })
+        .select({ id: backupCopies.id, backupId: backups.id })
         .from(backupCopies)
         .innerJoin(backups, eq(backups.id, backupCopies.backupId))
         .where(
@@ -920,11 +963,16 @@ export class OffsiteService {
             eq(backupCopies.destinationId, dest.id),
             eq(backupCopies.status, 'complete'),
             eq(backups.siteSlug, slug),
+            eq(backups.status, 'complete'),
             inArray(backups.type, [...PRUNED_BACKUP_TYPES]),
           ),
         )
         .orderBy(asc(backups.createdAt), asc(backups.id))
         .all();
+      const ranked = policy.countIsServers
+        ? this.backup.prunedRanking(slug, away).map((b) => b.id)
+        : copies.map((c) => c.backupId).filter((id) => !away.has(id)).reverse();
+      const staying = new Set(ranked.slice(0, keep));
       for (const { id } of copies) removed += await this.retireCopy(id, dest.id, (b) => !staying.has(b.id), ctx);
     }
     return removed;
@@ -983,6 +1031,11 @@ export class OffsiteService {
     if (away.has(backup.id) || this.backup.activeCopyJobFor(backup.id)) return 0;
     // A site that is stopped, or whose copies keep failing, would otherwise have none here a while later.
     if (this.backup.isNewestOfItsSite(backup, away, destinationId)) return 0;
+    // Read now, not when the run began: switched to "managed by the provider" meanwhile, the panel
+    // deletes nothing there - and purgeCopies would forget the copy, as a deletion does. Nothing
+    // awaits between this and purgeCopies reading it too.
+    const dest = this.db.select().from(backupDestinations).where(eq(backupDestinations.id, destinationId)).get();
+    if (!dest || dest.retentionMode === 'external') return 0;
     // Its last copy takes the backup with it: counted as going away meanwhile, as a deletion's is,
     // and its row goes as soon as the copy has - an empty row would pass for a site's newest.
     const last = this.copiesOf(backup.id).every((c) => c.id === copy.id);
@@ -999,59 +1052,141 @@ export class OffsiteService {
   // ------------------------------------------------------------------ leaving the server
 
   /**
-   * "Keep backups on the server too" off (`backup.keepLocal`): remove a backup's files from its
-   * server once every destination that takes it holds a complete copy, the row staying as remote
-   * only. False when the files stay for now: a copy still to be made or failed - its files are what
-   * a retry uploads, and a failure has to stay in sight -, a job using them (but for the ones
-   * `except` names: the upload asking), a download streaming them, a fetch back in the last week,
-   * or its deletion on the way.
+   * "Keep backups on the server too" off (`backup.keepLocal`): whether a backup may leave its server
+   * now, read as it is asked; the row, and the copies it would rely on, when it may. It may once every
+   * destination that takes it holds a complete copy, and one of them is lasting: at a destination not
+   * being removed. Not while a copy is still to be made or failed - its files are what a retry
+   * uploads, and a failure has to stay in sight -, a job uses them (but for the ones `except` names:
+   * the upload asking), a download streams them, it was fetched back in the last week, or its
+   * deletion is on the way.
    *
    * The panel's own snapshots always stay: they are what it is put back from when its database is
-   * lost (Manual recovery). A site's newest backup also stays when its only copies are at
+   * lost (Manual recovery). A site's newest backup also stays when its lasting copies are all at
    * destinations whose provider deletes on a schedule the panel cannot see.
    */
-  async removeLocalOnceCopied(backupId: number, except: readonly number[] = []): Promise<boolean> {
-    if (this.settings.get('backupKeepLocal') !== false) return false;
+  private mayLeaveServer(backupId: number, except: readonly number[] = []): { row: BackupRow; lasting: BackupCopyRow[] } | null {
+    if (this.settings.get('backupKeepLocal') !== false) return null;
     const row = this.db.select().from(backups).where(eq(backups.id, backupId)).get();
-    if (!row || row.status !== 'complete' || row.filesPresent === 0 || row.type === 'panel') return false;
+    if (!row || row.status !== 'complete' || row.filesPresent === 0 || row.type === 'panel') return null;
     const copies = this.copiesOf(row.id);
-    if (copies.length === 0 || copies.some((c) => c.status !== 'complete')) return false;
+    if (copies.length === 0 || copies.some((c) => c.status !== 'complete')) return null;
     // One added or resumed since the upload has to have had its turn.
     const destinations = this.list();
-    const waiting = destinations.some((d) => d.enabled === 1 && this.takes(d, row) && !copies.some((c) => c.destinationId === d.id));
-    if (waiting) return false;
+    if (destinations.some((d) => d.enabled === 1 && this.takes(d, row) && !copies.some((c) => c.destinationId === d.id))) return null;
+    // A destination being removed with its copies (backup.offsitePurge) is about to lose this one.
+    const leaving = this.destinationsBeingRemoved();
+    const lasting = copies.filter((c) => destinations.some((d) => d.id === c.destinationId) && !leaving.has(c.destinationId));
+    if (lasting.length === 0) return null;
     const away = this.backup.goingAway();
     const prunedHere = (id: number) => destinations.find((d) => d.id === id)?.retentionMode !== 'external';
-    if (!copies.some((c) => prunedHere(c.destinationId)) && this.backup.isNewestOfItsSite(row, away)) return false;
-    if (away.has(row.id) || this.backup.isBeingRead(row.id) || this.backup.fetchedLately(row.id)) return false;
-    if (this.backup.activeJobFor(row, except) || this.backup.relocationJobFor(row)) return false;
+    if (!lasting.some((c) => prunedHere(c.destinationId)) && this.backup.isNewestOfItsSite(row, away)) return null;
+    if (away.has(row.id) || this.backup.isBeingRead(row.id) || this.backup.isLosingFiles(row.id) || this.backup.fetchedLately(row.id)) return null;
+    if (this.backup.activeJobFor(row, except) || this.backup.relocationJobFor(row)) return null;
+    // The ones the panel prunes first, and of those the ones rclone compares by checksum: the copy
+    // to compare, when one has to be.
+    const rank = (c: BackupCopyRow) => {
+      const dest = destinations.find((d) => d.id === c.destinationId)!;
+      return (dest.retentionMode === 'external' ? 2 : 0) + (checksSizeOnly(dest.provider, this.configOf(dest)) ? 1 : 0);
+    };
+    return { row, lasting: [...lasting].sort((a, b) => rank(a) - rank(b)) };
+  }
+
+  /**
+   * Remove a backup's files from its server when mayLeaveServer says it may, the row staying as
+   * remote only. A lasting copy has to be one `verifiedAt` names - checked just now, strictly enough
+   * - or is compared with the files first: a copy uploaded long ago may have been deleted by the
+   * provider since, or checked by its size alone. One that does not compare is marked failed, so the
+   * files stay and the copy is made again.
+   */
+  async removeLocalOnceCopied(
+    backupId: number,
+    opts: { except?: readonly number[]; verifiedAt?: readonly number[]; log?: CopyLog } = {},
+  ): Promise<boolean> {
+    const log = opts.log ?? silentLog;
+    const ready = this.mayLeaveServer(backupId, opts.except);
+    if (!ready) return false;
+    if (!ready.lasting.some((c) => opts.verifiedAt?.includes(c.destinationId))) {
+      const copy = ready.lasting[0]!;
+      const dest = this.byId(copy.destinationId);
+      try {
+        log.info(`Comparing the copy at "${dest.name}" with the files before they leave the server…`);
+        await this.ensureImage(this.servers.handleFor(ready.row.serverId), log);
+        await this.verifyCopy(ready.row, dest, copy.remotePath, log, true);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        log.warn(`Kept on the server: its copy at "${dest.name}" does not compare (${message}). It is copied again.`);
+        this.recordFailure(copy, dest, `Did not compare with the backup before its files left the server: ${message}`);
+        return false;
+      }
+    }
+    // Asked again after the wait, with nothing awaited from here to the removal marking itself
+    // (BackupService.removeLocalFiles): a download or a job that started meanwhile wins.
+    const now = this.mayLeaveServer(backupId, opts.except);
+    if (!now) return false;
     try {
-      await this.backup.removeLocalFiles(row);
+      await this.backup.removeLocalFiles(now.row);
     } catch {
-      return false; // its server cannot be reached: the next run tries again
+      return false; // its server cannot be reached: a later tick tries again
     }
     // A copy row a tick made meanwhile has nothing left to upload from.
-    this.backup.dropIncompleteCopies(row.id);
+    this.backup.dropIncompleteCopies(now.row.id);
     return true;
   }
 
-  /** removeLocalOnceCopied for every backup it may take, oldest first. How many left their server. */
-  async removeAllLocalOnceCopied(opts: { checkCanceled?: () => void } = {}): Promise<number> {
+  /**
+   * Queue a job for each backup that may leave its server now and has no copy job: copied before
+   * "Keep backups on the server too" went off, or used by a job when its upload ended. The job
+   * compares a copy with the files before removing them (removeLocalOnceCopied). At most
+   * MAX_ENQUEUE_PER_TICK per server a tick, like the uploads.
+   */
+  private enqueueLeaving(doomed: ReadonlyMap<number, unknown>): number {
+    if (!this.worker || this.settings.get('backupKeepLocal') !== false) return 0;
     const copied = sql`exists (select 1 from ${backupCopies} where ${backupCopies.backupId} = ${backups.id})`;
     const undone = sql`exists (select 1 from ${backupCopies} where ${backupCopies.backupId} = ${backups.id} and ${backupCopies.status} <> 'complete')`;
-    const ids = this.db
-      .select({ id: backups.id })
+    const candidates = this.db
+      .select({ id: backups.id, serverId: backups.serverId, siteSlug: backups.siteSlug })
       .from(backups)
       .where(and(eq(backups.status, 'complete'), eq(backups.filesPresent, 1), ne(backups.type, 'panel'), copied, sql`not ${undone}`))
       .orderBy(asc(backups.createdAt), asc(backups.id))
       .all();
-    let removed = 0;
-    for (const { id } of ids) {
-      opts.checkCanceled?.();
-      // The setting is read again for each one, inside: switched back on, the run stops removing.
-      if (await this.removeLocalOnceCopied(id)) removed++;
+    if (candidates.length === 0) return 0;
+    const active = new Set(this.activeUploadBackupIds());
+    const perServer = new Map<number, number>();
+    let enqueued = 0;
+    for (const backup of candidates) {
+      if (active.has(backup.id) || doomed.has(backup.id)) continue;
+      const count = perServer.get(backup.serverId) ?? 0;
+      if (count >= MAX_ENQUEUE_PER_TICK) continue;
+      const server = this.servers.rowById(backup.serverId);
+      if (!server || server.status === 'unreachable') continue;
+      if (!this.mayLeaveServer(backup.id)) continue;
+      perServer.set(backup.serverId, count + 1);
+      this.worker.enqueue('backup.offsite', { backupId: backup.id, leaveServer: true }, undefined, {
+        lane: offsiteLane(backup.serverId),
+        siteSlug: backup.siteSlug,
+      });
+      enqueued++;
     }
-    return removed;
+    return enqueued;
+  }
+
+  /** Destinations a queued or running `backup.offsitePurge` is removing, with every copy at them. */
+  private destinationsBeingRemoved(): Set<number> {
+    const out = new Set<number>();
+    const active = this.db
+      .select({ payload: jobs.payload })
+      .from(jobs)
+      .where(and(eq(jobs.type, 'backup.offsitePurge'), inArray(jobs.status, ['queued', 'running'])))
+      .all();
+    for (const job of active) {
+      try {
+        const id = (JSON.parse(job.payload) as { destinationId?: unknown }).destinationId;
+        if (typeof id === 'number') out.add(id);
+      } catch {
+        // not a payload this version wrote: nothing to hold back for
+      }
+    }
+    return out;
   }
 
   /** Whether this destination copies this backup, as the reconciler decides it (reconcileDestination). */

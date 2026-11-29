@@ -81,7 +81,8 @@ you saved, open **I already have a passphrase for this bucket** and paste both h
 <Since v="0.6.0" /> With a destination added, **Settings → Backups** has a **Remote copies** column
 beside the server's retention. It sets how long the copies are kept, at every destination. A field
 left empty shows **Same**, and keeps the copies as long as the server keeps the backup, a site's own
-keep period included. A number applies to every site's copies instead:
+keep period included. A number applies to every site's copies instead, and a count is of the copies
+each destination holds:
 
 | Field | Keeps, at each destination |
 |---|---|
@@ -104,9 +105,13 @@ Pair it with lifecycle rules, Object Lock or a key that cannot delete.
 choose **Save settings**. Once every copy of a backup is done, its files leave the server, and it
 is listed as **remote only**. To restore it, choose **Fetch back** first.
 
-A backup stays on the server while a copy of it is still waiting or has failed, and while an active
-destination that takes it has no copy yet. A backup fetched back stays for a week. The nightly
-housekeeping also removes the files of backups copied before the switch went off.
+Backups copied before the switch went off follow within minutes. Before their files go, one copy is
+compared with them, and a copy that does not compare is made again first.
+
+A backup stays on the server while a copy of it is still waiting or has failed, while an active
+destination that takes it has no copy yet, and while the only destinations holding it are being
+removed. A backup fetched back stays for a week, and one being downloaded stays until the download
+ends.
 
 These stay on the server too:
 
@@ -115,8 +120,9 @@ These stay on the server too:
 - A site's newest backup, while its only copies are at destinations with **Retention is managed by
   the provider** on. The panel cannot tell how long the provider keeps them.
 
-At an FTP destination, or WebDAV other than Nextcloud and ownCloud, the panel then reads each copy
-back to compare it, because those keep no checksums.
+Where rclone can compare a copy by its size only, the panel then reads the copy back to compare it,
+at the destination's bandwidth limit. That is FTP, WebDAV other than Nextcloud and ownCloud, and any
+destination where rclone finds no checksum, such as an SFTP account that may not run commands.
 
 ## Fetch a copy back
 
@@ -139,8 +145,9 @@ restore it.
 ## Remove a destination
 
 **Remove** forgets the destination and leaves its copies in place. **Also delete the copies stored
-there** deletes only the folders the panel wrote, never the whole prefix. Save an encrypted
-destination's passphrase first.
+there** deletes only the folders the panel wrote, never the whole prefix. A destination with
+**Retention is managed by the provider** on does not offer it: the panel deletes nothing there.
+Save an encrypted destination's passphrase first.
 
 ## Limits
 

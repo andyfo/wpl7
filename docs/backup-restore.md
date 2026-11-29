@@ -260,7 +260,8 @@ Local retention never destroys the last copy: a scheduled backup past its local 
 completed offsite copy gives up its local files and stays listed as **offsite only**, until its copies
 go too. One whose upload has not finished yet is skipped that round rather than pruned out from under
 rclone. With **Keep backups on the server too** off, a site backup gives up its local files as soon as
-every copy of it is complete.
+every copy of it is complete and one of them compares with the files — read back where rclone has no
+checksum to compare.
 
 A destination can be set to **"retention is managed by the provider"**, after which the panel never
 deletes anything there. Use it with bucket lifecycle rules, Object Lock, or a key with no delete

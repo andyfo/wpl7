@@ -75,16 +75,6 @@ export async function runHousekeeping(
   }
   checkCanceled();
 
-  // "Keep backups on the server too" off: the ones whose remote copies are all done leave their
-  // server. Each upload does this for its own backup; this catches the ones from before the setting
-  // was switched off, or that a job was using then.
-  if (s.settings.get('backupKeepLocal') === false) {
-    const left = await s.offsite.removeAllLocalOnceCopied({ checkCanceled });
-    result.backupsLeftServer = left;
-    if (left > 0) log.info(`Backups on the server: removed the files of ${left} backup(s) whose remote copies are done`);
-    checkCanceled();
-  }
-
   // After the local prune, never before: a copy goes only once its backup has left the server, so
   // the server's retention goes first. As on the server unless Settings -> Backups says otherwise.
   // A copy that cannot be removed stays, and says why here.

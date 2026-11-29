@@ -311,8 +311,8 @@ How long copies are kept is one set of settings for every destination whose `ret
 `panel` (`external` = the panel deletes nothing there): `remoteBackupRetention` (scheduled backups
 and panel snapshots per site, `0` = every one), `remoteBackupKeepDays` and `remotePanelBackupKeepDays`
 (`0` = not by age) in `PUT /settings`, each `null` = as on the server (`backupRetention`, the
-backup's keep period). `backupKeepLocal: false` removes a backup's files from its server once every
-copy of it is complete. A destination body with `retentionScheduled`, the old per-destination count,
+backup's keep period). `backupKeepLocal: false` removes a site backup's files from its server once
+every copy of it is complete and one compares with them. A destination body with `retentionScheduled`, the old per-destination count,
 gets `400`.
 
 `encryption` defaults to `none`. With `crypt`, contents and file names are encrypted on the server

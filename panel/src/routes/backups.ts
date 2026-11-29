@@ -249,8 +249,12 @@ export function registerBackupRoutes(app: FastifyInstance, deps: AppDeps): void 
     if (backup.filesPresent === 0) {
       throw conflict('This backup exists only at a remote destination; fetch it back first');
     }
+    // Checked and counted with nothing awaited in between: a removal under way is refused here, and
+    // one asked for later sees this download and leaves the files alone until the response is over.
+    if (deps.backup.isLosingFiles(backup.id)) {
+      throw conflict('This backup is leaving its server right now; fetch it back to download it');
+    }
     const handle = deps.backup.handleForBackup(backup);
-    // Counted as being read until the response is over: retention leaves its files alone meanwhile.
     const done = deps.backup.startReading(backup.id);
     reply.raw.on('close', done);
     const part = req.query.part;

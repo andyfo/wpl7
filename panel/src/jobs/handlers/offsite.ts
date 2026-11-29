@@ -19,20 +19,23 @@ const logOf = (ctx: JobContext<unknown>) => ({
 // ---------------------------------------------------------------------------
 // backup.offsite — copy one backup to every destination still waiting for it
 
-export const backupOffsitePayload = z.object({ backupId: z.number().int() });
+/** `leaveServer`: queued for "Keep backups on the server too" off, to remove the files once a copy compares. */
+export const backupOffsitePayload = z.object({ backupId: z.number().int(), leaveServer: z.boolean().optional() });
 
 export async function backupOffsite(
   ctx: JobContext<z.infer<typeof backupOffsitePayload>>,
   s: CoreServices,
 ): Promise<void> {
-  const { ok, failed } = await s.offsite.uploadBackup(ctx.payload.backupId, logOf(ctx));
-  if (ok === 0 && failed === 0) {
+  const { ok, failed, verifiedAt } = await s.offsite.uploadBackup(ctx.payload.backupId, logOf(ctx));
+  if (ok === 0 && failed === 0 && !ctx.payload.leaveServer) {
     ctx.info('Nothing left to copy - every destination already has this backup.');
   }
   if (failed > 0) ctx.warn(`${failed} destination(s) failed and will be retried.`);
   // Settings -> Backups, "Keep backups on the server too" off: once every copy is done, the backup
-  // leaves its server. This job is done with its files by now.
-  const leftServer = ok > 0 && (await s.offsite.removeLocalOnceCopied(ctx.payload.backupId, [ctx.jobId]));
+  // leaves its server, after a copy compares with its files. This job is done with them by now.
+  const leftServer =
+    (ok > 0 || ctx.payload.leaveServer === true) &&
+    (await s.offsite.removeLocalOnceCopied(ctx.payload.backupId, { except: [ctx.jobId], verifiedAt, log: logOf(ctx) }));
   if (leftServer) ctx.info('Removed from the server: its remote copies are done, and "Keep backups on the server too" is off.');
   ctx.setResult({ backupId: ctx.payload.backupId, copied: ok, failed, ...(leftServer ? { leftServer } : {}) });
 }

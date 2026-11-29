@@ -1998,11 +1998,17 @@ for a reason; remove one once there is nothing left to watch.
   last one before a backup's files leave its server, so a damaged copy of the right size would be
   found only at Fetch back.
 - **What we do about it:** `checksSizeOnly` in `panel/src/services/offsite.ts` names FTP, and WebDAV
-  unless its server software is Nextcloud or ownCloud. With the switch off, an upload there is checked
-  with `rclone check --download`, which reads the copy back. Encrypted destinations use `cryptcheck`
-  and S3 and SFTP compare hashes, so they are not read back.
+  unless its server software is Nextcloud or ownCloud. With the switch off, a copy there is compared
+  with `rclone check --download`, which reads it back at the destination's bandwidth limit. Anywhere
+  else, a plain `check` whose summary says "N hashes could not be checked" (`comparedBySizeAlone`:
+  an SFTP account that may run no command, a custom remote) is followed by the same read-back.
+  Encrypted destinations use `cryptcheck`.
 - **Check:** the three pages above, for the rclone release the panel pins and the latest: whether FTP
   gained a checksum, whether WebDAV's list of vendors with hashes changed, and whether the vendors the
-  destination form offers (`panel/shared/backupProviders.ts`) are still among them.
-- **When it changes:** a destination that gained checksums leaves `checksSizeOnly`, so its uploads are
+  destination form offers (`panel/shared/backupProviders.ts`) are still among them. In
+  `fs/operations/check.go` of both releases, the summary line for files compared without a hash:
+  still `"%d hashes could not be checked"`, logged at NOTICE.
+- **When it changes:** a destination that gained checksums leaves `checksSizeOnly`, so its copies are
   not read back for nothing. One that lost them, or a new vendor or provider without them, joins it.
+  A reworded summary line means changing `comparedBySizeAlone`, or a copy compared by size alone would
+  pass.

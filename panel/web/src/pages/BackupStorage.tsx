@@ -450,13 +450,15 @@ function RemoveDestinationDialog({
 }) {
   const [deleteRemote, setDeleteRemote] = useState(false);
   const follow = useFollowJob();
+  // The panel deletes nothing where the provider manages retention, removal included: its copies stay.
+  const providerKeeps = dest.retentionMode === 'external';
   return (
     <ConfirmDialog
       title={`Remove "${dest.name}"`}
       confirmWord={deleteRemote ? dest.name : undefined}
       confirmLabel="Remove"
       message={
-        deleteRemote ? (
+        deleteRemote && !providerKeeps ? (
           <>
             Deletes the {dest.stats.complete} copy/copies this panel wrote to <b>{dest.name}</b>, then removes
             the destination. Nothing else in the bucket is touched.
@@ -465,8 +467,8 @@ function RemoveDestinationDialog({
           </>
         ) : (
           <>
-            The {dest.stats.complete} copy/copies already there are <b>left in place</b>; the panel stops
-            tracking them.
+            The {dest.stats.complete} copy/copies already there are <b>left in place</b>
+            {providerKeeps && ', as the provider manages their retention'}; the panel stops tracking them.
             {dest.stats.onlyHere > 0 && (
               <>
                 {' '}
@@ -483,7 +485,7 @@ function RemoveDestinationDialog({
         )
       }
       onConfirm={() => {
-        void api<{ job?: JobDto }>(`/api/backup-destinations/${dest.id}?deleteRemote=${deleteRemote}`, { method: 'DELETE' })
+        void api<{ job?: JobDto }>(`/api/backup-destinations/${dest.id}?deleteRemote=${deleteRemote && !providerKeeps}`, { method: 'DELETE' })
           .then((res) => {
             // Deleting the copies there runs as a job; forgetting them is done at once.
             if (res.job) follow(res.job, { refresh: OFFSITE_QUERIES });
@@ -493,11 +495,9 @@ function RemoveDestinationDialog({
       }}
       onClose={onClose}
     >
-      <Toggle
-        checked={deleteRemote}
-        onChange={setDeleteRemote}
-        label="Also delete the copies stored there"
-      />
+      {!providerKeeps && (
+        <Toggle checked={deleteRemote} onChange={setDeleteRemote} label="Also delete the copies stored there" />
+      )}
     </ConfirmDialog>
   );
 }

@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { backupCopies, backupDestinations, backups, jobs, servers, sites } from '../../src/db/schema.js';
@@ -523,5 +525,37 @@ describe('PUT /api/settings: how long backups are kept', () => {
     for (const payload of [{ remoteBackupRetention: -1 }, { remoteBackupRetention: 10_001 }, { remoteBackupKeepDays: 3651 }, { backupKeepLocal: 'no' }]) {
       expect((await settings(payload)).statusCode, JSON.stringify(payload)).toBe(400);
     }
+  });
+});
+
+describe('GET /api/backups/:id/download while its files are being removed', () => {
+  it('refuses, rather than stream a folder on its way out', async () => {
+    const ctx = await authedApp();
+    addSite(ctx.world, 'alpha');
+    const root = ctx.world.config.paths.backups;
+    const dir = path.join(root, 'alpha', '20260928-120000');
+    fs.mkdirSync(dir, { recursive: true });
+    const row = ctx.world.db
+      .insert(backups)
+      .values({ siteSlug: 'alpha', type: 'manual', status: 'complete', path: dir, rootPath: root, filesPresent: 1, createdAt: Date.now() })
+      .returning()
+      .get();
+    // The removal waits on its server, as an rm over SSH does.
+    const files = ctx.world.servers.handleFor(1).files;
+    const rm = files.rm.bind(files);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    files.rm = async (p: string) => {
+      await gate;
+      return rm(p);
+    };
+    const removal = ctx.world.core.backup.removeLocalFiles(row);
+
+    const res = await ctx.app.inject({ method: 'GET', url: `/api/backups/${row.id}/download`, headers: ctx.headers });
+    expect(res.statusCode, res.body).toBe(409);
+    expect(res.json().error.message).toMatch(/leaving its server/);
+    release();
+    await removal;
+    expect(ctx.world.core.backup.isLosingFiles(row.id)).toBe(false);
   });
 });
