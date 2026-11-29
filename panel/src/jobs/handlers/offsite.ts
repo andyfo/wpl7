@@ -35,7 +35,12 @@ export async function backupOffsite(
   // leaves its server, after a copy compares with its files. This job is done with them by now.
   const leftServer =
     (ok > 0 || ctx.payload.leaveServer === true) &&
-    (await s.offsite.removeLocalOnceCopied(ctx.payload.backupId, { except: [ctx.jobId], verifiedAt, log: logOf(ctx) }));
+    (await s.offsite.removeLocalOnceCopied(ctx.payload.backupId, {
+      except: [ctx.jobId],
+      verifiedAt,
+      log: logOf(ctx),
+      checkCanceled: () => ctx.checkCanceled(),
+    }));
   if (leftServer) ctx.info('Removed from the server: its remote copies are done, and "Keep backups on the server too" is off.');
   ctx.setResult({ backupId: ctx.payload.backupId, copied: ok, failed, ...(leftServer ? { leftServer } : {}) });
 }

@@ -61,6 +61,8 @@ const checksSizeOnly = (provider: string, config: Record<string, string>): boole
 export const comparedBySizeAlone = (output: string): boolean => /\b[1-9]\d* hashes could not be checked\b/.test(output);
 
 export const offsiteLane = (serverId: number) => `offsite:${serverId}`;
+/** Where the jobs that compare a copy before a backup leaves its server run, beside the offsite lane. */
+export const leavingLane = (serverId: number) => `offsite-leave:${serverId}`;
 
 /** Marker the probe script prints, one per check, so one container answers everything. */
 const CHECK_PREFIX = 'CEOCHECK';
@@ -586,7 +588,12 @@ export class OffsiteService {
     ctx: CopyLog,
   ): Promise<boolean> {
     const handle = this.servers.handleFor(backup.serverId);
-    const remote = this.remoteFor(dest, backup);
+    // Where the copy row says, as its verification, size, fetch and purge read it: a prefix edited
+    // since the row was made does not move a copy half made.
+    const remote = this.remoteFor(dest, backup, copy.remotePath);
+    // An earlier attempt may have left an object of the right size and time but the wrong bytes -
+    // the comparison that failed it says so -, which a plain copy would skip as done.
+    const resend = copy.startedAt !== null;
     this.db
       .update(backupCopies)
       .set({ status: 'uploading', startedAt: Date.now(), error: null })
@@ -610,6 +617,7 @@ export class OffsiteService {
       '--stats-one-line',
       '--stats-log-level',
       'NOTICE',
+      ...(resend ? ['--ignore-times'] : []),
       ...(dest.bwlimit ? ['--bwlimit', dest.bwlimit] : []),
     ];
     await this.rclone(handle, dest, ['copy', '/data', remote.target, ...flags], {
@@ -657,9 +665,9 @@ export class OffsiteService {
    * or differs. `check --one-way` compares hashes where both sides have one, and sizes where not;
    * `cryptcheck` is `check` for an encrypted remote, comparing the local file's hash encrypted.
    * `strict` - the files are to leave the server - takes no comparison by size alone: where the
-   * destination keeps no checksum, or rclone says it compared some files without one, the copy is
-   * read back and compared byte for byte, at the destination's bandwidth limit and with an upload's
-   * time.
+   * destination keeps no checksum, or rclone says it compared some files without one - `cryptcheck`
+   * too, for an object that has none -, the copy is read back and compared byte for byte, at the
+   * destination's bandwidth limit and with an upload's time.
    */
   private async verifyCopy(backup: BackupRow, dest: BackupDestinationRow, remotePath: string, ctx: CopyLog, strict: boolean): Promise<void> {
     const handle = this.servers.handleFor(backup.serverId);
@@ -673,7 +681,7 @@ export class OffsiteService {
         timeoutMs: 2 * 3600_000,
         what: `verify at ${dest.name}`,
       });
-      readBack = strict && verb === 'check' && comparedBySizeAlone(`${res.stdout}\n${res.stderr}`);
+      readBack = strict && comparedBySizeAlone(`${res.stdout}\n${res.stderr}`);
       if (!readBack) return;
     }
     ctx.info(`Reading the copy at "${dest.name}" back to compare it: rclone has no checksum of it to compare.`);
@@ -1100,12 +1108,14 @@ export class OffsiteService {
    */
   async removeLocalOnceCopied(
     backupId: number,
-    opts: { except?: readonly number[]; verifiedAt?: readonly number[]; log?: CopyLog } = {},
+    opts: { except?: readonly number[]; verifiedAt?: readonly number[]; log?: CopyLog; checkCanceled?: () => void } = {},
   ): Promise<boolean> {
     const log = opts.log ?? silentLog;
     const ready = this.mayLeaveServer(backupId, opts.except);
     if (!ready) return false;
-    if (!ready.lasting.some((c) => opts.verifiedAt?.includes(c.destinationId))) {
+    // The destinations whose copy compared: removal relies on one of these, and on no other.
+    const compared = new Set(opts.verifiedAt ?? []);
+    if (!ready.lasting.some((c) => compared.has(c.destinationId))) {
       const copy = ready.lasting[0]!;
       const dest = this.byId(copy.destinationId);
       try {
@@ -1118,11 +1128,15 @@ export class OffsiteService {
         this.recordFailure(copy, dest, `Did not compare with the backup before its files left the server: ${message}`);
         return false;
       }
+      compared.add(copy.destinationId);
     }
+    // A job canceled meanwhile, or past its deadline, removes nothing.
+    opts.checkCanceled?.();
     // Asked again after the wait, with nothing awaited from here to the removal marking itself
-    // (BackupService.removeLocalFiles): a download or a job that started meanwhile wins.
+    // (BackupService.removeLocalFiles): a download or a job that started meanwhile wins, and so does
+    // a removal of the destination whose copy compared - another copy on record was not compared.
     const now = this.mayLeaveServer(backupId, opts.except);
-    if (!now) return false;
+    if (!now || !now.lasting.some((c) => compared.has(c.destinationId))) return false;
     try {
       await this.backup.removeLocalFiles(now.row);
     } catch {
@@ -1134,10 +1148,11 @@ export class OffsiteService {
   }
 
   /**
-   * Queue a job for each backup that may leave its server now and has no copy job: copied before
+   * Queue a job for a backup that may leave its server now and has no copy job: copied before
    * "Keep backups on the server too" went off, or used by a job when its upload ended. The job
-   * compares a copy with the files before removing them (removeLocalOnceCopied). At most
-   * MAX_ENQUEUE_PER_TICK per server a tick, like the uploads.
+   * compares a copy with the files before removing them (removeLocalOnceCopied), which can be a
+   * read-back of hours: in a lane of its own, one at a time on each server, so the uploads and
+   * fetches of the server's offsite lane never wait behind them.
    */
   private enqueueLeaving(doomed: ReadonlyMap<number, unknown>): number {
     if (!this.worker || this.settings.get('backupKeepLocal') !== false) return 0;
@@ -1151,18 +1166,25 @@ export class OffsiteService {
       .all();
     if (candidates.length === 0) return 0;
     const active = new Set(this.activeUploadBackupIds());
-    const perServer = new Map<number, number>();
+    // Servers with one already queued or running.
+    const busy = new Set(
+      this.db
+        .select({ lane: jobs.lane })
+        .from(jobs)
+        .where(and(eq(jobs.type, 'backup.offsite'), inArray(jobs.status, ['queued', 'running'])))
+        .all()
+        .map((j) => j.lane),
+    );
     let enqueued = 0;
     for (const backup of candidates) {
-      if (active.has(backup.id) || doomed.has(backup.id)) continue;
-      const count = perServer.get(backup.serverId) ?? 0;
-      if (count >= MAX_ENQUEUE_PER_TICK) continue;
+      const lane = leavingLane(backup.serverId);
+      if (busy.has(lane) || active.has(backup.id) || doomed.has(backup.id)) continue;
       const server = this.servers.rowById(backup.serverId);
       if (!server || server.status === 'unreachable') continue;
       if (!this.mayLeaveServer(backup.id)) continue;
-      perServer.set(backup.serverId, count + 1);
+      busy.add(lane);
       this.worker.enqueue('backup.offsite', { backupId: backup.id, leaveServer: true }, undefined, {
-        lane: offsiteLane(backup.serverId),
+        lane: leavingLane(backup.serverId),
         siteSlug: backup.siteSlug,
       });
       enqueued++;

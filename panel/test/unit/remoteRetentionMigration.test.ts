@@ -66,8 +66,9 @@ describe('migration 0036: the remote copies keep what they had', () => {
     });
   });
 
-  it("leaves empty what the server's own values keep the same", () => {
-    expect(upgrade((db) => (panel(db, 10, 0, 0), destination(db, 'bucket', 10)))).toEqual({});
+  it("sets the count even where it is the server's: a set count is of each destination's own copies", () => {
+    // Left empty, the server's ranking of the site's backups would take the copies of one that missed some.
+    expect(upgrade((db) => (panel(db, 10, 0, 0), destination(db, 'bucket', 10)))).toEqual({ 'backup.remoteRetention': 10 });
   });
 
   it("sets no keep period for the copies when a site's own would delete them", () => {
@@ -79,6 +80,6 @@ describe('migration 0036: the remote copies keep what they had', () => {
          values ('shop', 1, 'Shop', '[]', 'shop.test', '8.3', 'running', 'd', 'u', 'p', 'c', 0, 0, 7)`,
       ).run();
     });
-    expect(upgraded).toEqual({ 'backup.remoteKeepDays': 0 });
+    expect(upgraded).toEqual({ 'backup.remoteRetention': 10, 'backup.remoteKeepDays': 0 });
   });
 });

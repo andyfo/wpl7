@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import {
   backupCopies,
   backupDestinations,
@@ -773,7 +773,7 @@ describe('Settings -> Backups, for the remote copies', () => {
     expect(await removeOnce(w, first.id)).toBe(true);
   });
 
-  it('queues the ones copied before the switch went off, which compare a copy and leave', async () => {
+  it('queues the ones copied before the switch went off, one at a time per server, in a lane of their own', async () => {
     const w = await makeWorld({ exec: hostExec });
     const { made } = await fourCopied(w);
     const waiting = await w.core.backup.create(w.db.select().from(sites).get()!, 'scheduled', {});
@@ -781,16 +781,66 @@ describe('Settings -> Backups, for the remote copies', () => {
     w.db.delete(jobs).run();
     w.deps.settings.update({ backupKeepLocal: false });
 
-    expect(w.offsite.tick().enqueued).toBe(5); // the upload again, and four to leave
-    const leaving = w.db.select().from(jobs).where(eq(jobs.type, 'backup.offsite')).all().filter((j) => JSON.parse(j.payload).leaveServer);
-    expect(leaving).toHaveLength(4);
-    for (const job of leaving) await backupOffsite(new JobContext(job.id, JSON.parse(job.payload), w.db) as never, w.core);
+    const leavingJobs = () => w.db.select().from(jobs).where(and(eq(jobs.type, 'backup.offsite'), eq(jobs.status, 'queued'))).all().filter((j) => JSON.parse(j.payload).leaveServer);
+    for (let round = 0; round < 4; round++) {
+      w.offsite.tick();
+      w.offsite.tick(); // nothing more while one is queued
+      const queued = leavingJobs();
+      expect(queued).toHaveLength(1);
+      expect(queued[0]!.lane).toBe('offsite-leave:1');
+      await backupOffsite(new JobContext(queued[0]!.id, JSON.parse(queued[0]!.payload), w.db) as never, w.core);
+      w.db.update(jobs).set({ status: 'succeeded' }).where(eq(jobs.id, queued[0]!.id)).run();
+    }
     expect(made.map((b) => rowOf(w, b.id)!.filesPresent)).toEqual([0, 0, 0, 0]);
     expect(rowOf(w, waiting.id)!.filesPresent).toBe(1);
     // One compare each, before its files went.
     expect(rcloneCalls(w).filter((c) => / check /.test(c.argv))).toHaveLength(4);
-    w.db.update(jobs).set({ status: 'succeeded' }).run();
-    expect(w.offsite.tick().enqueued).toBe(1); // only the waiting one's upload
+    w.offsite.tick();
+    expect(leavingJobs()).toHaveLength(0);
+  });
+
+  it('keeps the files when the destination whose copy compared is being removed meanwhile', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { dest, made } = await fourCopied(w);
+    const other = addDestination(w, { name: 'other' });
+    copyAt(w, made[0]!, other);
+    // The compare is of the first destination's copy; its removal is asked for while it runs.
+    w.docker.ephemeral = (opts) => {
+      if (opts.cmd.join(' ').includes(' check ')) w.worker.enqueue('backup.offsitePurge', { destinationId: dest.id }, undefined, { lane: 'offsite:1' });
+      return { stdout: '', stderr: '', exitCode: 0 };
+    };
+    expect(await removeOnce(w, made[0]!.id)).toBe(false);
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+  });
+
+  it('removes nothing once the job is canceled, or past its deadline, during the compare', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { made } = await fourCopied(w);
+    const job = w.worker.enqueue('backup.offsite', { backupId: made[0]!.id, leaveServer: true }, undefined, { lane: 'offsite-leave:1' });
+    const ctx = new JobContext(job.id, { backupId: made[0]!.id, leaveServer: true }, w.db);
+    w.docker.ephemeral = (opts) => {
+      if (opts.cmd.join(' ').includes(' check ')) ctx.cancelRequested = true;
+      return { stdout: '', stderr: '', exitCode: 0 };
+    };
+    await expect(backupOffsite(ctx as never, w.core)).rejects.toThrow();
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+  });
+
+  it("reads an encrypted copy back when cryptcheck could not compare an object's hash", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const site = makeSite(w);
+    addDestination(w, { encryption: 'crypt' });
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    w.docker.ephemeral = (opts) =>
+      opts.cmd.join(' ').includes(' cryptcheck ')
+        ? { stdout: '', stderr: 'NOTICE: Encrypted drive: 0 differences found\nNOTICE: Encrypted drive: 1 hashes could not be checked', exitCode: 0 }
+        : { stdout: '', stderr: '', exitCode: 0 };
+    w.offsite.tick();
+    await w.offsite.uploadBackup(backup.id);
+    expect(rcloneCalls(w).some((c) => / check .*--download/.test(c.argv))).toBe(true);
   });
 
   it('keeps the files of a backup copied earlier whose copy does not compare, and copies it again', async () => {
@@ -858,6 +908,29 @@ describe('Settings -> Backups, for the remote copies', () => {
       const check = rcloneCalls(w).find((c) => / check /.test(c.argv))!;
       expect(check.argv.includes('--download')).toBe(!keepLocal);
     }
+  });
+
+  it('uploads to the path its copy row records, also after the prefix is edited, and resends on a retry', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    const dest = addDestination(w);
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    w.offsite.tick();
+    const recorded = copiesOf(w, backup.id)[0]!.remotePath;
+    w.offsite.update(dest.id, { config: { prefix: 'moved.example.com' } });
+    w.docker.execQueue.push({ stdout: '', stderr: 'AccessDenied', exitCode: 1 });
+    await w.offsite.uploadBackup(backup.id).catch(() => undefined);
+    w.db.update(backupCopies).set({ nextAttemptAt: 1 }).where(eq(backupCopies.backupId, backup.id)).run();
+    await w.offsite.uploadBackup(backup.id);
+
+    const copies = rcloneCalls(w).filter((c) => /exec rclone copy /.test(c.argv));
+    expect(copies).toHaveLength(2);
+    for (const c of copies) expect(c.argv).toContain(`DEST:${recorded}`);
+    // The first time nothing is there yet; the retry sends every file again.
+    expect(copies[0]!.argv).not.toContain('--ignore-times');
+    expect(copies[1]!.argv).toContain('--ignore-times');
+    const check = rcloneCalls(w).filter((c) => / check /.test(c.argv)).at(-1)!;
+    expect(check.argv).toContain(`DEST:${recorded}`);
   });
 
   it('counts the backups a destination is the only place of', async () => {
