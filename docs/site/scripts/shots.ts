@@ -123,7 +123,17 @@ export const SHOTS: Shot[] = [
     path: '/?php=8.4',
     theme: 'light',
   },
-  { name: 'sites-list', what: 'Sites → All sites: thirteen sites on three servers, and two hosted elsewhere', path: '/sites', theme: 'both', hero: true },
+  { name: 'sites-list', what: 'Sites → All sites: All websites, with thirteen sites on three servers and two hosted elsewhere', path: '/sites', theme: 'both', hero: true },
+  { name: 'sites-groups', what: 'Sites → All sites: a group in an order of its own, and one sorted A–Z', path: '/sites', theme: 'light', prepare: scrollTo('Retail') },
+  {
+    name: 'sites-group-edit',
+    what: 'The Edit group dialog: the group’s name and its sites ticked',
+    path: '/sites',
+    theme: 'light',
+    prepare: async (page) => {
+      await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+    },
+  },
   {
     name: 'site-new',
     what: 'The New site wizard, its first step filled in',
@@ -220,7 +230,7 @@ export const SHOTS: Shot[] = [
     theme: 'light',
     prepare: button('Failed'),
   },
-  { name: 'sites-external', what: 'Sites → All sites: the sites hosted elsewhere, one whose plugin does not answer', path: '/sites', theme: 'light', prepare: scrollTo('External') },
+  { name: 'sites-external', what: 'Sites → All sites: a group of the sites hosted elsewhere, one whose plugin does not answer', path: '/sites', theme: 'light', prepare: scrollTo('External') },
   { name: 'site-wordpress', what: 'A site’s WordPress tab: updates and plugins', path: '/sites/northwind-bakery', theme: 'both', prepare: tab('WordPress') },
   { name: 'site-updates', what: 'A site’s WordPress tab: an update waiting and a known vulnerability', path: '/sites/blue-fern', theme: 'light', prepare: tab('WordPress') },
   {

@@ -49,6 +49,7 @@ The docs' screenshots are taken from it: `npm run shoot` in `docs/site`.
 | `databases.ts` | each site's tables for the database browser, a database added to one site, one no site uses, and each server's sizes |
 | `apps.ts` | a container app: its routes (three on a WordPress site's domain), environment, mount, deploys and log |
 | `php.ts` | what php.net said on the demo's date, and a site that did not move onto the newest PHP |
+| `groups.ts` | the Sites page's groups: one in an order of its own, one sorted A–Z, and one of the sites hosted elsewhere |
 
 A page shows something wrong or empty: find the endpoint it calls (`web/src/api/hooks.ts`) and
 seed what that reads. `DEMO_DEBUG=1` logs every container command nothing answers.

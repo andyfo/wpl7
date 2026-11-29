@@ -2,7 +2,7 @@
 title: Container apps
 description: 'A container app is a site that runs one container from your own image: create one with POST /api/sites and app "container". Its hosts are the ones its routes name. Secret values (a secret variable, the registry token, the deploy token) are never in an answer: a secret shows as {secret: true, set}. A container app answers 409 to the WordPress, PHP, cache, cron, FTP, file and scan endpoints.'
 sidebar:
-  order: 2.04
+  order: 2.05
 sources:
   - panel/shared/apiDocs.ts
 ---
