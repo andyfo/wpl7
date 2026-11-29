@@ -87,6 +87,7 @@ for a reason; remove one once there is nothing left to watch.
 | [MCP: no way to hand a tool a file](#mcp-no-way-to-hand-a-tool-a-file) | Low | 2026-11-25 18:17 UTC | `io.modelcontextprotocol/files` is a draft extension, last changed 2026-11-09, with no reference implementation and no app known to support it |
 | [CI: the Web FTP scripts' tests, on the site image's Debian](#ci-the-web-ftp-scripts-tests-on-the-site-images-debian) | Low | 2026-11-26 09:05 UTC | WordPress's fpm image and `node:22-trixie` are both Debian 13.8 with GNU coreutils 9.7; `ubuntu-latest` is Ubuntu 26.04, whose `head` is uutils 0.10.0 |
 | [Vitest: a stopped run and the global setup's teardown](#vitest-a-stopped-run-and-the-global-setups-teardown) | Low | 2026-11-26 13:47 UTC | 5.0.3 and 5.1.2, the latest: Ctrl-C and SIGTERM end `vitest run` with `process.exit()`, which skips the teardown; the `exit` hook deletes the run's temp folder |
+| [rclone: which destinations keep checksums, as a backup leaving the server relies on it](#rclone-which-destinations-keep-checksums-as-a-backup-leaving-the-server-relies-on-it) | Medium | 2026-11-29 19:33 UTC | rclone 1.76.0's docs: FTP keeps none; WebDAV keeps SHA1 and MD5 for Fastmail, ownCloud and Nextcloud only; the panel pins 1.71 |
 
 ## Traefik: an idle visitor's rate limit refills
 
@@ -1982,3 +1983,26 @@ for a reason; remove one once there is nothing left to watch.
 - **When it changes:** if the signal handler runs the teardown, the `exit` hook can go. If the
   workers stop inheriting the global setup's TMPDIR, hand them the folder through Vitest's `env`
   option instead, made when `panel/vitest.config.ts` loads.
+
+## rclone: which destinations keep checksums, as a backup leaving the server relies on it
+
+- **Priority:** Medium
+- **Last checked:** 2026-11-29 19:33 UTC. rclone 1.76.0 is the latest (the panel pins `rclone/rclone:1.71`,
+  `panel/src/config.ts`). Its [FTP page](https://rclone.org/ftp/): "Rclone's FTP backend does not
+  support any checksums but can compare file sizes." Its [WebDAV page](https://rclone.org/webdav/):
+  "when used with Fastmail Files, ownCloud or Nextcloud rclone will support SHA1 and MD5 hashes", and
+  "plain WebDAV does not support hashes". The [overview](https://rclone.org/overview/) lists no hash
+  for FTP.
+- **The problem:** `rclone check` compares sizes only where a destination keeps no checksum, and
+  still succeeds. With **Keep backups on the server too** off (`backup.keepLocal`), that check is the
+  last one before a backup's files leave its server, so a damaged copy of the right size would be
+  found only at Fetch back.
+- **What we do about it:** `checksSizeOnly` in `panel/src/services/offsite.ts` names FTP, and WebDAV
+  unless its server software is Nextcloud or ownCloud. With the switch off, an upload there is checked
+  with `rclone check --download`, which reads the copy back. Encrypted destinations use `cryptcheck`
+  and S3 and SFTP compare hashes, so they are not read back.
+- **Check:** the three pages above, for the rclone release the panel pins and the latest: whether FTP
+  gained a checksum, whether WebDAV's list of vendors with hashes changed, and whether the vendors the
+  destination form offers (`panel/shared/backupProviders.ts`) are still among them.
+- **When it changes:** a destination that gained checksums leaves `checksSizeOnly`, so its uploads are
+  not read back for nothing. One that lost them, or a new vendor or provider without them, joins it.
