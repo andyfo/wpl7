@@ -87,7 +87,7 @@ for a reason; remove one once there is nothing left to watch.
 | [MCP: no way to hand a tool a file](#mcp-no-way-to-hand-a-tool-a-file) | Low | 2026-11-25 18:17 UTC | `io.modelcontextprotocol/files` is a draft extension, last changed 2026-11-09, with no reference implementation and no app known to support it |
 | [CI: the Web FTP scripts' tests, on the site image's Debian](#ci-the-web-ftp-scripts-tests-on-the-site-images-debian) | Low | 2026-11-26 09:05 UTC | WordPress's fpm image and `node:22-trixie` are both Debian 13.8 with GNU coreutils 9.7; `ubuntu-latest` is Ubuntu 26.04, whose `head` is uutils 0.10.0 |
 | [Vitest: a stopped run and the global setup's teardown](#vitest-a-stopped-run-and-the-global-setups-teardown) | Low | 2026-11-26 13:47 UTC | 5.0.3 and 5.1.2, the latest: Ctrl-C and SIGTERM end `vitest run` with `process.exit()`, which skips the teardown; the `exit` hook deletes the run's temp folder |
-| [rclone: which destinations keep checksums, as a backup leaving the server relies on it](#rclone-which-destinations-keep-checksums-as-a-backup-leaving-the-server-relies-on-it) | Medium | 2026-11-29 19:33 UTC | rclone 1.76.0's docs: FTP keeps none; WebDAV keeps SHA1 and MD5 for Fastmail, ownCloud and Nextcloud only; the panel pins 1.71 |
+| [rclone: which destinations keep checksums, as a backup leaving the server relies on it](#rclone-which-destinations-keep-checksums-as-a-backup-leaving-the-server-relies-on-it) | Medium | 2026-11-29 20:16 UTC | rclone 1.76.0's docs: FTP keeps none; WebDAV keeps SHA1 and MD5 for Fastmail, ownCloud and Nextcloud only. In 1.71.0 and 1.76.0, `check` sums up "%d hashes could not be checked" and exits 0 for them |
 
 ## Traefik: an idle visitor's rate limit refills
 
@@ -1987,8 +1987,12 @@ for a reason; remove one once there is nothing left to watch.
 ## rclone: which destinations keep checksums, as a backup leaving the server relies on it
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-29 19:33 UTC. rclone 1.76.0 is the latest (the panel pins `rclone/rclone:1.71`,
-  `panel/src/config.ts`). Its [FTP page](https://rclone.org/ftp/): "Rclone's FTP backend does not
+- **Last checked:** 2026-11-29 20:16 UTC. rclone 1.76.0 is the latest (the panel pins `rclone/rclone:1.71`,
+  `panel/src/config.ts`). In `fs/operations/check.go` of v1.71.0 and v1.76.0, `check` ends with
+  `"%d hashes could not be checked"` (`fs.Logf`) for files it compared without a hash, and returns an
+  error only for differences, missing files among them. An SFTP server that runs no command reports
+  no hash type (`backend/sftp/sftp.go`, v1.76.0). `cryptcheck` refuses to run where the remote under
+  the encryption has no hash: `"%s:%s does not support any hashes"`. Its [FTP page](https://rclone.org/ftp/): "Rclone's FTP backend does not
   support any checksums but can compare file sizes." Its [WebDAV page](https://rclone.org/webdav/):
   "when used with Fastmail Files, ownCloud or Nextcloud rclone will support SHA1 and MD5 hashes", and
   "plain WebDAV does not support hashes". The [overview](https://rclone.org/overview/) lists no hash
