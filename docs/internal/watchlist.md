@@ -24,7 +24,7 @@ for a reason; remove one once there is nothing left to watch.
 | [AMWScan: the pinned image and its signatures](#amwscan-the-pinned-image-and-its-signatures) | High | 2026-11-24 10:53 UTC | 0.21.20, the latest, pinned; same definitions; ends 0.21.12's crash on oversized scripts; engine test passes |
 | [AMWScan: WPL7's tuning of it](#amwscan-wpl7s-tuning-of-it) | Medium | 2026-11-24 10:53 UTC | On 0.21.20 both overrides apply and `@preg_replace` is still dropped; engine test passes |
 | [SFTPGo: our build and its overwrite patch](#sftpgo-our-build-and-its-overwrite-patch) | High | 2026-11-24 09:19 UTC | 2.7.6 is the latest, no new advisory; patch still needed |
-| [PHP security releases and the site image's floor](#php-security-releases-and-the-site-images-floor) | High | 2026-11-19 19:51 UTC | 8.2.36, 8.3.37, 8.4.28 and 8.5.13 out today, all security releases: floor raised to them, released in 0.4.1; Docker's bases and the edge images carry them; the refresh workflow has had no scheduled run on `main` yet |
+| [PHP security releases and the site image's floor](#php-security-releases-and-the-site-images-floor) | High | 2026-11-28 19:58 UTC | No release since 2026-11-19: the bases, 0.5.0's and edge's images carry the floors; a notice's "between 14:00 and 14:30 UTC" is read as its date alone; the 30-minute refresh starts only every 7 to 10 hours, every run passing |
 | [phpredis: the pinned 6.3.0](#phpredis-the-pinned-630) | Medium | 2026-11-01 09:08 UTC | 6.3.0 is the latest on PECL and GitHub |
 | [Redis in the site image](#redis-in-the-site-image) | Medium | 2026-11-01 09:08 UTC | Debian's 5:8.0.2-3+deb13u3; three open issues on trixie, none reachable here; `LICENSE.txt` still offers AGPLv3 |
 | [The Redis Object Cache plugin: its constants and `wp redis`](#the-redis-object-cache-plugin-its-constants-and-wp-redis) | Medium | 2026-11-01 09:08 UTC | 3.0.0 is the latest; all seven constants and `status`, `enable`, `disable` are in its code |
@@ -38,7 +38,7 @@ for a reason; remove one once there is nothing left to watch.
 | [Download Monitor and Complianz, as the page cache's design relies on them](#download-monitor-and-complianz-as-the-page-caches-design-relies-on-them) | Low | 2026-11-01 09:08 UTC | Download Monitor 5.3.6 and Complianz 7.5.6 as relied on; Cookiebot 4.7.5 reads its cookie in PHP |
 | [Cloudflare's request headers](#cloudflares-request-headers) | Low | 2026-11-01 09:08 UTC | Default and visitor location headers are on the list; `CF-Worker`, `CF-Connecting-O2O` and two managed transforms' are not |
 | [Docker: the firewall backend](#docker-the-firewall-backend) | Medium | 2026-11-03 08:38 UTC | Docker 29.9.2: nftables backend still experimental, iptables the default |
-| [Docker: the build cache and image names, as the nightly clean-up reads them](#docker-the-build-cache-and-image-names-as-the-nightly-clean-up-reads-them) | Medium | 2026-10-27 17:47 UTC | Docker 29.9.2: both prune parameters trim, `all` would remove shared layers first |
+| [Docker: the build cache and image names, as the nightly clean-up reads them](#docker-the-build-cache-and-image-names-as-the-nightly-clean-up-reads-them) | Medium | 2026-11-28 18:22 UTC | Docker 29.10.1: both prune parameters trim, oldest first; `all` would still remove shared layers first; GC policy and image listing unchanged |
 | [Docker: a CPU cap stays on a running container](#docker-a-cpu-cap-stays-on-a-running-container) | Low | 2026-10-19 16:22 UTC | Open upstream; worked around by a new container |
 | [Docker: a signal counts as stopping a container by hand](#docker-a-signal-counts-as-stopping-a-container-by-hand) | Medium | 2026-11-01 06:30 UTC | Docker 28.1.1: after `docker kill --signal USR1`, a container with `unless-stopped` that exits stays down |
 | [Traefik: a router on web beside the HTTPS redirect](#traefik-a-router-on-web-beside-the-https-redirect) | High | 2026-11-24 09:19 UTC | Traefik 3.7.20 and 3.8.0: nothing on entry point redirections, router priorities or the ACME HTTP challenge; engine test not run at this check |
@@ -233,18 +233,15 @@ for a reason; remove one once there is nothing left to watch.
 ## PHP security releases and the site image's floor
 
 - **Priority:** High
-- **Last checked:** 2026-11-19 19:51 UTC. PHP 8.5.13, 8.4.28, 8.3.37 and 8.2.36 came out today,
-  all security releases. GitHub lists 12 to 17 advisories for them, several critical: among them
-  CVE-2026-115560, the session upload progress bug php.net warned of on 2026-10-23, remote code
-  execution through session files and the timezone cache, and request smuggling in PHP-FPM. The
-  floor is raised to the four, and 0.4.1 ships it. 8.6.0 came out too; `WP_PHP_VERSIONS` does not
-  offer 8.6, so it needs no floor yet. The official `php` images and `wordpress:php<X.Y>-fpm`
-  carry all four, and so do the newest edge build's images. The published 0.4.0 images do not: the
-  refresh workflow has had no scheduled run on `main` in the two hours since it merged, and an
-  install on 0.4.0 has no `php-releases` schedule to follow them anyway, so 0.4.1 is what brings
-  the new PHP to installs that pull their images. A panel on `main` read today's releases and
-  advisories as its fixtures have them, built its 8.4 images on the new base and moved its sites
-  onto 8.4.28.
+- **Last checked:** 2026-11-28 19:58 UTC. No PHP release and no php-src advisory since the
+  last check: 8.5.13, 8.4.28, 8.3.37 and 8.2.36 are the newest, with 8.6.0. Docker's bases,
+  0.5.0's `php<X.Y>-0.5.0`, and edge's `php<X.Y>-sha-1d47f48` and `php<X.Y>-edge` all carry them,
+  and the Dockerfile's floors match. The panel's parsers take every live answer, but the
+  2026-11-18 notice says "between 14:00 and 14:30 UTC", which `phpUpstream.ts` reads as the date
+  alone, so the alert email leaves the time out. The fixture has "at 14:00 UTC". That was so at the
+  last check too. `site-images-refresh.yml` is on and its 29 scheduled runs since 2026-11-20
+  passed, but GitHub starts the 30-minute schedule only every 7 to 10 hours: a release can reach
+  the published images about 10 hours late. Run it by hand at the next security release.
 - **The problem:** a site's PHP is whatever its server's `wpl7-wordpress:php<X.Y>` image has, and
   that image is built on `wordpress:php<X.Y>-fpm`. Docker rebuilds that base a few hours after
   each PHP release: on 2026-10-21 the `php` images had the release after about two hours and the
@@ -587,8 +584,13 @@ for a reason; remove one once there is nothing left to watch.
 ## Docker: the build cache and image names, as the nightly clean-up reads them
 
 - **Priority:** Medium
-- **Last checked:** 2026-10-27 17:47 UTC. Measured on Docker Engine 29.9.2, in two throwaway `docker:29-dind`
-  daemons, one on each image store (`--storage-driver=overlay2` for the classic one).
+- **Last checked:** 2026-11-28 18:22 UTC. Measured on Docker Engine 29.10.1, in two throwaway
+  `docker:29-dind` daemons, one on each image store. Its notes, 29.9.3's and 29.10.0's, and API
+  1.57 change nothing here: `keep-storage` is still read without `reserved-space`, BuildKit's prune
+  code is the same from v0.34.0 to v0.35.1, and `gc.go` is identical. A limit of 6.29 MB took the
+  private cache from 12.69 to 4.24 MB on containerd and from 12.58 to 4.19 MB on the classic store,
+  oldest first, and kept the shared cache. With `all`, a shared layer went first on both. On
+  containerd that freed 5.3 of its 10.5 MB, BuildKit's own copy, and the image still ran.
 - **The problem:** dockerd trims the build cache only when free space falls under 20% of the disk,
   and then only down to 10% of it (`DefaultGCPolicy` in moby's
   `daemon/internal/builder-next/worker/gc.go`). The nightly housekeeping trims it itself instead,
@@ -609,9 +611,10 @@ for a reason; remove one once there is nothing left to watch.
     uses, running or stopped, is refused with 409 without `force`.
 - **Check:** the Engine API changelog and the release notes since the last check. Look for
   `keep-storage` being removed, a change to how `reserved-space` and `all` select records, and a
-  change to the default builder GC policy. Then run the probe again: build three images whose
-  first stage writes a few MB that the final stage leaves out, and call `pruneBuildCache` with a
-  smaller limit. The private cache must shrink to it, oldest first.
+  change to the default builder GC policy. Then run the probe again: build three images with
+  BuildKit, `version=2` through the API, as the classic builder keeps no build cache. Their first
+  stage writes a few MB that the final stage leaves out. Call `pruneBuildCache` with a smaller
+  limit: the private cache must shrink to it, oldest first.
 - **When it changes:** if `keep-storage` is gone, drop it from `pruneBuildCache`. If the default
   GC starts trimming early enough on its own, consider dropping the nightly trim. If image listing
   changes, rerun `test/unit/dockerCleanup.test.ts`'s cases against a real daemon before relying on

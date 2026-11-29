@@ -20,6 +20,7 @@ import { registerErrorHandler } from './plugins/errorHandler.js';
 import { registerAuthRoutes } from './routes/auth.js';
 import { registerUserRoutes } from './routes/users.js';
 import { registerSiteRoutes } from './routes/sites.js';
+import { registerSiteGroupRoutes } from './routes/siteGroups.js';
 import { registerImportRoutes } from './routes/imports.js';
 import { registerConnectionRoutes } from './routes/connections.js';
 import { registerBackupRoutes } from './routes/backups.js';
@@ -113,6 +114,7 @@ export async function buildServer(
   registerAuthRoutes(app, deps);
   registerUserRoutes(app, deps);
   registerSiteRoutes(app, deps);
+  registerSiteGroupRoutes(app, deps);
   registerImportRoutes(app, deps);
   registerConnectionRoutes(app, deps);
   registerBackupRoutes(app, deps);

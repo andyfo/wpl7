@@ -130,6 +130,7 @@ const SITE_QUERY_REVIEW: Record<string, Record<string, Verdict>> = {
   'services/securityViews.ts': { securityOverview: hosted('hostedSites()'), fleetScans: hosted('hostedSites()') },
   'services/phpReleases.ts': { readSitePhp: hosted('isExternal(site)'), sweepPhpReleases: hosted('hostedSites()') },
   'services/phpUpdates.ts': { siteRows: hosted('hostedSites()') },
+  'services/siteGroups.ts': { siteIdsOf: NAMES, knownIdsOf: NAMES, context: NAMES },
   'services/siteHardening.ts': { sweepHardening: hosted('hostedSites()') },
   'services/siteImages.ts': { sweepSiteImages: hosted('hostedSites()') },
   'services/sites.ts': {
@@ -277,6 +278,7 @@ const SITE_APP_REVIEW: Record<string, Record<string, AppVerdict>> = {
   'services/securityViews.ts': { securityOverview: apps('each site with its own policy, by its app'), fleetScans: SCANNED },
   'services/phpReleases.ts': { readSitePhp: ANY_SITE, sweepPhpReleases: ANY_SITE },
   'services/phpUpdates.ts': { siteRows: apps('a PHP site runs the site image, and moves onto a new one like a WordPress site') },
+  'services/siteGroups.ts': { siteIdsOf: APP_NAMES, knownIdsOf: APP_NAMES, context: APP_NAMES },
   'services/siteHardening.ts': { sweepHardening: ANY_SITE },
   'services/siteImages.ts': { sweepSiteImages: apps('a PHP site follows its image too, once the image can run it (isPhpSite in canRun)') },
   'services/sites.ts': {
@@ -494,6 +496,11 @@ const SITE_IMAGE_REVIEW: Record<string, Record<string, ImageVerdict>> = {
   'services/siteCron.ts': {
     runningOn: images('by its cron lines, which only a PHP site has'),
     tick: images('PHP sites\' own cron lines: the query asks for app php itself'),
+  },
+  'services/siteGroups.ts': {
+    siteIdsOf: images('reads names and ids only'),
+    knownIdsOf: images('reads names and ids only'),
+    context: images('reads names and ids only'),
   },
   'services/siteHardening.ts': {
     sweepHardening: images('rebuilds only containers labelled wpl7.role=wordpress, and an app\'s is labelled wpl7.role=app'),

@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useSearchParams } from 'react-router';
 import type { JobStatus } from '../../../shared/schemas';
 import type { HealthTone, SiteHealth } from '../lib/siteHealth';
+import { Icon } from './Icon';
 
 export function Card({
   title,
@@ -232,6 +233,149 @@ export function Segmented<T extends string>({
       ))}
     </div>
   );
+}
+
+/**
+ * Close an open menu on a press outside it, on Escape, and on Back or Forward, which change
+ * the folder under it. A menu at the pointer also closes when the page moves beneath it.
+ */
+export function useDismiss(ref: RefObject<HTMLElement | null>, open: boolean, close: () => void, atPointer = false) {
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) closeRef.current();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') closeRef.current();
+    };
+    const onAway = () => closeRef.current();
+    const moves = atPointer ? (['resize', 'blur'] as const) : [];
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    window.addEventListener('popstate', onAway);
+    for (const type of moves) window.addEventListener(type, onAway);
+    if (atPointer) document.addEventListener('scroll', onAway, true);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+      window.removeEventListener('popstate', onAway);
+      for (const type of moves) window.removeEventListener(type, onAway);
+      if (atPointer) document.removeEventListener('scroll', onAway, true);
+    };
+  }, [ref, open, atPointer]);
+}
+
+/**
+ * A filter of several choices behind one button: a box for each, ticked while it shows. `hidden`
+ * lists the ones left out, so that a choice added later shows until it is unticked. The button
+ * says what shows: `every`, one by its name, 3 groups, No groups. `Only` beside a choice shows
+ * that one alone.
+ */
+export function CheckMenu<T extends string | number>({
+  label,
+  every,
+  options,
+  hidden,
+  onChange,
+}: {
+  /** What the menu filters, plural: "Groups". */
+  label: string;
+  /** The button's words while nothing is left out: "All groups". Spelled out, as the docs name it. */
+  every: string;
+  options: readonly { id: T; label: string }[];
+  hidden: readonly T[];
+  onChange: (hidden: T[]) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  // How far the menu moves sideways to stay in the window: it opens under the button's right edge,
+  // and a toolbar that wraps on a phone can put that edge near the window's left one.
+  const [shift, setShift] = useState(0);
+  const applied = useRef(0);
+  applied.current = shift;
+  useDismiss(ref, open, () => setOpen(false));
+  const fit = useCallback(() => {
+    const rect = menu.current?.getBoundingClientRect();
+    if (!rect) return;
+    const margin = 8;
+    const edge = document.documentElement.clientWidth - margin;
+    // Where it would be with no shift.
+    const left = rect.left - applied.current;
+    const right = rect.right - applied.current;
+    setShift(left < margin ? margin - left : right > edge ? edge - right : 0);
+  }, []);
+  // On every render while open: choosing Only renames the button, which can move it or wrap the toolbar.
+  useLayoutEffect(() => {
+    if (open) fit();
+  });
+  useEffect(() => {
+    if (!open) return;
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, [open, fit]);
+  const left = new Set(hidden);
+  const shown = options.filter((o) => !left.has(o.id));
+  const noun = label.toLowerCase();
+  const summary =
+    shown.length === options.length ? every : shown.length === 0 ? `No ${noun}` : shown.length === 1 ? shown[0]!.label : `${shown.length} ${noun}`;
+  const filtered = shown.length < options.length;
+  return (
+    <div ref={ref} className="relative">
+      <button
+        type="button"
+        aria-haspopup="true"
+        aria-expanded={open}
+        aria-label={`${label}: ${summary}`}
+        onClick={() => setOpen((v) => !v)}
+        className={`check-menu-button ${filtered ? 'check-menu-filtered' : ''}`}
+      >
+        <span className="max-w-48 truncate">{summary}</span>
+        <span className="shrink-0 opacity-60">
+          <Icon name="chevron" size={14} />
+        </span>
+      </button>
+      {open && (
+        <div
+          ref={menu}
+          role="group"
+          aria-label={label}
+          style={shift ? { transform: `translateX(${shift}px)` } : undefined}
+          className="absolute right-0 z-30 mt-1 max-h-96 w-max max-w-[calc(100vw-16px)] min-w-56 overflow-y-auto rounded-lg border border-neutral-200 bg-surface py-1 shadow-lg"
+        >
+          {options.map((o) => (
+            <div key={String(o.id)} className="group/opt flex items-center gap-2 px-3 py-1.5 text-sm text-neutral-700 hover:bg-neutral-100">
+              <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                <input type="checkbox" checked={!left.has(o.id)} onChange={() => onChange(toggled(hidden, o.id))} />
+                <span className="truncate">{o.label}</span>
+              </label>
+              <button
+                type="button"
+                onClick={() => onChange(options.filter((x) => x.id !== o.id).map((x) => x.id))}
+                className="check-menu-only text-xs text-neutral-500 opacity-0 hover:text-neutral-900 focus:opacity-100 group-hover/opt:opacity-100"
+              >
+                Only
+              </button>
+            </div>
+          ))}
+          {filtered && (
+            <div className="mt-1 border-t border-neutral-100 px-3 pt-1.5 pb-0.5">
+              <button type="button" onClick={() => onChange([])} className="text-sm font-medium text-neutral-700 hover:text-neutral-900">
+                Show all
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** `list` with `item` taken out, or added at its end when it was not in it. */
+export function toggled<T>(list: readonly T[], item: T): T[] {
+  return list.includes(item) ? list.filter((x) => x !== item) : [...list, item];
 }
 
 /** Reachability of one thing the panel talks to: a server, a mail relay. Sites use SiteHealthBadge. */

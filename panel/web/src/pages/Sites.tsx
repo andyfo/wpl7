@@ -1,73 +1,226 @@
-// @docs sites/overview
-import { useState } from 'react';
-import { Link, useNavigate, type NavigateFunction } from 'react-router';
+// @docs sites/overview, sites/groups
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router';
 import type { SiteSummary } from '../../../shared/types';
+import { ALL_SITES, ALL_SITES_NAME, type SiteGroupDto, type SiteGroupsDto } from '../../../shared/siteGroups';
 import { useMeta, useSites } from '../api/hooks';
-import { Button, Card, EmptyState, ExternalLinkIcon, inputClass, Segmented, SiteHealthBadge, StatusBadge } from '../components/ui';
-import { SeverityBadge } from '../components/wp/severity';
-import { formatBytes, timeAgo } from '../lib/format';
-import { PhpRelease } from '../components/PhpRelease';
-import { siteHealth } from '../lib/siteHealth';
-import { layoutFrom, sitesView, type SitesLayout } from './sitesLayout';
-import { PhpLabel } from '../components/php/PhpLabel';
-import { AppLabel } from '../components/app/AppParts';
+import { useSiteGroupChange, useSiteGroups, type SiteGroupRequest } from '../api/siteGroups';
+import { Button, Card, CheckMenu, EmptyState, ErrorNote, Spinner, toggled } from '../components/ui';
+import { SiteSection, type DropMark, type SectionDrag } from '../components/sites/SiteSection';
+import { SiteGroupDialog } from '../components/sites/SiteGroupDialog';
+import {
+  applyChange,
+  buildSections,
+  columnsFor,
+  dropChange,
+  dropsAtLine,
+  editGroup,
+  placeChoices,
+  prefsFrom,
+  requestFor,
+  type DragItem,
+  type DropSpot,
+  type Section,
+  type SectionId,
+  type SitesPrefs,
+} from './sitesView';
 
-const LAYOUTS = [
-  { id: 'split', label: 'Split', title: 'Sites hosted elsewhere in a list of their own' },
-  { id: 'single', label: 'Single list', title: 'Every site in one list' },
-] as const;
+/** Where this browser keeps what the page shows: the lists collapsed, and both filters. */
+const PREFS_KEY = 'wpl7-sites-view';
 
-/** Where this browser keeps the layout last chosen. */
-const LAYOUT_KEY = 'wpl7-sites-layout';
+/**
+ * What a drag from the lists carries besides the site's address: how a list tells its own drags
+ * from a file, a link or a drag from another tab, whose types it can read while they pass over it.
+ */
+const DRAG_TYPE = 'application/x-wpl7-sites';
 
-function storedLayout(): SitesLayout {
+/** A list's table is this much narrower than the list: the card's border and padding (styles.css .panel-card-body). */
+const CARD_INSET = 46;
+
+function storedPrefs(): SitesPrefs {
   try {
-    return layoutFrom(localStorage.getItem(LAYOUT_KEY));
+    return prefsFrom(localStorage.getItem(PREFS_KEY));
   } catch {
-    return 'split';
+    return prefsFrom(null);
   }
+}
+
+/** While the groups cannot be read: All websites alone, with every site in it (buildSections adds them). */
+const NO_GROUPS: SiteGroupsDto = { all: { id: ALL_SITES, name: ALL_SITES_NAME, sort: 'custom', sites: [] }, items: [] };
+
+const sameSpot = (a: DropSpot | null, b: DropSpot) => JSON.stringify(a) === JSON.stringify(b);
+const ours = (e: React.DragEvent) => Array.from(e.dataTransfer.types).includes(DRAG_TYPE);
+
+/** What the pointer carries: the site's or the group's name on a chip, not a picture of the whole row. */
+function dragImage(e: React.DragEvent, label: string) {
+  const chip = document.createElement('div');
+  chip.className = 'drag-chip';
+  chip.textContent = label;
+  document.body.appendChild(chip);
+  e.dataTransfer.setDragImage(chip, 14, 16);
+  setTimeout(() => chip.remove(), 0);
+}
+
+/** The element's width, kept up to date; 0 until it is laid out. */
+function useWidth(ref: React.RefObject<HTMLElement | null>): number {
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    setWidth(el.clientWidth);
+    const observer = new ResizeObserver(() => setWidth(el.clientWidth));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [ref]);
+  return width;
 }
 
 export function Sites() {
   const sites = useSites();
+  const groups = useSiteGroups();
   const meta = useMeta();
-  const [serverFilter, setServerFilter] = useState<number | 'all'>('all');
-  const [layout, setLayout] = useState<SitesLayout>(storedLayout);
+  // Every refused drag, sort or ✕: one a later change overlapped too, which `change.error` misses.
+  const [changeError, setChangeError] = useState<unknown>(null);
+  const change = useSiteGroupChange({ onError: setChangeError });
+  const save = useSiteGroupChange();
+  const [prefs, setPrefs] = useState<SitesPrefs>(storedPrefs);
+  const [dialog, setDialog] = useState<{ group: SiteGroupDto | null } | null>(null);
+  // The ref decides what a drag does; the state only draws it, a moment later (see start).
+  const dragRef = useRef<DragItem | null>(null);
+  const [dragItem, setDragItem] = useState<DragItem | null>(null);
+  const [spot, setSpot] = useState<DropSpot | null>(null);
+  const listsRef = useRef<HTMLDivElement>(null);
+  const width = useWidth(listsRef);
+
   const multiServer = meta.data?.multiServer ?? false;
   // Whether a site is reachable over https depends on the deployment's TLS mode, not on
   // whether it has gone live: under TLS_MODE=none every "live" link was a dead https URL.
   const scheme = meta.data?.tlsMode === 'none' ? 'http' : 'https';
-  const view = sitesView(sites.data ?? [], layout, serverFilter);
+  const allSites = useMemo(() => sites.data ?? [], [sites.data]);
+  const lists = groups.data ?? NO_GROUPS;
+  // Without the groups, All websites is the site list alone: nothing in it can be dragged or sorted.
+  const editable = groups.data !== undefined;
+  const places = placeChoices(allSites, meta.data?.servers ?? []);
+  // The server filter holds only while its menu is there to undo it: not on one server, nor for a
+  // server that is gone.
+  const serverMenu = multiServer && places.length > 1;
+  const hiddenPlaces = serverMenu ? prefs.hiddenPlaces.filter((p) => places.some((c) => c.id === p)) : [];
+  // Cheap enough to build on every render, drags included.
+  const sections = buildSections(lists, allSites, { ...prefs, hiddenPlaces });
+  const groupIds = lists.items.map((g) => g.id as number);
+  const addedLabel = allSites.some((s) => s.kind === 'external') ? 'Added' : 'Created';
+  const columns = columnsFor(width > 0 ? width - CARD_INSET : Infinity, multiServer);
 
-  const chooseLayout = (next: SitesLayout) => {
-    setLayout(next);
+  const keep = (next: SitesPrefs) => {
+    setPrefs(next);
     try {
-      localStorage.setItem(LAYOUT_KEY, next);
+      localStorage.setItem(PREFS_KEY, JSON.stringify(next));
     } catch {
       // Storage refused (a private window): the choice lasts until the page is left.
     }
   };
+
+  // While dragging, a dragover no list took - outside them all - takes the mark away.
+  useEffect(() => {
+    if (!dragItem) return;
+    const onOver = (e: DragEvent) => {
+      if (!e.defaultPrevented) setSpot(null);
+    };
+    window.addEventListener('dragover', onOver);
+    return () => window.removeEventListener('dragover', onOver);
+  }, [dragItem]);
+
+  const run = (req: SiteGroupRequest) => {
+    setChangeError(null);
+    change.mutate(req);
+  };
+  const endDrag = () => {
+    dragRef.current = null;
+    setDragItem(null);
+    setSpot(null);
+  };
+
+  const drag: Omit<SectionDrag, 'mark'> = {
+    item: dragItem,
+    over: (e, next) => {
+      const item = dragRef.current;
+      // A file, a link or a drag from another tab is not for the lists.
+      if (!item || !ours(e) || !editable) return;
+      const copy = e.altKey || e.ctrlKey;
+      const c = dropChange(item, next, sections, groupIds, copy);
+      if (!c) {
+        setSpot(null);
+        return;
+      }
+      e.preventDefault();
+      // A site added to a group without leaving another shows the copy cursor.
+      e.dataTransfer.dropEffect = c.kind === 'place' && item.kind === 'site' && item.from !== c.group && c.from === undefined ? 'copy' : 'move';
+      setSpot((prev) => (sameSpot(prev, next) ? prev : next));
+    },
+    drop: (e, next) => {
+      const item = dragRef.current;
+      if (!item || !ours(e) || !editable) return;
+      e.preventDefault();
+      const c = dropChange(item, next, sections, groupIds, e.altKey || e.ctrlKey);
+      endDrag();
+      if (c) run({ ...requestFor(c), optimistic: (g) => applyChange(g, c) });
+    },
+    start: (e, item, label) => {
+      e.dataTransfer.effectAllowed = 'copyMove';
+      e.dataTransfer.setData(DRAG_TYPE, item.kind === 'site' ? item.slug : String(item.id));
+      if (item.kind === 'group') e.dataTransfer.setData('text/plain', label);
+      dragImage(e, label);
+      dragRef.current = item;
+      // Drawn after the browser has taken its picture: a render in the dragstart itself can end
+      // the drag in some browsers.
+      setTimeout(() => {
+        if (dragRef.current === item) setDragItem(item);
+      }, 0);
+    },
+    end: endDrag,
+  };
+
+  const lastGroup = [...sections].reverse().find((s) => s.id !== ALL_SITES)?.id ?? null;
+  const markOf = (s: Section<SiteSummary>): DropMark | null => {
+    if (!spot || !dragItem) return null;
+    if (spot.kind === 'group') {
+      if (spot.before === s.id) return { kind: 'group', after: false };
+      return spot.before === null && s.id === lastGroup ? { kind: 'group', after: true } : null;
+    }
+    if (spot.section !== s.id) return null;
+    if (spot.header) return { kind: 'header' };
+    return dropsAtLine(dragItem, spot, sections) ? { kind: 'line', before: spot.before } : { kind: 'into' };
+  };
+
+  const groupOptions: { id: SectionId; label: string }[] = [lists.all, ...lists.items].map((g) => ({ id: g.id, label: g.name }));
+  const loading = sites.isPending || (groups.isPending && !groups.error);
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="page-title">Sites</h1>
         <div className="flex flex-wrap items-center justify-end gap-2">
-          {view.choice && <Segmented muted label="Layout" options={LAYOUTS} value={layout} onChange={chooseLayout} />}
-          {multiServer && (
-            <select
-              className={`${inputClass} w-auto`}
-              value={serverFilter}
-              onChange={(e) => setServerFilter(e.target.value === 'all' ? 'all' : Number(e.target.value))}
-            >
-              <option value="all">All servers</option>
-              {(meta.data?.servers ?? []).map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
+          {lists.items.length > 0 && (
+            <CheckMenu
+              label="Groups"
+              every="All groups"
+              options={groupOptions}
+              hidden={prefs.hiddenGroups}
+              onChange={(hidden) => keep({ ...prefs, hiddenGroups: hidden })}
+            />
           )}
+          {serverMenu && (
+            <CheckMenu
+              label="Servers"
+              every="All servers"
+              options={places}
+              hidden={prefs.hiddenPlaces}
+              onChange={(hidden) => keep({ ...prefs, hiddenPlaces: hidden })}
+            />
+          )}
+          <Button variant="secondary" disabled={!editable} title={editable ? undefined : 'The groups could not be loaded'} onClick={() => setDialog({ group: null })}>
+            New group
+          </Button>
           <Link to="/sites/connect" className="whitespace-nowrap">
             <Button variant="secondary">Connect site</Button>
           </Link>
@@ -79,216 +232,87 @@ export function Sites() {
           </Link>
         </div>
       </div>
-      {view.showMain && (
-        <Card title={view.choice && !view.single ? 'Hosted' : undefined}>
-          {view.main.length === 0 ? (
-            <EmptyState>No sites{serverFilter !== 'all' ? ' on this server' : ' yet'}.</EmptyState>
-          ) : (
-            <SitesTable sites={view.main} multiServer={multiServer} scheme={scheme} single={view.single} />
-          )}
-        </Card>
-      )}
-      {view.externalCard.length > 0 && <ExternalSitesCard sites={view.externalCard} />}
-    </div>
-  );
-}
-
-/**
- * A row opens its site. A mouse convenience on top of the real link in the first cell, not a
- * replacement for it: the title stays an anchor so the row is still reachable by keyboard and
- * still opens in a tab on cmd/middle click.
- */
-function openSite(navigate: NavigateFunction, slug: string) {
-  return (e: React.MouseEvent) => {
-    // The domain link and anything else interactive owns its own click.
-    if ((e.target as HTMLElement).closest('a, button, input, select')) return;
-    if (e.metaKey || e.ctrlKey) window.open(`/sites/${slug}`, '_blank');
-    else void navigate(`/sites/${slug}`);
-  };
-}
-
-/** The sites hosted here or, as a single list, every site: one hosted elsewhere fills what it can. */
-function SitesTable({ sites, multiServer, scheme, single }: { sites: SiteSummary[]; multiServer: boolean; scheme: string; single: boolean }) {
-  const navigate = useNavigate();
-  return (
-    <table className="w-full text-sm">
-      <thead>
-        <tr className="text-left text-xs uppercase tracking-wide text-neutral-400">
-          <th className="pb-2">Site</th>
-          <th className="pb-2">Status</th>
-          <th className="pb-2">Mode</th>
-          {multiServer && <th className="pb-2">Server</th>}
-          <th className="pb-2">PHP</th>
-          <th className="pb-2 text-right" title="Plugin, theme and core updates found by the last scan">
-            Updates
-          </th>
-          <th className="pb-2 text-right" title="Unique visitors in the last 24 hours">
-            Visitors
-          </th>
-          <th className="pb-2 text-right">Disk</th>
-          <th className="pb-2 text-right">{single ? 'Added' : 'Created'}</th>
-        </tr>
-      </thead>
-      <tbody>
-        {sites.map((site) => {
-          const external = site.kind === 'external';
-          return (
-            <tr
-              key={site.slug}
-              onClick={openSite(navigate, site.slug)}
-              className="cursor-pointer border-t border-neutral-100 transition-colors hover:bg-neutral-50"
-            >
-              <td className="py-2.5 pr-3">
-                <SiteCell site={site} href={external ? undefined : `${scheme}://${site.primaryDomain}`} />
-              </td>
-              <td className="py-2.5 pr-3">
-                <SiteHealthBadge health={siteHealth(site)} />
-              </td>
-              <td className="py-2.5 pr-3">
-                <StatusBadge status={external ? 'external' : site.isLive ? 'live' : 'dev'} />
-              </td>
-              {multiServer && (
-                <td className="py-2.5 pr-3 text-xs text-neutral-600" title={external ? 'Hosted elsewhere' : undefined}>
-                  {external ? '–' : site.serverName}
-                </td>
-              )}
-              <td className="py-2.5 pr-3 text-neutral-600"><PhpRelease site={site} /></td>
-              <td className="py-2.5 pr-3 text-right whitespace-nowrap">
-                <UpdatesCell site={site} />
-              </td>
-              <td
-                className="py-2.5 pr-3 text-right tabular-nums text-neutral-500"
-                title={
-                  external
-                    ? 'Not counted for sites hosted elsewhere'
-                    : site.recentTraffic
-                      ? `${site.recentTraffic.pageViews.toLocaleString()} page views in the last 24h`
-                      : 'no visits recorded in the last 24h'
+      <ErrorNote error={sites.error || groups.error || changeError} />
+      <div ref={listsRef} className="space-y-6">
+        {loading ? (
+          <Spinner />
+        ) : sections.length === 0 ? (
+          <Card>
+            <EmptyState>
+              The group filter hides every list.{' '}
+              <button type="button" className="font-medium text-neutral-800 underline" onClick={() => keep({ ...prefs, hiddenGroups: [] })}>
+                Show all
+              </button>
+            </EmptyState>
+          </Card>
+        ) : (
+          sections.map((section, i) => {
+            const isGroup = section.id !== ALL_SITES;
+            const group = lists.items.find((g) => g.id === section.id);
+            return (
+              <SiteSection
+                key={section.id}
+                section={section}
+                columns={columns}
+                editable={editable}
+                scheme={scheme}
+                addedLabel={addedLabel}
+                nextGroup={(sections.slice(i + 1).find((s) => s.id !== ALL_SITES)?.id as number | undefined) ?? null}
+                drag={{ ...drag, mark: markOf(section) }}
+                onToggle={() => keep({ ...prefs, collapsed: toggled(prefs.collapsed, section.id) })}
+                onSort={(sort) =>
+                  run({
+                    method: 'PATCH',
+                    path: `/api/site-groups/${section.id}`,
+                    body: { sort },
+                    optimistic: (g) => editGroup(g, section.id, (x) => ({ ...x, sort })),
+                  })
                 }
-              >
-                {site.recentTraffic ? site.recentTraffic.visitors.toLocaleString() : '–'}
-              </td>
-              <td className="py-2.5 text-right text-neutral-500">{formatBytes(site.diskBytes)}</td>
-              <td className="py-2.5 text-right text-xs text-neutral-500">{timeAgo(site.createdAt)}</td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
-  );
-}
-
-/** The title, which opens the site's page, and its address, which opens the site in a new tab. */
-function SiteCell({ site, href }: { site: SiteSummary; href?: string }) {
-  return (
-    <>
-      <Link to={`/sites/${site.slug}`} className="font-medium hover:underline">
-        {site.title}
-      </Link>
-      {site.app === 'php' && (
-        <span className="ml-2 align-middle">
-          <PhpLabel />
-        </span>
-      )}
-      {site.app === 'container' && (
-        <span className="ml-2 align-middle">
-          <AppLabel />
-        </span>
-      )}
-      <div className="text-xs text-neutral-500">
-        <a
-          href={href ?? site.external?.home ?? `https://${site.primaryDomain}`}
-          target="_blank"
-          rel="noreferrer"
-          title={`Open ${site.primaryDomain} in a new tab`}
-          className="inline-flex items-center gap-1 hover:text-neutral-700 hover:underline"
-        >
-          {site.primaryDomain}
-          <ExternalLinkIcon />
-        </a>
+                onEdit={isGroup && group ? () => setDialog({ group }) : undefined}
+                onRemove={
+                  isGroup
+                    ? (slug) =>
+                        run({
+                          method: 'DELETE',
+                          path: `/api/site-groups/${section.id}/sites/${slug}`,
+                          optimistic: (g) => editGroup(g, section.id, (x) => ({ ...x, sites: x.sites.filter((s) => s !== slug) })),
+                        })
+                    : undefined
+                }
+              />
+            );
+          })
+        )}
       </div>
-    </>
-  );
-}
-
-/** Sites hosted elsewhere, managed through WPL7 Connect. */
-function ExternalSitesCard({ sites }: { sites: SiteSummary[] }) {
-  const navigate = useNavigate();
-  return (
-    <Card title="External">
-      <table className="w-full text-sm">
-        <thead>
-          <tr className="text-left text-xs uppercase tracking-wide text-neutral-400">
-            <th className="pb-2">Site</th>
-            <th className="pb-2">Status</th>
-            <th className="pb-2">PHP</th>
-            <th className="pb-2 text-right" title="Plugin, theme and core updates found by the last scan">
-              Updates
-            </th>
-            <th className="pb-2 text-right">Last backup</th>
-            <th className="pb-2 text-right">Added</th>
-          </tr>
-        </thead>
-        <tbody>
-          {sites.map((site) => (
-            <tr
-              key={site.slug}
-              onClick={openSite(navigate, site.slug)}
-              className="cursor-pointer border-t border-neutral-100 transition-colors hover:bg-neutral-50"
-            >
-              <td className="py-2.5 pr-3">
-                <SiteCell site={site} />
-              </td>
-              <td className="py-2.5 pr-3">
-                <SiteHealthBadge health={siteHealth(site)} />
-              </td>
-              <td className="py-2.5 pr-3 text-neutral-600"><PhpRelease site={site} /></td>
-              <td className="py-2.5 pr-3 text-right whitespace-nowrap">
-                <UpdatesCell site={site} />
-              </td>
-              <td className="py-2.5 text-right text-xs text-neutral-500">
-                {site.external?.lastBackupAt ? timeAgo(site.external.lastBackupAt) : '–'}
-              </td>
-              <td className="py-2.5 text-right text-xs text-neutral-500">{timeAgo(site.createdAt)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </Card>
-  );
-}
-
-/** Updates the last scan found, and the worst known vulnerability. */
-function UpdatesCell({ site }: { site: SiteSummary }) {
-  // No WordPress to update.
-  if (site.app !== 'wordpress') {
-    return (
-      <span className="text-neutral-300" title={site.app === 'php' ? 'A PHP site has no WordPress updates' : 'A container app deploys its own image'}>
-        –
-      </span>
-    );
-  }
-  if (!site.wp) {
-    return (
-      <span className="text-neutral-300" title="Not scanned yet">
-        –
-      </span>
-    );
-  }
-  return (
-    <Link
-      to={`/sites/${site.slug}`}
-      className="inline-flex items-center justify-end gap-1.5"
-      title={`Scanned ${timeAgo(site.wp.scannedAt)}${site.wp.coreUpdate ? ` · WordPress ${site.wp.coreUpdate} available` : ''}`}
-    >
-      {site.wp.updates > 0 ? (
-        <span className="font-medium text-amber-600 tabular-nums">{site.wp.updates} ↑</span>
-      ) : (
-        <span className="text-neutral-300">0</span>
+      {dialog && (
+        <SiteGroupDialog
+          group={dialog.group}
+          sites={allSites}
+          busy={save.isPending}
+          error={save.error}
+          onClose={() => {
+            save.reset();
+            setDialog(null);
+          }}
+          onSave={(body) => {
+            const group = dialog.group;
+            save.mutate(group ? { method: 'PATCH', path: `/api/site-groups/${group.id}`, body } : { method: 'POST', path: '/api/site-groups', body }, {
+              onSuccess: () => setDialog(null),
+            });
+          }}
+          onDelete={
+            dialog.group
+              ? () => {
+                  const id = dialog.group!.id;
+                  save.mutate(
+                    { method: 'DELETE', path: `/api/site-groups/${id}`, optimistic: (g) => ({ ...g, items: g.items.filter((x) => x.id !== id) }) },
+                    { onSuccess: () => setDialog(null) },
+                  );
+                }
+              : undefined
+          }
+        />
       )}
-      {site.wp.vulnerable > 0 && site.wp.worstSeverity && (
-        <SeverityBadge severity={site.wp.worstSeverity} title={`${site.wp.vulnerable} component(s) with a known vulnerability`} />
-      )}
-    </Link>
+    </div>
   );
 }

@@ -171,6 +171,41 @@ export const sites = sqliteTable(
   },
 );
 
+/**
+ * The groups of the Sites page (shared/siteGroups.ts). Row 0, which the migration makes, is All
+ * websites: every site, whatever `site_group_sites` holds for it. Its name is fixed and it is
+ * never deleted; the API calls it `all`.
+ */
+export const siteGroups = sqliteTable('site_groups', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  name: text('name').notNull(),
+  /** 'custom', 'az' or 'za' (shared/siteGroups.ts siteGroupSorts): how the page shows its sites. */
+  sort: text('sort').notNull().default('custom'),
+  /** Where the group shows among the others, lowest first. All websites is always first. */
+  position: integer('position').notNull(),
+  createdAt: integer('created_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+});
+export type SiteGroupRow = typeof siteGroups.$inferSelect;
+
+/**
+ * A site in a group, and its place there, lowest first. For All websites only the order: a site
+ * with no row here follows the ones with a row, oldest first.
+ */
+export const siteGroupSites = sqliteTable(
+  'site_group_sites',
+  {
+    groupId: integer('group_id')
+      .notNull()
+      .references(() => siteGroups.id, { onDelete: 'cascade' }),
+    siteId: integer('site_id')
+      .notNull()
+      .references(() => sites.id, { onDelete: 'cascade' }),
+    position: integer('position').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.groupId, t.siteId] }), index('site_group_sites_site_idx').on(t.siteId)],
+);
+
 export const backups = sqliteTable(
   'backups',
   {

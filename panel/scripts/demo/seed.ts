@@ -23,6 +23,7 @@ import { installDemoTerminal } from './terminal.js';
 import { seedDatabases } from './databases.js';
 import { seedApps } from './apps.js';
 import { seedPhp } from './php.js';
+import { seedGroups } from './groups.js';
 
 export async function seedAll(world: TestWorld): Promise<void> {
   seedServers(world);
@@ -46,4 +47,6 @@ export async function seedAll(world: TestWorld): Promise<void> {
   seedPhp(world);
   // Last: none of the seeds above is for a container app.
   seedApps(world);
+  // After every site there is.
+  seedGroups(world);
 }

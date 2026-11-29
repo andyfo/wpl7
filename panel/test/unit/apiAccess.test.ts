@@ -97,6 +97,7 @@ const DESTRUCTIVE = [
   'DELETE /api/security/blocks/:id',
   'DELETE /api/security/never-block/:id',
   'DELETE /api/servers/:id',
+  'DELETE /api/site-groups/:id',
   'DELETE /api/sites/:slug',
   'DELETE /api/sites/:slug/app/deploy-token',
   'DELETE /api/sites/:slug/databases/:db',
@@ -280,6 +281,8 @@ describe('access levels in the API catalog', () => {
       reminders: 'full',
       domains: 'full',
       sites: 'manage',
+      // How the Sites list shows the sites, never what they do.
+      'site-groups': 'manage',
       apps: 'manage',
       imports: 'manage',
       connections: 'manage',
