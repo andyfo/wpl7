@@ -74,9 +74,21 @@ class ManifestDiffers extends Error {}
 
 /** What to say when the two manifest.json differ, and how to look at both without changing either. */
 const manifestDiffersMessage = (backupId: number, dest: BackupDestinationRow, remotePath: string): string =>
-  `Backup #${backupId}'s manifest.json differs between its server and its copy at "${dest.name}": neither was changed, ` +
-  `and the backup stays on its server. To see which is right, download the backup (Download, Everything) for the ` +
-  `server's, and read the copy's at ${remotePath}/manifest.json by hand, as Manual recovery in the docs shows.`;
+  `Backup #${backupId}'s manifest.json differs between its server and its copy at "${dest.name}": neither was changed. ` +
+  compareByHand(`${remotePath}/manifest.json`);
+
+/**
+ * How to look at both sides without changing either - Fetch back is not offered while the files are on
+ * the server, and through the API it would replace them -, and that they stay (BackupService.holdForLook).
+ */
+const compareByHand = (remote: string): string =>
+  `The backup stays on its server for a week, whatever retention says. To compare, download it (Download, Everything) ` +
+  `for the server's side, and read ${remote} by hand, as Manual recovery in the docs shows.`;
+
+/** Files on the server that cannot be vouched for, where something is to be sent over a copy, or compared with one. */
+const notVouchedMessage = (backupId: number, dest: BackupDestinationRow, remotePath: string, what: string): string =>
+  `Backup #${backupId}'s files on its server cannot be vouched for - sha256sums does not list them all, or one no longer ` +
+  `matches - and ${what} at "${dest.name}": neither was changed. ${compareByHand(remotePath)}`;
 
 /** A copy's error, kept through a reset when it says a comparison found it different: its retry resends in full. */
 const repairMarkerOf = (copy: BackupCopyRow): string | null => (copy.error?.startsWith(CONTENT_DIFFERS) ? copy.error : null);
@@ -100,8 +112,6 @@ export interface ComparedCopy {
 
 /** How long a backup that could not leave its server waits before it is tried again (enqueueLeaving). */
 const LEAVE_RETRY_MS = 60 * 60_000;
-/** The same, after its files no longer matched their own checksums: a person has to look. */
-const LEAVE_INTEGRITY_HOLD_MS = 24 * 3600_000;
 
 export const offsiteLane = (serverId: number) => `offsite:${serverId}`;
 /** Where the jobs that compare a copy before a backup leaves its server run, beside the offsite lane. */
@@ -584,11 +594,16 @@ export class OffsiteService {
    * only when every destination failed, so a red job on the Jobs page means "this backup is
    * nowhere" rather than "one of four buckets was grumpy".
    */
-  async uploadBackup(backupId: number, ctx: CopyLog = silentLog): Promise<{ ok: number; failed: number; verified: ComparedCopy[] }> {
+  /** `retrying`: of the `failed`, the ones with a retry scheduled; the others need a look (Recent failures). */
+  async uploadBackup(
+    backupId: number,
+    ctx: CopyLog = silentLog,
+  ): Promise<{ ok: number; failed: number; retrying: number; verified: ComparedCopy[] }> {
     const pending = this.outstandingCopies(backupId);
-    if (pending.length === 0) return { ok: 0, failed: 0, verified: [] };
+    if (pending.length === 0) return { ok: 0, failed: 0, retrying: 0, verified: [] };
     let ok = 0;
     let failed = 0;
+    let retrying = 0;
     // The copies compared as strictly as removing the files asks for, with their destination as it was.
     const verified: ComparedCopy[] = [];
 
@@ -614,13 +629,13 @@ export class OffsiteService {
         failed++;
         const message = err instanceof Error ? err.message : String(err);
         ctx.error(`Copy to "${dest.name}" failed: ${message}`);
-        this.recordFailure(copy, dest, message, err instanceof ManifestDiffers);
+        if (this.recordFailure(copy, dest, message, err instanceof ManifestDiffers)) retrying++;
       }
     }
     if (failed > 0 && ok === 0) {
       throw new Error(`Offsite copy failed for every destination (${failed})`);
     }
-    return { ok, failed, verified };
+    return { ok, failed, retrying, verified };
   }
 
   /** Upload one copy and compare it; true when compared as strictly as removing the files asks (verifyCopy). */
@@ -634,19 +649,6 @@ export class OffsiteService {
     // Where the copy row says, as its verification, size, fetch and purge read it: a prefix edited
     // since the row was made does not move a copy half made.
     const remote = this.remoteFor(dest, backup, copy.remotePath);
-    // An earlier attempt may have left objects there. What is sent over them comes from files that
-    // can be vouched for (BackupService.filesVouchedFor), or a damaged file on the server would
-    // replace a good copy; manifest.json, which nothing vouches for, is sent only where it is missing.
-    const over = copy.startedAt !== null || copy.completedAt !== null || repairMarkerOf(copy) !== null;
-    if (over && !(await this.backup.filesVouchedFor(backup))) {
-      throw new Error(
-        `Backup #${backup.id}'s files on its server cannot be vouched for - sha256sums does not list them all, or one no longer ` +
-          `matches - so nothing was sent over the copy at "${dest.name}"`,
-      );
-    }
-    // A comparison found an object of the right size and time but the wrong bytes: a plain copy
-    // would skip it as done. Any other retry sends only what is not there whole.
-    const resend = repairMarkerOf(copy) !== null;
     this.db
       .update(backupCopies)
       .set({ status: 'uploading', startedAt: Date.now(), error: null })
@@ -655,6 +657,25 @@ export class OffsiteService {
 
     ctx.info(`Copying backup #${backup.id} to "${dest.name}" (${remote.display})…`);
     await this.ensureImage(handle, ctx);
+
+    // Something may be at the copy's path already: an earlier attempt's, or what a destination removed
+    // and added again kept. It may be another backup's bytes, or this one's damaged, and rclone skips an
+    // object of the right size - and time, where it keeps one - as done. So it is written over only from
+    // files that can be vouched for (BackupService.filesVouchedFor), and the copy is then compared by
+    // content, read back where rclone has no checksum. manifest.json, which nothing vouches for, is sent
+    // only where it is missing.
+    const there =
+      copy.startedAt !== null ||
+      copy.completedAt !== null ||
+      repairMarkerOf(copy) !== null ||
+      (await this.somethingAt(handle, dest, remote.target)) !== false;
+    if (there && !(await this.backup.filesVouchedFor(backup))) {
+      this.backup.holdForLook(backup.id);
+      throw new Error(notVouchedMessage(backup.id, dest, copy.remotePath, 'something is already at its copy\'s path'));
+    }
+    // A comparison found an object of the right size and time but the wrong bytes: a plain copy
+    // would skip it as done. Any other retry sends only what is not there whole.
+    const resend = repairMarkerOf(copy) !== null;
 
     const flags = [
       '--transfers',
@@ -673,12 +694,7 @@ export class OffsiteService {
       ...(resend ? ['--ignore-times'] : []),
       ...(dest.bwlimit ? ['--bwlimit', dest.bwlimit] : []),
     ];
-    // A first attempt writes over nothing: objects already there - a destination removed and added
-    // again keeps what it held - stay, and the comparison below says whether they are this backup.
-    // A retry sends over what differs, from files vouched for above. manifest.json, which nothing
-    // vouches for, goes only where there is none.
-    const first = over ? [] : ['--ignore-existing'];
-    await this.rclone(handle, dest, ['copy', '/data', remote.target, ...flags, ...first, '--exclude', '/manifest.json'], {
+    await this.rclone(handle, dest, ['copy', '/data', remote.target, ...flags, '--exclude', '/manifest.json'], {
       binds: [`${this.backup.backupDir(backup)}:/data:ro`],
       timeoutMs: 12 * 3600_000,
       onOutput: (line) => ctx.info(`rclone: ${line}`),
@@ -690,17 +706,20 @@ export class OffsiteService {
       what: `manifest to ${dest.name}`,
     });
 
-    // Verify rather than trust the exit code. Strictly where the files leave the server once copied
-    // (backup.keepLocal): a size alone is not enough to delete the only other copy on.
+    // Verify rather than trust the exit code. Strictly where something was there before, or the files
+    // leave the server once copied (backup.keepLocal): a size alone vouches for neither.
     ctx.info('Verifying the uploaded copy…');
-    const strict = this.settings.get('backupKeepLocal') === false && backup.type !== 'panel';
+    const strict = there || (this.settings.get('backupKeepLocal') === false && backup.type !== 'panel');
     try {
       await this.verifyCopy(backup, dest, copy.remotePath, ctx, strict);
     } catch (err) {
       if (!(err instanceof CopyDiffers)) throw err;
       // Only data that differs is resent in full; a manifest.json put there is never written over.
       const manifest = await this.manifestCompares(backup, dest, copy.remotePath, ctx);
-      if (manifest === 'differs') throw new ManifestDiffers(manifestDiffersMessage(backup.id, dest, copy.remotePath));
+      if (manifest === 'differs') {
+        this.backup.holdForLook(backup.id);
+        throw new ManifestDiffers(manifestDiffersMessage(backup.id, dest, copy.remotePath));
+      }
       if (manifest === 'same') throw err;
       // Missing: the retry puts it there. Not known: an ordinary retry, which resends nothing whole.
       throw new Error(
@@ -772,8 +791,11 @@ export class OffsiteService {
     });
   }
 
-  /** `giveUp`: no retry can put it right, so none is scheduled - someone has to look (Recent failures). */
-  private recordFailure(copy: BackupCopyRow, dest: BackupDestinationRow, message: string, giveUp = false): void {
+  /**
+   * `giveUp`: no retry can put it right, so none is scheduled - someone has to look (Recent failures).
+   * True when a retry is scheduled.
+   */
+  private recordFailure(copy: BackupCopyRow, dest: BackupDestinationRow, message: string, giveUp = false): boolean {
     const attempts = copy.attempts + 1;
     const backoff = giveUp ? undefined : RETRY_BACKOFF_MS[attempts - 1];
     this.db
@@ -793,6 +815,7 @@ export class OffsiteService {
       .set({ lastFailureAt: Date.now(), lastError: message.slice(0, 500) })
       .where(eq(backupDestinations.id, dest.id))
       .run();
+    return backoff !== undefined;
   }
 
   /**
@@ -1156,6 +1179,7 @@ export class OffsiteService {
     if (this.settings.get('backupKeepLocal') !== false) return null;
     const row = this.db.select().from(backups).where(eq(backups.id, backupId)).get();
     if (!row || row.status !== 'complete' || row.filesPresent === 0 || row.type === 'panel') return null;
+    if (this.backup.isHeld(row)) return null; // for a person to compare it with its copy
     const copies = this.copiesOf(row.id);
     if (copies.length === 0 || copies.some((c) => c.status !== 'complete')) return null;
     // One added or resumed since the upload has to have had its turn.
@@ -1230,7 +1254,7 @@ export class OffsiteService {
             return false;
           }
           if (manifest === 'differs') {
-            this.holdBack(backupId, LEAVE_INTEGRITY_HOLD_MS);
+            this.backup.holdForLook(backupId);
             throw new Error(manifestDiffersMessage(backupId, dest, copy.remotePath));
           }
           if (manifest === 'missing') {
@@ -1246,11 +1270,8 @@ export class OffsiteService {
             this.recordFailure(copy, dest, message);
             return false;
           }
-          this.holdBack(backupId, LEAVE_INTEGRITY_HOLD_MS);
-          throw new Error(
-            `Backup #${backupId}'s files on its server cannot be vouched for by their own checksums, and its copy at ` +
-              `"${dest.name}" differs from them: neither was changed. Fetch the copy back, or download the files, to see which is whole.`,
-          );
+          this.backup.holdForLook(backupId);
+          throw new Error(notVouchedMessage(backupId, dest, copy.remotePath, 'its copy differs from them'));
         }
       }
       if (!comparedOne) {
@@ -1322,6 +1343,20 @@ export class OffsiteService {
       enqueued++;
     }
     return enqueued;
+  }
+
+  /**
+   * Whether anything is at a copy's path already: rclone's `lsf` lists it, and exits 3 when the path
+   * does not exist ("directory not found"). Null when the listing could not say.
+   */
+  private async somethingAt(handle: ServerHandle, dest: BackupDestinationRow, target: string): Promise<boolean | null> {
+    const res = await this.rclone(handle, dest, ['lsf', target], {
+      timeoutMs: 10 * 60_000,
+      what: `listing at ${dest.name}`,
+      tolerateFailure: true,
+    });
+    if (res.exitCode === 0) return res.stdout.trim() !== '';
+    return res.exitCode === 3 ? false : null;
   }
 
   /**

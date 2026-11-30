@@ -52,6 +52,11 @@ work. rclone checks every copy once it is up. By default, scheduled, manual, fin
 go, as set under **What gets copied, and for how long**. **Pause** stops a destination, and a site's
 **Copy this site's backups to a remote destination** switch leaves that site out.
 
+Something may already be at a copy's path, from an earlier attempt or from a destination added
+again. The panel sends over it only from files that still match the checksums taken with the backup,
+then compares the copy by content, reading it back where rclone has no checksum. It never writes
+over a `manifest.json` already there.
+
 ## Where copies go
 
 Each copy holds the backup's four files, under the bucket and prefix, or under the **Remote
@@ -110,11 +115,7 @@ and fetches. Before their files go, one copy is compared with them, or the next 
 cannot be reached. A copy that differs is made again from the files, if the checksums taken with the
 backup still cover and match them all. A `manifest.json` missing from the copy is put back. If the
 checksums don't match, or both `manifest.json` files exist and differ, nothing is changed on either
-side, and the job fails saying where the copy's file is, to compare by hand as
-[Manual recovery](/docs/reference/manual-recovery/) shows.
-
-An upload never writes over `manifest.json` at a destination, and a first upload writes over nothing
-there. A destination added again over the copies it held keeps them as they are.
+side, as [When a copy fails](#when-a-copy-fails) says.
 
 A backup stays on the server while a copy of it is still waiting or has failed, while an active
 destination that takes it has no copy yet, and while the only destinations holding it are being
@@ -143,6 +144,11 @@ site moved. Retention leaves a fetched backup's files on the server for a week.
 A failed copy is tried again after 10 minutes, an hour and 6 hours, then left. **Recent failures**
 on **Backups → Storage** lists it with **Retry**. The address in **Send alerts to**, in **Settings
 → Monitoring**, gets one email a day at most per destination.
+
+Two failures change nothing on either side: a copy whose `manifest.json` differs from the server's,
+which is not tried again, and files on the server that no longer match their checksums. The job says
+where the copy is. The backup stays on the server for a week, whatever retention says, so both sides
+can be compared by hand, as [Manual recovery](/docs/reference/manual-recovery/) shows.
 
 ## The panel's own database
 

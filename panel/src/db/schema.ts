@@ -242,6 +242,12 @@ export const backups = sqliteTable(
     hasDatabase: integer('has_database').notNull().default(1),
     note: text('note'),
     jobId: integer('job_id'),
+    /**
+     * Until when the files stay on the server whatever retention says: the panel found they do not
+     * match a copy of the backup, and a person is to compare the two (BackupService.holdForLook).
+     * NULL = no hold. Deleting the backup by hand still works.
+     */
+    heldUntil: integer('held_until'),
     createdAt: integer('created_at').notNull(),
   },
   (t) => [index('backups_site_created_idx').on(t.siteSlug, t.createdAt)],

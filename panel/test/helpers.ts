@@ -648,8 +648,14 @@ export class FakeDocker implements DockerPort {
     }
     if (this.ephemeral) return this.ephemeral(opts);
     if (opts.labels?.['wpl7.migration']) return this.migrationResult;
+    if (/\bexec rclone lsf\b/.test(opts.cmd.join(' '))) return this.rcloneListing(opts);
     return this.execQueue.shift() ?? this.execDefault;
   }
+  /**
+   * What an offsite destination's listing answers (OffsiteService.somethingAt): nothing at the path,
+   * unless a test says otherwise. Not from execQueue, whose answers are scripted for the transfers.
+   */
+  rcloneListing: (opts: EphemeralOpts) => RunResult = () => ({ stdout: '', stderr: '', exitCode: 0 });
   /**
    * Images Docker no longer has, by id, though containers made from them still run them: what
    * `docker build` leaves on the containerd store when it gives an image's name to a new one.

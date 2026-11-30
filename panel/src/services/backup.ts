@@ -57,6 +57,9 @@ export interface KeepDays {
 /** How long a backup brought back with Fetch back keeps its files, whatever retention says. */
 const FETCHED_STAYS_MS = 7 * DAY_MS;
 
+/** How long a backup that does not match a copy of it keeps its files, for a person to compare the two (holdForLook). */
+export const LOOK_HOLD_MS = 7 * DAY_MS;
+
 /** Job types that read or write a site's backup files while they run. */
 const BACKUP_USING_JOB_TYPES = ['backup.create', 'backup.restore', 'site.move', 'site.delete', 'site.importFinish', 'site.importRefresh'] as const;
 /** Job types that read or write ONE backup's files, outside the site's job lane. */
@@ -964,6 +967,20 @@ export class BackupService {
   }
 
   /**
+   * Keep this backup's files on its server, whatever retention says, for LOOK_HOLD_MS from now: it does
+   * not match a copy of it, and a person is to compare the two (the job that found it says how).
+   * Leaving the server once copied waits as well. Deleting it by hand still works.
+   */
+  holdForLook(backupId: number): void {
+    this.db.update(backups).set({ heldUntil: Date.now() + LOOK_HOLD_MS }).where(eq(backups.id, backupId)).run();
+  }
+
+  /** Whether holdForLook keeps this backup's files on its server now. */
+  isHeld(row: Pick<BackupRow, 'heldUntil'>, now = Date.now()): boolean {
+    return row.heldUntil !== null && row.heldUntil > now;
+  }
+
+  /**
    * Whether this backup was brought back with Fetch back within FETCHED_STAYS_MS. Somebody fetched
    * it on purpose, to restore or download it, and retention would otherwise take its files again
    * the next night - or, with the fetch done halfway through a run, within the minute.
@@ -993,6 +1010,8 @@ export class BackupService {
     // changes what may be taken.
     const row = this.db.select().from(backups).where(eq(backups.id, listed.id)).get();
     if (!row) return null; // deleted meanwhile
+    // It does not match a copy of it, and a person is to compare the two: both stay as they are.
+    if (this.isHeld(row)) return null;
     const away = this.goingAway();
     if (away.has(row.id)) return null; // its deletion is under way, or queued: it is that one's
     // The newest backup its site has left stays, whatever went meanwhile.
