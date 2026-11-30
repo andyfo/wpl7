@@ -863,7 +863,8 @@ describe('Settings -> Backups, for the remote copies', () => {
     w.docker.ephemeral = null;
     w.db.update(backupCopies).set({ nextAttemptAt: 1 }).where(eq(backupCopies.id, copy.id)).run();
     await w.offsite.uploadBackup(made[0]!.id);
-    expect(rcloneCalls(w).filter((c) => /exec rclone copy /.test(c.argv)).at(-1)!.argv).toContain('--ignore-times');
+    const sends = rcloneCalls(w).filter((c) => /exec rclone copy /.test(c.argv) && !c.argv.includes('--ignore-existing'));
+    expect(sends.at(-1)!.argv).toContain('--ignore-times');
     expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
   });
 
@@ -878,7 +879,7 @@ describe('Settings -> Backups, for the remote copies', () => {
     fs.writeFileSync(archive, bytes);
     w.docker.ephemeral = (opts) => (opts.cmd.join(' ').includes(' check ') ? missingFile : { stdout: '', stderr: '', exitCode: 0 });
 
-    await expect(removeOnce(w, made[0]!.id)).rejects.toThrow(/no longer match their own checksums/);
+    await expect(removeOnce(w, made[0]!.id)).rejects.toThrow(/cannot be vouched for by their own checksums/);
     expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
     // The copy is left as it was: nothing is sent over it from the damaged files.
     expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
@@ -888,6 +889,85 @@ describe('Settings -> Backups, for the remote copies', () => {
     w.offsite.tick();
     const queued = w.db.select().from(jobs).where(eq(jobs.type, 'backup.offsite')).all().filter((j) => JSON.parse(j.payload).leaveServer);
     expect(queued.map((j) => JSON.parse(j.payload).backupId)).toEqual([made[1]!.id]);
+  });
+
+  it('repairs nothing from files that cannot be vouched for, such as an empty sha256sums', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { made } = await fourCopied(w);
+    fs.writeFileSync(path.join(made[0]!.path, 'sha256sums'), '');
+    w.docker.ephemeral = (opts) => (opts.cmd.join(' ').includes(' check ') ? missingFile : { stdout: '', stderr: '', exitCode: 0 });
+
+    await expect(removeOnce(w, made[0]!.id)).rejects.toThrow(/cannot be vouched for/);
+    expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+    expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(false);
+  });
+
+  it('never sends manifest.json over a copy that is there, nor anything from files that cannot be vouched for', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    addDestination(w);
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    w.offsite.tick();
+    // A first attempt that failed: objects may be there now.
+    w.docker.execQueue.push({ stdout: '', stderr: 'connection reset', exitCode: 1 });
+    await w.offsite.uploadBackup(backup.id).catch(() => undefined);
+    w.db.update(backupCopies).set({ nextAttemptAt: 1 }).where(eq(backupCopies.backupId, backup.id)).run();
+    await w.offsite.uploadBackup(backup.id);
+    const [, main, manifest] = rcloneCalls(w).filter((c) => /exec rclone copy /.test(c.argv));
+    expect(main!.argv).toContain('--exclude /manifest.json');
+    expect(manifest!.argv).toContain('--ignore-existing --include /manifest.json');
+
+    // The same retry from a damaged archive sends nothing at all.
+    const archive = path.join(backup.path, 'files.tar.gz');
+    fs.appendFileSync(archive, 'x');
+    w.offsite.requeue(w.db.select().from(backups).where(eq(backups.id, backup.id)).get()!, undefined);
+    w.db.update(backupCopies).set({ status: 'pending', startedAt: Date.now() }).where(eq(backupCopies.backupId, backup.id)).run();
+    const before = rcloneCalls(w).length;
+    await w.offsite.uploadBackup(backup.id).catch(() => undefined);
+    expect(rcloneCalls(w).length).toBe(before);
+    expect(copiesOf(w, backup.id)[0]!.error).toMatch(/cannot be vouched for/);
+  });
+
+  it('compares another copy when the first cannot be reached, and holds back only when none can', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { made } = await fourCopied(w);
+    const other = addDestination(w, { name: 'other' });
+    copyAt(w, made[0]!, other);
+    // The first comparison cannot reach its destination; the other copy is compared next.
+    const timeout = { stdout: '', stderr: 'dial tcp: i/o timeout', exitCode: 1 };
+    w.docker.ephemeral = (opts) =>
+      opts.cmd.join(' ').includes(' check ') && rcloneCalls(w).filter((c) => / check /.test(c.argv)).length === 1
+        ? timeout
+        : { stdout: '', stderr: '', exitCode: 0 };
+    expect(await removeOnce(w, made[0]!.id)).toBe(true);
+    // One comparison per copy: the first destination's, which timed out, then the other's.
+    expect(rcloneCalls(w).filter((c) => / check /.test(c.argv))).toHaveLength(2);
+
+    // Neither answering: kept, and held back so the next backup gets its turn.
+    w.docker.ephemeral = (opts) => (opts.cmd.join(' ').includes(' check ') ? timeout : { stdout: '', stderr: '', exitCode: 0 });
+    copyAt(w, made[1]!, other);
+    expect(await removeOnce(w, made[1]!.id)).toBe(false);
+    w.offsite.tick();
+    const queued = w.db.select().from(jobs).where(eq(jobs.type, 'backup.offsite')).all().filter((j) => JSON.parse(j.payload).leaveServer);
+    expect(queued.map((j) => JSON.parse(j.payload).backupId)).not.toContain(made[1]!.id);
+  });
+
+  it('keeps the mark of a copy that differed through Retry, so the retry still resends in full', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const { dest, made } = await fourCopied(w);
+    const copy = copiesOf(w, made[0]!.id)[0]!;
+    w.db
+      .update(backupCopies)
+      .set({ status: 'failed', nextAttemptAt: null, startedAt: Date.now(), error: `Differs from the backup at "${dest.name}": 1 file(s) differ or are missing` })
+      .where(eq(backupCopies.id, copy.id))
+      .run();
+    expect(w.offsite.requeue(rowOf(w, made[0]!.id)!)).toBe(1);
+    expect(copiesOf(w, made[0]!.id)[0]!.error).toMatch(/^Differs from the backup/);
+    await w.offsite.uploadBackup(made[0]!.id);
+    expect(rcloneCalls(w).filter((c) => /exec rclone copy /.test(c.argv))[0]!.argv).toContain('--ignore-times');
   });
 
   it('keeps the files when the destination is edited while its copy is compared', async () => {
@@ -995,8 +1075,9 @@ describe('Settings -> Backups, for the remote copies', () => {
     w.db.update(backupCopies).set({ nextAttemptAt: 1 }).where(eq(backupCopies.backupId, backup.id)).run();
     await w.offsite.uploadBackup(backup.id);
 
+    // The first attempt, then the retry and its manifest.json where it is missing.
     const copies = rcloneCalls(w).filter((c) => /exec rclone copy /.test(c.argv));
-    expect(copies).toHaveLength(2);
+    expect(copies).toHaveLength(3);
     for (const c of copies) expect(c.argv).toContain(`DEST:${recorded}`);
     // A retry after a failure that found no difference sends only what is not there whole.
     for (const c of copies) expect(c.argv).not.toContain('--ignore-times');

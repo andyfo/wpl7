@@ -470,6 +470,38 @@ export class BackupService {
     }
   }
 
+  /**
+   * Whether this backup's files on its server can be vouched for: `sha256sums` lists every data file
+   * the folder holds - none missing from it, none extra, never an empty list - and each still matches.
+   * Stricter than verifyChecksums, which takes the list as it is: what is sent over a copy has to be.
+   * A list that covers every file and matches them vouches for itself too. manifest.json is in no
+   * list, so it is never sent over a copy (OffsiteService.uploadOne).
+   */
+  async filesVouchedFor(backup: BackupRow): Promise<boolean> {
+    try {
+      const h = this.handleForBackup(backup);
+      const listed = new Map<string, string>();
+      for (const line of (await h.files.readFile(path.join(backup.path, 'sha256sums'))).split('\n')) {
+        const entry = /^([0-9a-f]{64}) [ *](.+)$/.exec(line.trim());
+        if (entry) listed.set(entry[2]!, entry[1]!);
+      }
+      if (listed.size === 0) return false;
+      const present: string[] = [];
+      for (const name of await h.files.readdir(backup.path)) {
+        if (name === 'manifest.json' || name === 'sha256sums') continue;
+        if (name !== EXTRA_DB_DIR) present.push(name);
+        else for (const file of await h.files.readdir(path.join(backup.path, EXTRA_DB_DIR))) present.push(`${EXTRA_DB_DIR}/${file}`);
+      }
+      if (present.length !== listed.size || present.some((file) => !listed.has(file))) return false;
+      for (const [file, expected] of listed) {
+        if ((await h.files.sha256(path.join(backup.path, file))) !== expected) return false;
+      }
+      return true;
+    } catch {
+      return false; // unreadable, or its server cannot be reached: nothing to vouch with
+    }
+  }
+
   /** Import db.sql.gz into the (recreated) site database, on the backup's server. */
   async importDatabase(backup: BackupRow, dbName: string): Promise<void> {
     const h = this.handleForBackup(backup);

@@ -69,6 +69,9 @@ const CONTENT_DIFFERS = 'Differs from the backup';
 /** A comparison that found the copy other than the backup's files, rather than one that could not run. */
 class CopyDiffers extends Error {}
 
+/** A copy's error, kept through a reset when it says a comparison found it different: its retry resends in full. */
+const repairMarkerOf = (copy: BackupCopyRow): string | null => (copy.error?.startsWith(CONTENT_DIFFERS) ? copy.error : null);
+
 /**
  * rclone check's failure when it ran and found the copy other than the files: its summary counts the
  * differences, a file missing at the destination among them (fs/operations/check.go).
@@ -385,7 +388,7 @@ export class OffsiteService {
       if (live.has(copy.backupId)) continue;
       this.db
         .update(backupCopies)
-        .set({ status: 'pending', nextAttemptAt: null, error: null })
+        .set({ status: 'pending', nextAttemptAt: null, error: repairMarkerOf(copy) })
         .where(eq(backupCopies.id, copy.id))
         .run();
       released++;
@@ -550,7 +553,7 @@ export class OffsiteService {
       if (copy.status === 'complete') continue;
       this.db
         .update(backupCopies)
-        .set({ status: 'pending', attempts: 0, nextAttemptAt: null, error: null })
+        .set({ status: 'pending', attempts: 0, nextAttemptAt: null, error: repairMarkerOf(copy) })
         .where(eq(backupCopies.id, copy.id))
         .run();
       due++;
@@ -622,12 +625,19 @@ export class OffsiteService {
     // Where the copy row says, as its verification, size, fetch and purge read it: a prefix edited
     // since the row was made does not move a copy half made.
     const remote = this.remoteFor(dest, backup, copy.remotePath);
-    // An earlier attempt may have left objects there: what is sent over them comes from files that
-    // still match their own checksums, or a damaged file on the server would replace a good copy.
-    if (copy.startedAt !== null) await this.backup.verifyChecksums(backup);
+    // An earlier attempt may have left objects there. What is sent over them comes from files that
+    // can be vouched for (BackupService.filesVouchedFor), or a damaged file on the server would
+    // replace a good copy; manifest.json, which nothing vouches for, is sent only where it is missing.
+    const over = copy.startedAt !== null || copy.completedAt !== null || repairMarkerOf(copy) !== null;
+    if (over && !(await this.backup.filesVouchedFor(backup))) {
+      throw new Error(
+        `Backup #${backup.id}'s files on its server cannot be vouched for - sha256sums does not list them all, or one no longer ` +
+          `matches - so nothing was sent over the copy at "${dest.name}"`,
+      );
+    }
     // A comparison found an object of the right size and time but the wrong bytes: a plain copy
     // would skip it as done. Any other retry sends only what is not there whole.
-    const resend = copy.error?.startsWith(CONTENT_DIFFERS) === true;
+    const resend = repairMarkerOf(copy) !== null;
     this.db
       .update(backupCopies)
       .set({ status: 'uploading', startedAt: Date.now(), error: null })
@@ -654,12 +664,19 @@ export class OffsiteService {
       ...(resend ? ['--ignore-times'] : []),
       ...(dest.bwlimit ? ['--bwlimit', dest.bwlimit] : []),
     ];
-    await this.rclone(handle, dest, ['copy', '/data', remote.target, ...flags], {
+    await this.rclone(handle, dest, ['copy', '/data', remote.target, ...flags, ...(over ? ['--exclude', '/manifest.json'] : [])], {
       binds: [`${this.backup.backupDir(backup)}:/data:ro`],
       timeoutMs: 12 * 3600_000,
       onOutput: (line) => ctx.info(`rclone: ${line}`),
       what: `copy to ${dest.name}`,
     });
+    if (over) {
+      await this.rclone(handle, dest, ['copy', '/data', remote.target, '--ignore-existing', '--include', '/manifest.json'], {
+        binds: [`${this.backup.backupDir(backup)}:/data:ro`],
+        timeoutMs: 10 * 60_000,
+        what: `manifest to ${dest.name}`,
+      });
+    }
 
     // Verify rather than trust the exit code. Strictly where the files leave the server once copied
     // (backup.keepLocal): a size alone is not enough to delete the only other copy on.
@@ -1158,36 +1175,41 @@ export class OffsiteService {
     if (!ready) return false;
     const compared = [...(opts.verified ?? [])];
     if (!ready.lasting.some((c) => this.stillAsCompared(c, compared))) {
-      const copy = ready.lasting[0]!;
-      const dest = this.byId(copy.destinationId);
-      try {
-        log.info(`Comparing the copy at "${dest.name}" with the files before they leave the server…`);
-        await this.ensureImage(this.servers.handleFor(ready.row.serverId), log);
-        await this.verifyCopy(ready.row, dest, copy.remotePath, log, true);
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        if (!(err instanceof CopyDiffers)) {
-          this.holdBack(backupId, LEAVE_RETRY_MS);
-          log.warn(`Kept on the server: its copy at "${dest.name}" could not be compared (${message}). It is tried again later.`);
-          return false;
+      // One copy that compares is enough: one that cannot be reached hands over to the next.
+      let comparedOne = false;
+      for (const copy of ready.lasting) {
+        const dest = this.byId(copy.destinationId);
+        try {
+          log.info(`Comparing the copy at "${dest.name}" with the files before they leave the server…`);
+          await this.ensureImage(this.servers.handleFor(ready.row.serverId), log);
+          await this.verifyCopy(ready.row, dest, copy.remotePath, log, true);
+          compared.push({ destinationId: dest.id, updatedAt: dest.updatedAt });
+          comparedOne = true;
+          break;
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          if (!(err instanceof CopyDiffers)) {
+            log.warn(`Could not compare the copy at "${dest.name}": ${message}`);
+            continue;
+          }
+          // Which side changed: the files' own checksums, taken when the backup was made, say.
+          if (await this.backup.filesVouchedFor(ready.row)) {
+            log.warn(`Kept on the server: its copy at "${dest.name}" differs from it (${message}). It is copied again.`);
+            this.recordFailure(copy, dest, message);
+            return false;
+          }
+          this.holdBack(backupId, LEAVE_INTEGRITY_HOLD_MS);
+          throw new Error(
+            `Backup #${backupId}'s files on its server cannot be vouched for by their own checksums, and its copy at ` +
+              `"${dest.name}" differs from them: neither was changed. Fetch the copy back, or download the files, to see which is whole.`,
+          );
         }
-        // Which side changed: the files' own checksums, taken when the backup was made, say.
-        const intact = await this.backup.verifyChecksums(ready.row).then(
-          () => true,
-          () => false,
-        );
-        if (intact) {
-          log.warn(`Kept on the server: its copy at "${dest.name}" differs from it (${message}). It is copied again.`);
-          this.recordFailure(copy, dest, message);
-          return false;
-        }
-        this.holdBack(backupId, LEAVE_INTEGRITY_HOLD_MS);
-        throw new Error(
-          `Backup #${backupId}'s files on its server no longer match their own checksums, and its copy at "${dest.name}" ` +
-            `differs from them: neither was changed. Fetch the copy back, or download the files, to see which is whole.`,
-        );
       }
-      compared.push({ destinationId: dest.id, updatedAt: dest.updatedAt });
+      if (!comparedOne) {
+        this.holdBack(backupId, LEAVE_RETRY_MS);
+        log.warn('Kept on the server: no copy of it could be compared. It is tried again later.');
+        return false;
+      }
     }
     // A job canceled meanwhile, or past its deadline, removes nothing.
     opts.checkCanceled?.();

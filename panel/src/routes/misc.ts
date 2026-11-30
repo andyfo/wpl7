@@ -7,9 +7,11 @@ import {
   apiActivityQuery,
   apiKeyCreateBody,
   historyQuery,
+  offsiteCopyTypes,
   settingsUpdateBody,
   siteSlugParam,
   siteTrafficQuery,
+  type BackupType,
 } from '../../shared/schemas.js';
 import { WP_LOCALES } from '../../shared/locales.js';
 import { backupBeforeUpdatesOf } from '../../shared/updateBackups.js';
@@ -23,6 +25,20 @@ import type { AppDeps } from './deps.js';
 const idParams = z.object({ id: z.coerce.number().int().positive() });
 // Addressing an existing site: no reserved-name check, see siteSlugParam.
 const slugParams = z.object({ slug: siteSlugParam });
+
+/** What a site's Backups tab says of the destinations: the kinds they copy, and who deletes the copies. */
+function offsiteSummary(destinations: { enabled: boolean; retentionMode: string; copyTypes: string[] }[]): {
+  offsiteCopyTypes: BackupType[];
+  offsiteRetention: 'panel' | 'provider' | 'mixed' | null;
+} {
+  const kinds = new Set(destinations.filter((d) => d.enabled).flatMap((d) => d.copyTypes));
+  const external = destinations.filter((d) => d.retentionMode === 'external').length;
+  return {
+    // In the order the destination form lists them: scheduled, manual, final…
+    offsiteCopyTypes: offsiteCopyTypes.filter((t) => kinds.has(t)),
+    offsiteRetention: destinations.length === 0 ? null : external === 0 ? 'panel' : external === destinations.length ? 'provider' : 'mixed',
+  };
+}
 
 export function registerMiscRoutes(app: FastifyInstance, deps: AppDeps): void {
   const r = app.withTypeProvider<ZodTypeProvider>();
@@ -58,6 +74,7 @@ export function registerMiscRoutes(app: FastifyInstance, deps: AppDeps): void {
       // once copied, and whether the copies follow the server's retention or have their own.
       backupKeepLocal: deps.settings.get('backupKeepLocal') !== false,
       remoteRetentionOwn: (deps.settings.get('remoteBackupRetention') ?? null) !== null || (deps.settings.get('remoteBackupKeepDays') ?? null) !== null,
+      ...offsiteSummary(deps.offsite.list().map((d) => ({ enabled: d.enabled === 1, retentionMode: d.retentionMode, copyTypes: deps.offsite.copyTypesOf(d) }))),
       // Whether an update backs a site up first, for the sites without a setting of their own:
       // the update buttons ask, or say what happens, from it.
       backupBeforeUpdates: backupBeforeUpdatesOf(null, deps.settings.get('backupBeforeUpdates')),

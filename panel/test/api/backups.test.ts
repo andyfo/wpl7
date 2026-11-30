@@ -537,6 +537,27 @@ describe('PUT /api/settings: how long backups are kept', () => {
     await ctx.app.inject({ method: 'PUT', url: '/api/settings', headers: ctx.headers, payload: { remoteBackupKeepDays: null, remotePanelBackupKeepDays: 30 } });
     expect(await meta()).toMatchObject({ remoteRetentionOwn: false });
   });
+
+  it('tells it the kinds the destinations copy, and who deletes their copies', async () => {
+    const ctx = await authedApp();
+    const meta = async () => (await ctx.app.inject({ method: 'GET', url: '/api/meta', headers: ctx.headers })).json();
+    expect(await meta()).toMatchObject({ offsiteCopyTypes: [], offsiteRetention: null });
+    const add = (name: string, extra: Record<string, unknown>) =>
+      ctx.world.offsite.create({
+        name,
+        provider: 's3',
+        config: { accessKeyId: 'AKIA', region: 'eu-central-1', bucket: 'b', prefix: name },
+        secrets: { secretAccessKey: 'sekrit' },
+        ...extra,
+      });
+    add('one', { copyTypes: ['scheduled', 'manual'] });
+    expect(await meta()).toMatchObject({ offsiteCopyTypes: ['scheduled', 'manual'], offsiteRetention: 'panel' });
+    const two = add('two', { copyTypes: ['pre_update'], retentionMode: 'external' });
+    expect(await meta()).toMatchObject({ offsiteCopyTypes: ['scheduled', 'manual', 'pre_update'], offsiteRetention: 'mixed' });
+    // A paused one copies nothing now.
+    ctx.world.offsite.update(two.id, { enabled: false });
+    expect((await meta()).offsiteCopyTypes).toEqual(['scheduled', 'manual']);
+  });
 });
 
 describe('GET /api/backups/:id/download while its files are being removed', () => {

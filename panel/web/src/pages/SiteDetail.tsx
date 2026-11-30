@@ -11,7 +11,8 @@ import {
   useSiteHistory,
   useSiteTraffic,
 } from '../api/hooks';
-import type { BackupDto, SiteDetail as SiteDetailDto } from '../../../shared/types';
+import type { BackupDto, MetaDto, SiteDetail as SiteDetailDto } from '../../../shared/types';
+import type { BackupType } from '../../../shared/schemas';
 import { ApiError, api } from '../api/client';
 import {
   Button,
@@ -1070,11 +1071,7 @@ function BackupsTab({ slug }: { slug: string }) {
               />
               <span className="max-w-xl text-xs text-neutral-500">
                 {offsite ? (
-                  <>
-                    Every new backup is {meta.data?.backupKeepLocal === false ? '' : 'also '}copied to the{' '}
-                    <Link className="underline" to="/backups/storage">remote destinations</Link>
-                    {meta.data?.backupKeepLocal === false && ', then leaves this server'}.
-                  </>
+                  <CopiedKinds meta={meta.data} />
                 ) : (
                   <>Off — new backups stay on this server. Existing copies are kept.</>
                 )}
@@ -1099,16 +1096,23 @@ function BackupsTab({ slug }: { slug: string }) {
                 {offsiteConfigured && offsite && (
                   <>
                     {' '}
-                    {meta.data?.remoteRetentionOwn ? (
-                      <>
-                        Remote copies are kept as{' '}
-                        <Link className="underline" to="/settings?tab=backups">
-                          Settings
-                        </Link>{' '}
-                        says.
-                      </>
+                    {meta.data?.offsiteRetention === 'provider' ? (
+                      "Remote copies are kept as each provider's rules decide."
                     ) : (
-                      'Remote copies go with their backups.'
+                      <>
+                        {meta.data?.remoteRetentionOwn ? (
+                          <>
+                            Remote copies are kept as{' '}
+                            <Link className="underline" to="/settings?tab=backups">
+                              Settings
+                            </Link>{' '}
+                            says.
+                          </>
+                        ) : (
+                          'Remote copies go with their backups.'
+                        )}
+                        {meta.data?.offsiteRetention === 'mixed' && ' Where a provider manages retention, its rules decide.'}
+                      </>
                     )}
                   </>
                 )}
@@ -1465,5 +1469,45 @@ function DeleteBackupsToggle({
         </p>
       )}
     </div>
+  );
+}
+
+/** The words a sentence names backup kinds with. The panel's own snapshots are no site's. */
+const KIND_WORDS: Partial<Record<BackupType, string>> = {
+  scheduled: 'scheduled',
+  manual: 'manual',
+  final: 'final',
+  pre_update: 'pre-update',
+  pre_restore: 'pre-restore',
+  move: 'move',
+  import: 'import',
+};
+
+/**
+ * Which of a site's backups the remote destinations copy, and what becomes of them here: they stay,
+ * or - Keep backups on the server too off - leave once copied. The other kinds stay either way.
+ */
+function CopiedKinds({ meta }: { meta: MetaDto | undefined }) {
+  const words = (meta?.offsiteCopyTypes ?? []).flatMap((t) => (KIND_WORDS[t] ? [KIND_WORDS[t]!] : []));
+  if (words.length === 0) return <>No remote destination is copying backups now.</>;
+  const list = words.length === 1 ? words[0]! : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`;
+  const kinds = list.charAt(0).toUpperCase() + list.slice(1);
+  const destinations = (
+    <Link className="underline" to="/backups/storage">
+      remote destinations
+    </Link>
+  );
+  if (meta?.backupKeepLocal !== false) {
+    return (
+      <>
+        {kinds} backups are also copied to the {destinations}.
+      </>
+    );
+  }
+  return (
+    <>
+      {kinds} backups are copied to the {destinations}, then leave this server
+      {meta.offsiteRetention === 'provider' ? ', all but the newest' : ''}.
+    </>
   );
 }

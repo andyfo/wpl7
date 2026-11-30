@@ -1797,6 +1797,13 @@ export interface MetaDto {
   backupKeepLocal: boolean;
   /** Whether the remote copies of sites' backups have a count or a keep period of their own (Settings -> Backups). */
   remoteRetentionOwn: boolean;
+  /** The kinds of backup the destinations not paused copy, all of them together. */
+  offsiteCopyTypes: BackupType[];
+  /**
+   * Who deletes the remote copies: the panel at every destination, each destination's provider
+   * ("Retention is managed by the provider"), or some of each. Null without a destination.
+   */
+  offsiteRetention: 'panel' | 'provider' | 'mixed' | null;
   /** Whether an update backs a site up first, unless the site sets its own. */
   backupBeforeUpdates: BackupBeforeUpdates;
   /** Where each server keeps its backups, so a page can say so without a second call. */
