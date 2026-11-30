@@ -108,8 +108,9 @@ is listed as **remote only**. To restore it, choose **Fetch back** first.
 Backups copied before the switch went off follow, one at a time on each server, beside its uploads
 and fetches. Before their files go, one copy is compared with them, or the next one if a destination
 cannot be reached. A copy that differs is made again from the files, if the checksums taken with the
-backup still cover and match them all. If they don't, nothing is changed on either side, and the job
-fails saying so. `manifest.json` is only ever uploaded where it is missing.
+backup still cover and match them all. If they don't, or the two `manifest.json` differ, nothing is
+changed on either side, the copy can still be fetched back, and the job fails saying so.
+`manifest.json` is only ever uploaded where it is missing.
 
 A backup stays on the server while a copy of it is still waiting or has failed, while an active
 destination that takes it has no copy yet, and while the only destinations holding it are being
@@ -120,8 +121,8 @@ These stay on the server too:
 
 - The panel's own database backups. They are what the panel is restored from when its database is
   lost.
-- A site's newest backup, while its only copies are at destinations with **Retention is managed by
-  the provider** on. The panel cannot tell how long the provider keeps them.
+- A site's newest backup, until its copy at a destination without **Retention is managed by the
+  provider** has compared with it. The panel cannot tell how long a provider keeps the others.
 
 Where rclone can compare a copy by its size only, the panel then reads the copy back to compare it,
 at the destination's bandwidth limit. That is FTP, WebDAV other than Nextcloud and ownCloud, and any

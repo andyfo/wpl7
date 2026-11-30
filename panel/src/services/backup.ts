@@ -19,6 +19,7 @@ import type { BackupType, SiteApp } from '../../shared/schemas.js';
 import { backupRootProblem } from '../../shared/backupRoot.js';
 import { conflict } from '../lib/errors.js';
 import { safeJoin } from '../lib/slug.js';
+import { shellQuote } from '../servers/sshExec.js';
 import type { ServerHandle, ServerRegistry } from '../servers/registry.js';
 import { sitePaths } from './siteSpec.js';
 import { hasDatabase, isContainerApp } from '../lib/siteKind.js';
@@ -471,19 +472,23 @@ export class BackupService {
   }
 
   /**
-   * Whether this backup's files on its server can be vouched for: `sha256sums` lists every data file
-   * the folder holds - none missing from it, none extra, never an empty list - and each still matches.
-   * Stricter than verifyChecksums, which takes the list as it is: what is sent over a copy has to be.
-   * A list that covers every file and matches them vouches for itself too. manifest.json is in no
-   * list, so it is never sent over a copy (OffsiteService.uploadOne).
+   * Whether this backup's files on its server can be vouched for: `sha256sums` is well formed line by
+   * line, lists every data file the folder holds - none missing from it, none extra, never an empty
+   * list -, and passes `sha256sum -c --strict`, the check Fetch back runs on it. Stricter than
+   * verifyChecksums, which takes the list as it is: what is sent over a copy has to be. A list that
+   * covers every file and matches them vouches for itself too. manifest.json is in no list, so it is
+   * never sent over a copy (OffsiteService.uploadOne).
    */
   async filesVouchedFor(backup: BackupRow): Promise<boolean> {
     try {
       const h = this.handleForBackup(backup);
       const listed = new Map<string, string>();
-      for (const line of (await h.files.readFile(path.join(backup.path, 'sha256sums'))).split('\n')) {
-        const entry = /^([0-9a-f]{64}) [ *](.+)$/.exec(line.trim());
-        if (entry) listed.set(entry[2]!, entry[1]!);
+      const lines = (await h.files.readFile(path.join(backup.path, 'sha256sums'))).split('\n');
+      if (lines.at(-1) === '') lines.pop(); // the newline that ends the last line
+      for (const line of lines) {
+        const entry = /^([0-9a-f]{64}) [ *](.+)$/.exec(line);
+        if (!entry) return false; // a line sha256sum --strict would refuse
+        listed.set(entry[2]!, entry[1]!);
       }
       if (listed.size === 0) return false;
       const present: string[] = [];
@@ -493,10 +498,10 @@ export class BackupService {
         else for (const file of await h.files.readdir(path.join(backup.path, EXTRA_DB_DIR))) present.push(`${EXTRA_DB_DIR}/${file}`);
       }
       if (present.length !== listed.size || present.some((file) => !listed.has(file))) return false;
-      for (const [file, expected] of listed) {
-        if ((await h.files.sha256(path.join(backup.path, file))) !== expected) return false;
-      }
-      return true;
+      const check = await h.exec.run('sh', ['-c', `cd ${shellQuote([backup.path])} && exec sha256sum -c --strict sha256sums`], {
+        timeoutMs: 60 * 60_000,
+      });
+      return check.exitCode === 0;
     } catch {
       return false; // unreadable, or its server cannot be reached: nothing to vouch with
     }

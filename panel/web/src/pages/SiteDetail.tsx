@@ -1504,10 +1504,12 @@ function CopiedKinds({ meta }: { meta: MetaDto | undefined }) {
       </>
     );
   }
+  // A site's newest leaves only once a destination the panel prunes holds it (OffsiteService.mayLeaveServer).
   return (
     <>
       {kinds} backups are copied to the {destinations}, then leave this server
       {meta.offsiteRetention === 'provider' ? ', all but the newest' : ''}.
+      {meta.offsiteRetention === 'mixed' && ' The newest stays while only provider-managed destinations hold it.'}
     </>
   );
 }

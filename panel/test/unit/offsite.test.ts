@@ -845,12 +845,18 @@ describe('Settings -> Backups, for the remote copies', () => {
 
   /** What rclone check says of a copy with one file missing at the destination. */
   const missingFile = { stdout: '', stderr: 'ERROR : db.sql.gz: file not in S3 bucket b\nNOTICE: S3 bucket b: 1 files missing\nNOTICE: S3 bucket b: 1 differences found', exitCode: 1 };
+  const ok = { stdout: '', stderr: '', exitCode: 0 };
+  /** rclone as it answers a copy whose data differs from the files and whose manifest.json does not. */
+  const dataDiffers = (opts: EphemeralOpts) => {
+    const argv = opts.cmd.join(' ');
+    return argv.includes(' check ') && !argv.includes('/manifest.json') ? missingFile : ok;
+  };
 
   it('keeps the files of a backup copied earlier whose copy differs, and copies it again in full', async () => {
     const w = await makeWorld({ exec: hostExec });
     w.deps.settings.update({ backupKeepLocal: false });
     const { made } = await fourCopied(w);
-    w.docker.ephemeral = (opts) => (opts.cmd.join(' ').includes(' check ') ? missingFile : { stdout: '', stderr: '', exitCode: 0 });
+    w.docker.ephemeral = dataDiffers;
 
     expect(await removeOnce(w, made[0]!.id)).toBe(false);
     expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
@@ -877,7 +883,7 @@ describe('Settings -> Backups, for the remote copies', () => {
     const bytes = fs.readFileSync(archive);
     bytes[0] = bytes[0]! ^ 0xff;
     fs.writeFileSync(archive, bytes);
-    w.docker.ephemeral = (opts) => (opts.cmd.join(' ').includes(' check ') ? missingFile : { stdout: '', stderr: '', exitCode: 0 });
+    w.docker.ephemeral = dataDiffers;
 
     await expect(removeOnce(w, made[0]!.id)).rejects.toThrow(/cannot be vouched for by their own checksums/);
     expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
@@ -896,12 +902,64 @@ describe('Settings -> Backups, for the remote copies', () => {
     w.deps.settings.update({ backupKeepLocal: false });
     const { made } = await fourCopied(w);
     fs.writeFileSync(path.join(made[0]!.path, 'sha256sums'), '');
-    w.docker.ephemeral = (opts) => (opts.cmd.join(' ').includes(' check ') ? missingFile : { stdout: '', stderr: '', exitCode: 0 });
+    w.docker.ephemeral = dataDiffers;
 
     await expect(removeOnce(w, made[0]!.id)).rejects.toThrow(/cannot be vouched for/);
     expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
     expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
     expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(false);
+  });
+
+  it('vouches for nothing with a sha256sums that sha256sum --strict would refuse', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { made } = await fourCopied(w);
+    // Every file listed and matching, and one line that is not a checksum: Fetch back would refuse it.
+    fs.appendFileSync(path.join(made[0]!.path, 'sha256sums'), 'not a checksum line\n');
+    expect(await w.core.backup.filesVouchedFor(rowOf(w, made[0]!.id)!)).toBe(false);
+    w.docker.ephemeral = dataDiffers;
+    await expect(removeOnce(w, made[0]!.id)).rejects.toThrow(/cannot be vouched for/);
+    expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
+    expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(false);
+    // Whole, the same files are vouched for.
+    expect(await w.core.backup.filesVouchedFor(rowOf(w, made[1]!.id)!)).toBe(true);
+  });
+
+  it('leaves a copy whose manifest.json differs as it is, fetchable, and holds the backup for a look', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { made } = await fourCopied(w);
+    fs.writeFileSync(path.join(made[0]!.path, 'manifest.json'), '{"damaged": true}');
+    w.docker.ephemeral = (opts) => (opts.cmd.join(' ').includes(' check ') ? missingFile : ok);
+
+    await expect(removeOnce(w, made[0]!.id)).rejects.toThrow(/manifest\.json differs/);
+    // Still complete, so Fetch back offers it; nothing was sent, and the files stay.
+    expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
+    expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(false);
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+    w.docker.ephemeral = null;
+    w.offsite.tick();
+    const queued = w.db.select().from(jobs).where(eq(jobs.type, 'backup.offsite')).all().filter((j) => JSON.parse(j.payload).leaveServer);
+    expect(queued.map((j) => JSON.parse(j.payload).backupId)).not.toContain(made[0]!.id);
+  });
+
+  it("lets a site's newest leave only once a copy the panel keeps has compared", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const site = makeSite(w);
+    const kept = addDestination(w);
+    const lifecycle = addDestination(w, { name: 'lifecycle', retentionMode: 'external' });
+    const newest = await w.core.backup.create(site, 'scheduled', {});
+    copyAt(w, newest, kept);
+    copyAt(w, newest, lifecycle);
+    // The panel's destination cannot be reached; the provider-managed one would compare.
+    w.docker.ephemeral = (opts) =>
+      opts.cmd.join(' ').includes(' check ') && rcloneCalls(w).filter((c) => / check /.test(c.argv)).length === 1
+        ? { stdout: '', stderr: 'dial tcp: i/o timeout', exitCode: 1 }
+        : ok;
+    expect(await removeOnce(w, newest.id)).toBe(false);
+    expect(rcloneCalls(w).filter((c) => / check /.test(c.argv))).toHaveLength(1);
+    expect(rowOf(w, newest.id)!.filesPresent).toBe(1);
   });
 
   it('never sends manifest.json over a copy that is there, nor anything from files that cannot be vouched for', async () => {

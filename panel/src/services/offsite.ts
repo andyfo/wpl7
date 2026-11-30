@@ -1136,11 +1136,13 @@ export class OffsiteService {
     if (destinations.some((d) => d.enabled === 1 && this.takes(d, row) && !copies.some((c) => c.destinationId === d.id))) return null;
     // A destination being removed with its copies (backup.offsitePurge) is about to lose this one.
     const leaving = this.destinationsBeingRemoved();
-    const lasting = copies.filter((c) => destinations.some((d) => d.id === c.destinationId) && !leaving.has(c.destinationId));
+    let lasting = copies.filter((c) => destinations.some((d) => d.id === c.destinationId) && !leaving.has(c.destinationId));
     if (lasting.length === 0) return null;
     const away = this.backup.goingAway();
+    // A site's newest leans only on copies the panel keeps: a provider's own rules may expire the others.
     const prunedHere = (id: number) => destinations.find((d) => d.id === id)?.retentionMode !== 'external';
-    if (!lasting.some((c) => prunedHere(c.destinationId)) && this.backup.isNewestOfItsSite(row, away)) return null;
+    if (this.backup.isNewestOfItsSite(row, away)) lasting = lasting.filter((c) => prunedHere(c.destinationId));
+    if (lasting.length === 0) return null;
     if (away.has(row.id) || this.backup.isBeingRead(row.id) || this.backup.isLosingFiles(row.id) || this.backup.fetchedLately(row.id)) return null;
     if (this.backup.activeJobFor(row, except) || this.backup.relocationJobFor(row)) return null;
     // The ones the panel prunes first, and of those the ones rclone compares by checksum: the copy
@@ -1191,6 +1193,21 @@ export class OffsiteService {
           if (!(err instanceof CopyDiffers)) {
             log.warn(`Could not compare the copy at "${dest.name}": ${message}`);
             continue;
+          }
+          // A manifest.json that differs cannot be put right from here - nothing vouches for either -,
+          // and the data may well be whole: the copy stays as it is, and can still be fetched back.
+          const manifest = await this.manifestCompares(ready.row, dest, copy.remotePath, log);
+          if (manifest === 'unknown') {
+            this.holdBack(backupId, LEAVE_RETRY_MS);
+            log.warn(`Kept on the server: its copy at "${dest.name}" differs from it, and its manifest.json could not be compared.`);
+            return false;
+          }
+          if (manifest === 'differs') {
+            this.holdBack(backupId, LEAVE_INTEGRITY_HOLD_MS);
+            throw new Error(
+              `Backup #${backupId}'s manifest.json differs between its server and its copy at "${dest.name}": neither was ` +
+                `changed, and the copy can still be fetched back. Compare the two to see which is right.`,
+            );
           }
           // Which side changed: the files' own checksums, taken when the backup was made, say.
           if (await this.backup.filesVouchedFor(ready.row)) {
@@ -1274,6 +1291,25 @@ export class OffsiteService {
       enqueued++;
     }
     return enqueued;
+  }
+
+  /** Whether the copy's manifest.json is the server's: read back, it is a few kilobytes. */
+  private async manifestCompares(backup: BackupRow, dest: BackupDestinationRow, remotePath: string, log: CopyLog): Promise<'same' | 'differs' | 'unknown'> {
+    const handle = this.servers.handleFor(backup.serverId);
+    const remote = this.remoteFor(dest, backup, remotePath);
+    try {
+      await this.rclone(handle, dest, ['check', '/data', remote.target, '--one-way', '--download', '--include', '/manifest.json'], {
+        binds: [`${this.backup.backupDir(backup)}:/data:ro`],
+        timeoutMs: 10 * 60_000,
+        what: `manifest check at ${dest.name}`,
+        failure: differs(dest),
+      });
+      return 'same';
+    } catch (err) {
+      if (err instanceof CopyDiffers) return 'differs';
+      log.warn(`Could not compare manifest.json at "${dest.name}": ${err instanceof Error ? err.message : String(err)}`);
+      return 'unknown';
+    }
   }
 
   /** Whether this copy is one that compared, at its destination as it was when it did. */
