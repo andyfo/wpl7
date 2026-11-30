@@ -73,7 +73,22 @@ class CopyDiffers extends Error {}
  * A failure no retry can put right, so none is scheduled and the backup is held for a look: another
  * backup at the copy's path, two manifest.json that differ, files the checksums cannot vouch for.
  */
-class NeedsLook extends Error {}
+class NeedsLook extends Error {
+  /**
+   * `untouched`: nothing was written at the destination, so a copy that had compared before is as it
+   * was then, and stays complete: Fetch back keeps offering it while the files' side waits for a look.
+   */
+  constructor(
+    message: string,
+    readonly untouched = false,
+  ) {
+    super(message);
+  }
+}
+
+/** What a copy whose comparison could not be finished says: compared again by its next upload, which resends nothing whole. */
+const unsettledMessage = (dest: BackupDestinationRow, what: string): string =>
+  `The copy at "${dest.name}" did not compare, and ${what} could not be checked to tell what differs`;
 
 /**
  * What to say when the two manifest.json differ, and how to look at both without changing either.
@@ -614,16 +629,20 @@ export class OffsiteService {
    * only when every destination failed, so a red job on the Jobs page means "this backup is
    * nowhere" rather than "one of four buckets was grumpy".
    */
-  /** `retrying`: of the `failed`, the ones with a retry scheduled; the others need a look (Recent failures). */
+  /**
+   * Of the `failed`: `retrying` have a retry scheduled, `listed` gave up and wait in Recent failures.
+   * The others were left as they were, complete, the job's log saying why (NeedsLook `untouched`).
+   */
   async uploadBackup(
     backupId: number,
     ctx: CopyLog = silentLog,
-  ): Promise<{ ok: number; failed: number; retrying: number; verified: ComparedCopy[] }> {
+  ): Promise<{ ok: number; failed: number; retrying: number; listed: number; verified: ComparedCopy[] }> {
     const pending = this.outstandingCopies(backupId);
-    if (pending.length === 0) return { ok: 0, failed: 0, retrying: 0, verified: [] };
+    if (pending.length === 0) return { ok: 0, failed: 0, retrying: 0, listed: 0, verified: [] };
     let ok = 0;
     let failed = 0;
     let retrying = 0;
+    let listed = 0;
     // The copies compared as strictly as removing the files asks for, with their destination as it was.
     const verified: ComparedCopy[] = [];
 
@@ -650,12 +669,15 @@ export class OffsiteService {
         const message = err instanceof Error ? err.message : String(err);
         ctx.error(`Copy to "${dest.name}" failed: ${message}`);
         if (this.recordFailure(copy, dest, message, err instanceof NeedsLook)) retrying++;
+        else if (err instanceof NeedsLook && err.untouched && copy.completedAt !== null) {
+          this.db.update(backupCopies).set({ status: 'complete' }).where(eq(backupCopies.id, copy.id)).run();
+        } else listed++;
       }
     }
     if (failed > 0 && ok === 0) {
       throw new Error(`Offsite copy failed for every destination (${failed})`);
     }
-    return { ok, failed, retrying, verified };
+    return { ok, failed, retrying, listed, verified };
   }
 
   /** Upload one copy and compare it; true when compared as strictly as removing the files asks (verifyCopy). */
@@ -686,11 +708,17 @@ export class OffsiteService {
     const there =
       copy.startedAt !== null || copy.completedAt !== null || repairMarkerOf(copy) !== null || names === null || names.length > 0;
     if (there) {
+      // Where the panel wrote, what is there is this copy, perhaps damaged: not another backup.
+      const ours = copyWrote(copy);
       for (const file of ['manifest.json', 'sha256sums'] as const) {
         if (names !== null && !names.includes(file)) continue; // not there: nothing of another backup's to keep
+        // This copy's own sha256sums that differs is put right with the files, once vouched for below.
+        if (ours && file === 'sha256sums') continue;
         const verdict = await this.metadataCompares(backup, dest, copy.remotePath, file, ctx);
         if (verdict === 'differs') {
           this.backup.holdForLook(backup.id);
+          // Its own manifest.json, which no upload writes over: someone has to compare the two.
+          if (ours) throw new NeedsLook(manifestDiffersMessage(backup.id, dest, copy.remotePath, 'neither was changed'), true);
           // Not this copy's path: nothing of it may ever be purged as this backup's (purgeCopies).
           this.db.update(backupCopies).set({ startedAt: null, completedAt: null }).where(eq(backupCopies.id, copy.id)).run();
           throw new NeedsLook(elsewhereMessage(backup.id, dest, copy.remotePath, file));
@@ -703,7 +731,7 @@ export class OffsiteService {
       }
       if (!vouched) {
         this.backup.holdForLook(backup.id);
-        throw new NeedsLook(notVouchedMessage(backup.id, dest, copy.remotePath, 'something is already at its copy\'s path'));
+        throw new NeedsLook(notVouchedMessage(backup.id, dest, copy.remotePath, 'something is already at its copy\'s path'), true);
       }
     }
     // From here on, what is at the path is this copy's to write, and a purge's to remove (purgeCopies).
@@ -760,7 +788,7 @@ export class OffsiteService {
       throw new Error(
         manifest === 'missing'
           ? `manifest.json is missing at "${dest.name}"`
-          : `The copy at "${dest.name}" did not compare, and its manifest.json could not be checked to tell what differs`,
+          : unsettledMessage(dest, 'its manifest.json'),
       );
     }
 
@@ -833,6 +861,9 @@ export class OffsiteService {
   private recordFailure(copy: BackupCopyRow, dest: BackupDestinationRow, message: string, giveUp = false): boolean {
     const attempts = copy.attempts + 1;
     const backoff = giveUp ? undefined : RETRY_BACKOFF_MS[attempts - 1];
+    // A copy that had compared, given up on: it no longer matches the files, and no retry will make it.
+    // They stay on the server for a look, rather than go with retention.
+    if (backoff === undefined && copy.completedAt !== null) this.backup.holdForLook(copy.backupId);
     this.db
       .update(backupCopies)
       .set({
@@ -1289,10 +1320,14 @@ export class OffsiteService {
           }
           // A manifest.json that differs cannot be put right from here - nothing vouches for either -,
           // and the data may well be whole: the copy stays as it is, and can still be fetched back.
+          // From here on the copy is known to differ: it stops being complete - one retention could
+          // lean on - until it is put right, or found to be the side to keep (uploadOne). Its retries
+          // start afresh: a complete copy's first upload may have used some.
+          const repair = { ...copy, attempts: 0 };
           const manifest = await this.metadataCompares(ready.row, dest, copy.remotePath, 'manifest.json', log);
           if (manifest === 'unknown') {
-            this.holdBack(backupId, LEAVE_RETRY_MS);
-            log.warn(`Kept on the server: its copy at "${dest.name}" differs from it, and its manifest.json could not be compared.`);
+            log.warn(`Kept on the server: its copy at "${dest.name}" differs from it, and its manifest.json could not be compared. It is compared again.`);
+            this.recordFailure(repair, dest, unsettledMessage(dest, 'its manifest.json'));
             return false;
           }
           if (manifest === 'differs') {
@@ -1303,19 +1338,20 @@ export class OffsiteService {
             // Nothing there to keep: the copy is unusable until the server's is put back, and is
             // marked so - neither this nor the server's retention may lean on it meanwhile.
             log.warn(`Kept on the server: its copy at "${dest.name}" has no manifest.json. It is put back.`);
-            this.recordFailure(copy, dest, `manifest.json is missing at "${dest.name}"`);
+            this.recordFailure(repair, dest, `manifest.json is missing at "${dest.name}"`);
             return false;
           }
           // Which side changed: the files' own checksums, taken when the backup was made, say.
           const vouched = await this.backup.filesVouchedFor(ready.row);
           if (vouched === null) {
-            this.holdBack(backupId, LEAVE_RETRY_MS);
-            log.warn(`Kept on the server: its copy at "${dest.name}" differs from it, and its files could not be checked against their checksums. It is tried again later.`);
+            // The data differs: its next upload vouches for the files again before it sends a byte.
+            log.warn(`Kept on the server: its copy at "${dest.name}" differs from it, and its files could not be checked against their checksums. It is compared again.`);
+            this.recordFailure(repair, dest, message);
             return false;
           }
           if (vouched) {
             log.warn(`Kept on the server: its copy at "${dest.name}" differs from it (${message}). It is copied again.`);
-            this.recordFailure(copy, dest, message);
+            this.recordFailure(repair, dest, message);
             return false;
           }
           this.backup.holdForLook(backupId);

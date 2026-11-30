@@ -884,22 +884,127 @@ describe('Settings -> Backups, for the remote copies', () => {
     expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
   });
 
-  it("keeps the files and holds nothing when a copy differs and the checksums cannot be read for a moment", async () => {
+  it('keeps the files through retention while a copy found different waits for its next comparison', async () => {
+    // The server keeps 1. The copy's archive is damaged; sha256sums cannot be read for a moment.
     const w = await makeWorld({ exec: hostExec });
-    w.deps.settings.update({ backupKeepLocal: false });
+    w.deps.settings.update({ backupKeepLocal: false, backupRetention: 1 });
     const { made } = await fourCopied(w);
     w.docker.ephemeral = dataDiffers;
     const files = w.servers.handleFor(1).files;
     const readFile = files.readFile.bind(files);
+    let resets = 1;
     files.readFile = async (p: string, ...rest: unknown[]) => {
-      if (p.endsWith('sha256sums')) throw new Error('read ECONNRESET');
+      if (p.endsWith('sha256sums') && resets-- > 0) throw new Error('read ECONNRESET');
       return (readFile as (p: string, ...r: unknown[]) => Promise<string>)(p, ...rest);
     };
     expect(await removeOnce(w, made[0]!.id)).toBe(false);
-    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+    // No longer a copy retention can lean on: failed, with a retry, its retries afresh.
+    const copy = copiesOf(w, made[0]!.id)[0]!;
+    expect(copy.status).toBe('failed');
+    expect(copy.error).toMatch(/^Differs from the backup/);
+    expect(copy.attempts).toBe(1);
+    expect(copy.nextAttemptAt).toBeGreaterThan(Date.now());
     expect(w.core.backup.isHeld(rowOf(w, made[0]!.id)!)).toBe(false);
-    // Nothing found wrong with the copy either: it stays complete, as it was.
+
+    // Retention runs before the retry: the files stay.
+    w.docker.ephemeral = null;
+    await runHousekeeping(w.core, log);
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+    expect(fs.existsSync(path.join(made[0]!.path, 'files.tar.gz'))).toBe(true);
+
+    // The retry vouches for the files - readable now -, resends every one of them, and the copy is whole.
+    w.db.update(backupCopies).set({ nextAttemptAt: 1 }).where(eq(backupCopies.id, copy.id)).run();
+    await w.offsite.uploadBackup(made[0]!.id);
+    const sends = rcloneCalls(w).filter((c) => /exec rclone copy /.test(c.argv) && !c.argv.includes('--include /manifest.json'));
+    expect(sends.at(-1)!.argv).toContain('--ignore-times');
     expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
+  });
+
+  it("keeps the files through retention when a copy found different has a manifest.json that cannot be checked", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false, backupRetention: 1 });
+    const { made } = await fourCopied(w);
+    w.docker.ephemeral = (opts) => {
+      const argv = opts.cmd.join(' ');
+      if (!argv.includes(' check ')) return ok;
+      return argv.includes('--include /manifest.json') ? { stdout: '', stderr: 'dial tcp: i/o timeout', exitCode: 1 } : missingFile;
+    };
+    expect(await removeOnce(w, made[0]!.id)).toBe(false);
+    const copy = copiesOf(w, made[0]!.id)[0]!;
+    expect(copy.status).toBe('failed');
+    // Not a confirmed difference in the data: its retry sends only what is not there whole.
+    expect(copy.error).not.toMatch(/^Differs from the backup/);
+    expect(copy.nextAttemptAt).toBeGreaterThan(Date.now());
+    w.docker.ephemeral = null;
+    await runHousekeeping(w.core, log);
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+  });
+
+  it("takes this copy's own differing sha256sums for damage it repairs, not for another backup", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const { made } = await fourCopied(w);
+    // Found different, and marked for a repair: the copy had compared before.
+    w.db
+      .update(backupCopies)
+      .set({ status: 'failed', nextAttemptAt: 1, error: 'Differs from the backup at "bucket": 1 file(s) differ or are missing' })
+      .where(eq(backupCopies.backupId, made[0]!.id))
+      .run();
+    w.docker.rcloneListing = () => ({ stdout: 'files.tar.gz\nmanifest.json\nsha256sums\n', stderr: '', exitCode: 0 });
+    // Its sha256sums there differs from the server's; its manifest.json does not.
+    w.docker.ephemeral = (opts) =>
+      opts.cmd.join(' ').includes(' check ') && opts.cmd.join(' ').includes('--include /sha256sums')
+        ? { stdout: '', stderr: 'NOTICE: S3 bucket b: 1 differences found', exitCode: 1 }
+        : ok;
+    await w.offsite.uploadBackup(made[0]!.id);
+    const copy = copiesOf(w, made[0]!.id)[0]!;
+    expect(copy.status).toBe('complete');
+    expect(copy.error).toBeNull();
+    // Never asked: this copy's sha256sums is put right with the files, which the checksums vouch for.
+    expect(rcloneCalls(w).filter((c) => c.argv.includes('--include /sha256sums'))).toHaveLength(0);
+    expect(rcloneCalls(w).filter((c) => /exec rclone copy /.test(c.argv) && c.argv.includes('--ignore-times'))).toHaveLength(1);
+  });
+
+  it('keeps a copy that had compared complete, and fetchable, when its retry finds the files cannot be vouched for or the manifests differ', async () => {
+    for (const problem of ['damaged files', 'manifests differ'] as const) {
+      const w = await makeWorld({ exec: hostExec });
+      const { made } = await fourCopied(w);
+      w.db
+        .update(backupCopies)
+        .set({ status: 'failed', nextAttemptAt: 1, error: 'Differs from the backup at "bucket": 1 file(s) differ or are missing' })
+        .where(eq(backupCopies.backupId, made[0]!.id))
+        .run();
+      const before = copiesOf(w, made[0]!.id)[0]!;
+      w.docker.rcloneListing = () => ({ stdout: 'files.tar.gz\nmanifest.json\nsha256sums\n', stderr: '', exitCode: 0 });
+      if (problem === 'damaged files') fs.writeFileSync(path.join(made[0]!.path, 'sha256sums'), '');
+      else {
+        w.docker.ephemeral = (opts) =>
+          opts.cmd.join(' ').includes(' check ') && opts.cmd.join(' ').includes('--include /manifest.json')
+            ? { stdout: '', stderr: 'NOTICE: S3 bucket b: 1 differences found', exitCode: 1 }
+            : ok;
+      }
+      const result = await w.offsite.uploadBackup(made[0]!.id).catch((err: unknown) => err);
+      expect(result, problem).toBeInstanceOf(Error);
+      // Nothing written; the copy is as it was when it compared, complete; the files wait for a look.
+      expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv)), problem).toBe(false);
+      const copy = copiesOf(w, made[0]!.id)[0]!;
+      expect(copy.status, problem).toBe('complete');
+      expect(copy.completedAt, problem).toBe(before.completedAt);
+      expect(w.core.backup.isHeld(rowOf(w, made[0]!.id)!), problem).toBe(true);
+    }
+  });
+
+  it('holds the files of a backup whose copy had compared once its repair runs out of retries', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const { made } = await fourCopied(w);
+    w.db
+      .update(backupCopies)
+      .set({ status: 'failed', attempts: 3, nextAttemptAt: 1, error: 'Differs from the backup at "bucket": 1 file(s) differ or are missing' })
+      .where(eq(backupCopies.backupId, made[0]!.id))
+      .run();
+    w.docker.execQueue.push({ stdout: '', stderr: 'AccessDenied', exitCode: 1 });
+    await w.offsite.uploadBackup(made[0]!.id).catch(() => undefined);
+    expect(copiesOf(w, made[0]!.id)[0]!.nextAttemptAt).toBeNull();
+    expect(w.core.backup.isHeld(rowOf(w, made[0]!.id)!)).toBe(true);
   });
 
   it('changes nothing when the files on the server no longer match their own checksums', async () => {

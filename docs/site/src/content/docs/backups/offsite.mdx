@@ -113,10 +113,11 @@ is listed as **remote only**. To restore it, choose **Fetch back** first.
 
 Backups copied before the switch went off follow, one at a time on each server, beside its uploads
 and fetches. Before their files go, one copy is compared with them, or the next one if a destination
-cannot be reached. A copy that differs is made again from the files, if the checksums taken with the
-backup still cover and match them all. A `manifest.json` missing from the copy is put back. If the
-checksums don't match, or both `manifest.json` files exist and differ, nothing is changed on either
-side, as [When a copy fails](#when-a-copy-fails) says.
+cannot be reached. A copy that differs counts as failed until it is put right, so retention keeps the
+files meanwhile. It is made again from the files, if the checksums taken with the backup still cover
+and match them all. A `manifest.json` missing from the copy is put back. If the checksums don't
+match, or both `manifest.json` files exist and differ, nothing is changed on either side, as
+[When a copy fails](#when-a-copy-fails) says.
 
 A backup stays on the server while a copy of it is still waiting or has failed, while an active
 destination that takes it has no copy yet, and while the only destinations holding it are being

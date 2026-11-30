@@ -28,16 +28,14 @@ export async function backupOffsite(
 ): Promise<void> {
   // Queued for leaving the server only (enqueueLeaving): it compares and removes, and uploads
   // nothing - a copy asked for meanwhile is the offsite lane's to make, and keeps the files here.
-  const { ok, failed, retrying, verified } = ctx.payload.leaveServer
-    ? { ok: 0, failed: 0, retrying: 0, verified: [] }
+  const { ok, failed, retrying, listed, verified } = ctx.payload.leaveServer
+    ? { ok: 0, failed: 0, retrying: 0, listed: 0, verified: [] }
     : await s.offsite.uploadBackup(ctx.payload.backupId, logOf(ctx));
   if (ok === 0 && failed === 0 && !ctx.payload.leaveServer) {
     ctx.info('Nothing left to copy - every destination already has this backup.');
   }
   if (retrying > 0) ctx.warn(`${retrying} destination(s) failed and will be retried.`);
-  if (failed > retrying) {
-    ctx.warn(`${failed - retrying} destination(s) failed and are not retried: see Backups → Storage, Recent failures.`);
-  }
+  if (listed > 0) ctx.warn(`${listed} destination(s) failed and are not retried: see Backups → Storage, Recent failures.`);
   // Settings -> Backups, "Keep backups on the server too" off: once every copy is done, the backup
   // leaves its server, after a copy compares with its files. This job is done with them by now.
   const leftServer =
