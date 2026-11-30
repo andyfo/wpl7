@@ -335,6 +335,11 @@ export const backupCopies = sqliteTable(
     /** When a failed copy may be tried again; NULL once it has given up. */
     nextAttemptAt: integer('next_attempt_at'),
     error: text('error'),
+    /**
+     * When an upload last began writing at the path - only once its check of what was there already
+     * had passed. NULL (with completedAt) = the panel never wrote there for this copy, so a purge
+     * leaves the path alone: it may hold another backup.
+     */
     startedAt: integer('started_at'),
     completedAt: integer('completed_at'),
     createdAt: integer('created_at').notNull(),

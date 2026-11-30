@@ -15,7 +15,7 @@ import {
 } from '../../src/db/schema.js';
 import { hostExec } from '../../src/lib/exec.js';
 import { JobContext } from '../../src/jobs/context.js';
-import { backupOffsite, panelSnapshot } from '../../src/jobs/handlers/offsite.js';
+import { backupOffsite, backupOffsitePurge, panelSnapshot } from '../../src/jobs/handlers/offsite.js';
 import type { RemoteRetention } from '../../src/services/offsite.js';
 import { runHousekeeping } from '../../src/services/housekeeping.js';
 import type { EphemeralOpts, RunResult } from '../../src/services/docker.js';
@@ -884,6 +884,24 @@ describe('Settings -> Backups, for the remote copies', () => {
     expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
   });
 
+  it("keeps the files and holds nothing when a copy differs and the checksums cannot be read for a moment", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { made } = await fourCopied(w);
+    w.docker.ephemeral = dataDiffers;
+    const files = w.servers.handleFor(1).files;
+    const readFile = files.readFile.bind(files);
+    files.readFile = async (p: string, ...rest: unknown[]) => {
+      if (p.endsWith('sha256sums')) throw new Error('read ECONNRESET');
+      return (readFile as (p: string, ...r: unknown[]) => Promise<string>)(p, ...rest);
+    };
+    expect(await removeOnce(w, made[0]!.id)).toBe(false);
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+    expect(w.core.backup.isHeld(rowOf(w, made[0]!.id)!)).toBe(false);
+    // Nothing found wrong with the copy either: it stays complete, as it was.
+    expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
+  });
+
   it('changes nothing when the files on the server no longer match their own checksums', async () => {
     const w = await makeWorld({ exec: hostExec });
     w.deps.settings.update({ backupKeepLocal: false });
@@ -1148,6 +1166,69 @@ describe('Settings -> Backups, for the remote copies', () => {
     }
   });
 
+  it("never purges the path of another backup it found there, nor of a copy that never wrote", async () => {
+    // The two ways a path is purged: deleting the backup, and removing the destination with its copies.
+    for (const how of ['delete the backup', 'remove the destination'] as const) {
+      const w = await makeWorld({ exec: hostExec });
+      const site = makeSite(w);
+      const dest = addDestination(w);
+      const other = addDestination(w, { name: 'other', config: { accessKeyId: 'AKIA', region: 'eu-central-1', bucket: 'o', prefix: 'panel.example.com' } });
+      const backup = await w.core.backup.create(site, 'scheduled', {});
+      w.offsite.tick();
+      // At the first destination, another backup is at this one's path; at "other", nothing was tried yet.
+      w.offsite.update(other.id, { enabled: false });
+      w.docker.rcloneListing = (opts) =>
+        opts.cmd.join(' ').includes('DEST:b/') ? { stdout: 'files.tar.gz\nmanifest.json\n', stderr: '', exitCode: 0 } : { stdout: '', stderr: '', exitCode: 0 };
+      w.docker.ephemeral = (opts) =>
+        opts.cmd.join(' ').includes(' check ') && opts.cmd.join(' ').includes('--include /manifest.json')
+          ? { stdout: '', stderr: 'NOTICE: S3 bucket b: 1 differences found', exitCode: 1 }
+          : ok;
+      await w.offsite.uploadBackup(backup.id).catch(() => undefined);
+      const copies = copiesOf(w, backup.id);
+      expect(copies.find((c) => c.destinationId === dest.id)!.error).toMatch(/Something else is at the path/);
+      expect(copies.find((c) => c.destinationId === other.id)!.status).toBe('pending');
+
+      w.docker.ephemeral = null;
+      if (how === 'delete the backup') {
+        // Held for a look, and still deleted by hand.
+        await w.offsite.deleteEverywhere(w.db.select().from(backups).where(eq(backups.id, backup.id)).get()!);
+        expect(w.db.select().from(backups).where(eq(backups.id, backup.id)).get()).toBeUndefined();
+      } else {
+        const job = w.worker.enqueue('backup.offsitePurge', { destinationId: dest.id }, undefined, { lane: 'offsite:1' });
+        await backupOffsitePurge(new JobContext(job.id, { destinationId: dest.id }, w.db) as never, w.core);
+      }
+      // Not a single purge: the other backup's folder stays, and so does the path no copy wrote.
+      expect(rcloneCalls(w).filter((c) => / purge /.test(c.argv)), how).toHaveLength(0);
+    }
+  });
+
+  it("writes nothing and tries again later when the files' checksums cannot be read for a moment", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    addDestination(w);
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    w.offsite.tick();
+    w.docker.rcloneListing = () => ({ stdout: 'files.tar.gz\n', stderr: '', exitCode: 0 });
+    // One connection reset while sha256sums is read, as over SSH.
+    const files = w.servers.handleFor(1).files;
+    const readFile = files.readFile.bind(files);
+    let resets = 1;
+    files.readFile = async (p: string, ...rest: unknown[]) => {
+      if (p.endsWith('sha256sums') && resets-- > 0) throw new Error('read ECONNRESET');
+      return (readFile as (p: string, ...r: unknown[]) => Promise<string>)(p, ...rest);
+    };
+    await w.offsite.uploadBackup(backup.id).catch(() => undefined);
+    const copy = copiesOf(w, backup.id)[0]!;
+    expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(false);
+    expect(copy.error).toMatch(/could not be checked against their checksums/);
+    expect(copy.nextAttemptAt).toBeGreaterThan(Date.now());
+    expect(w.core.backup.isHeld(w.db.select().from(backups).where(eq(backups.id, backup.id)).get()!)).toBe(false);
+    // The read works the next time: the retry goes ahead.
+    w.db.update(backupCopies).set({ nextAttemptAt: 1 }).where(eq(backupCopies.id, copy.id)).run();
+    await w.offsite.uploadBackup(backup.id);
+    expect(copiesOf(w, backup.id)[0]!.status).toBe('complete');
+  });
+
   it("writes over leftover archives at a copy's path, which no one could fetch back", async () => {
     const w = await makeWorld({ exec: hostExec });
     const site = makeSite(w);
@@ -1157,7 +1238,7 @@ describe('Settings -> Backups, for the remote copies', () => {
     w.docker.rcloneListing = () => ({ stdout: 'files.tar.gz\n', stderr: '', exitCode: 0 });
     await w.offsite.uploadBackup(backup.id);
     // No manifest.json or sha256sums there to compare; the files are vouched for, sent, and read back.
-    expect(rcloneCalls(w).filter((c) => c.argv.includes('--include /manifest.json --download'))).toHaveLength(0);
+    expect(rcloneCalls(w).filter((c) => / check /.test(c.argv) && c.argv.includes('--include '))).toHaveLength(0);
     expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(true);
     expect(copiesOf(w, backup.id)[0]!.status).toBe('complete');
   });

@@ -53,10 +53,10 @@ go, as set under **What gets copied, and for how long**. **Pause** stops a desti
 **Copy this site's backups to a remote destination** switch leaves that site out.
 
 Something may already be at a copy's path, from an earlier attempt or from a destination added
-again. If a `manifest.json` or `sha256sums` there is another backup's, the panel writes nothing.
-Otherwise it sends over what is there only from files that still match the checksums taken with the
-backup, then compares the copy by content, reading it back where rclone has no checksum. It never
-writes over a `manifest.json` already there.
+again. If a `manifest.json` or `sha256sums` there is another backup's, the panel writes nothing, and
+deleting this backup later leaves that folder alone. Otherwise it sends over what is there only from
+files that still match the checksums taken with the backup, then compares the copy by content,
+reading it back where rclone has no checksum. It never writes over a `manifest.json` already there.
 
 ## Where copies go
 

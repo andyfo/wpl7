@@ -102,6 +102,14 @@ const notVouchedMessage = (backupId: number, dest: BackupDestinationRow, remoteP
   `Backup #${backupId}'s files on its server cannot be vouched for - sha256sums does not list them all, or one no longer ` +
   `matches - and ${what} at "${dest.name}": neither was changed. ${compareByHand(remotePath)}`;
 
+/**
+ * Whether the panel has written at this copy's path: a complete copy has, and an upload sets `startedAt`
+ * only once its check of what is there already has passed (OffsiteService.uploadOne), and clears it when
+ * another backup is there. A copy that never did owns nothing at its path.
+ */
+const copyWrote = (copy: Pick<BackupCopyRow, 'status' | 'startedAt' | 'completedAt'>): boolean =>
+  copy.status === 'complete' || copy.startedAt !== null || copy.completedAt !== null;
+
 /** A copy's error, kept through a reset when it says a comparison found it different: its retry resends in full. */
 const repairMarkerOf = (copy: BackupCopyRow): string | null => (copy.error?.startsWith(CONTENT_DIFFERS) ? copy.error : null);
 
@@ -661,11 +669,7 @@ export class OffsiteService {
     // Where the copy row says, as its verification, size, fetch and purge read it: a prefix edited
     // since the row was made does not move a copy half made.
     const remote = this.remoteFor(dest, backup, copy.remotePath);
-    this.db
-      .update(backupCopies)
-      .set({ status: 'uploading', startedAt: Date.now(), error: null })
-      .where(eq(backupCopies.id, copy.id))
-      .run();
+    this.db.update(backupCopies).set({ status: 'uploading', error: null }).where(eq(backupCopies.id, copy.id)).run();
 
     ctx.info(`Copying backup #${backup.id} to "${dest.name}" (${remote.display})…`);
     await this.ensureImage(handle, ctx);
@@ -687,15 +691,23 @@ export class OffsiteService {
         const verdict = await this.metadataCompares(backup, dest, copy.remotePath, file, ctx);
         if (verdict === 'differs') {
           this.backup.holdForLook(backup.id);
+          // Not this copy's path: nothing of it may ever be purged as this backup's (purgeCopies).
+          this.db.update(backupCopies).set({ startedAt: null, completedAt: null }).where(eq(backupCopies.id, copy.id)).run();
           throw new NeedsLook(elsewhereMessage(backup.id, dest, copy.remotePath, file));
         }
         if (verdict === 'unknown') throw new Error(`The ${file} already at "${dest.name}" could not be checked, so nothing was written there`);
       }
-      if (!(await this.backup.filesVouchedFor(backup))) {
+      const vouched = await this.backup.filesVouchedFor(backup);
+      if (vouched === null) {
+        throw new Error(`Backup #${backup.id}'s files on its server could not be checked against their checksums, so nothing was written at "${dest.name}"`);
+      }
+      if (!vouched) {
         this.backup.holdForLook(backup.id);
         throw new NeedsLook(notVouchedMessage(backup.id, dest, copy.remotePath, 'something is already at its copy\'s path'));
       }
     }
+    // From here on, what is at the path is this copy's to write, and a purge's to remove (purgeCopies).
+    this.db.update(backupCopies).set({ startedAt: Date.now() }).where(eq(backupCopies.id, copy.id)).run();
     // A comparison found an object of the right size and time but the wrong bytes: a plain copy
     // would skip it as done. Any other retry sends only what is not there whole.
     const resend = repairMarkerOf(copy) !== null;
@@ -953,6 +965,13 @@ export class OffsiteService {
     for (const copy of copies) {
       const dest = this.db.select().from(backupDestinations).where(eq(backupDestinations.id, copy.destinationId)).get();
       if (!dest) {
+        this.db.delete(backupCopies).where(eq(backupCopies.id, copy.id)).run();
+        continue;
+      }
+      // A copy that never wrote at its path (copyWrote) has nothing there to remove, and what is
+      // there may be another backup's: only its record goes.
+      if (!copyWrote(copy)) {
+        ctx.info(`Nothing of backup #${copy.backupId} was written at ${copy.remotePath} on "${dest.name}"; the path is left alone.`);
         this.db.delete(backupCopies).where(eq(backupCopies.id, copy.id)).run();
         continue;
       }
@@ -1288,7 +1307,13 @@ export class OffsiteService {
             return false;
           }
           // Which side changed: the files' own checksums, taken when the backup was made, say.
-          if (await this.backup.filesVouchedFor(ready.row)) {
+          const vouched = await this.backup.filesVouchedFor(ready.row);
+          if (vouched === null) {
+            this.holdBack(backupId, LEAVE_RETRY_MS);
+            log.warn(`Kept on the server: its copy at "${dest.name}" differs from it, and its files could not be checked against their checksums. It is tried again later.`);
+            return false;
+          }
+          if (vouched) {
             log.warn(`Kept on the server: its copy at "${dest.name}" differs from it (${message}). It is copied again.`);
             this.recordFailure(copy, dest, message);
             return false;

@@ -481,12 +481,17 @@ export class BackupService {
    * verifyChecksums, which takes the list as it is: what is sent over a copy has to be. A list that
    * covers every file and matches them vouches for itself too. manifest.json is in no list, so it is
    * never sent over a copy (OffsiteService.uploadOne).
+   * False when they definitely cannot be: no sha256sums, a line it refuses, a data file it leaves out
+   * or one that does not match. Null when that could not be told - a read failed, its server did not
+   * answer -, to be asked again later rather than held for a look.
    */
-  async filesVouchedFor(backup: BackupRow): Promise<boolean> {
+  async filesVouchedFor(backup: BackupRow): Promise<boolean | null> {
     try {
       const h = this.handleForBackup(backup);
+      const sums = path.join(backup.path, 'sha256sums');
+      if (!(await h.files.exists(sums))) return false;
       const listed = new Map<string, string>();
-      const lines = (await h.files.readFile(path.join(backup.path, 'sha256sums'))).split('\n');
+      const lines = (await h.files.readFile(sums)).split('\n');
       if (lines.at(-1) === '') lines.pop(); // the newline that ends the last line
       for (const line of lines) {
         const entry = /^([0-9a-f]{64}) [ *](.+)$/.exec(line);
@@ -504,9 +509,11 @@ export class BackupService {
       const check = await h.exec.run('sh', ['-c', `cd ${shellQuote([backup.path])} && exec sha256sum -c --strict sha256sums`], {
         timeoutMs: 60 * 60_000,
       });
-      return check.exitCode === 0;
+      // 1 is sha256sum's own answer: a file that differs or is missing, or a line it refuses. Any
+      // other code is the command not running to the end.
+      return check.exitCode === 0 ? true : check.exitCode === 1 ? false : null;
     } catch {
-      return false; // unreadable, or its server cannot be reached: nothing to vouch with
+      return null; // a read failed, or its server did not answer: asked again later
     }
   }
 
