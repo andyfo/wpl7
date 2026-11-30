@@ -106,8 +106,9 @@ choose **Save settings**. Once every copy of a backup is done, its files leave t
 is listed as **remote only**. To restore it, choose **Fetch back** first.
 
 Backups copied before the switch went off follow, one at a time on each server, beside its uploads
-and fetches. Before their files go, one copy is compared with them, and a copy that does not compare
-is made again first.
+and fetches. Before their files go, one copy is compared with them. A copy that differs is made again
+from the files, if they still match the checksums taken with the backup. If they don't, nothing is
+changed on either side, and the job fails saying so.
 
 A backup stays on the server while a copy of it is still waiting or has failed, while an active
 destination that takes it has no copy yet, and while the only destinations holding it are being

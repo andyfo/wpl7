@@ -60,6 +60,37 @@ const checksSizeOnly = (provider: string, config: Record<string, string>): boole
  */
 export const comparedBySizeAlone = (output: string): boolean => /\b[1-9]\d* hashes could not be checked\b/.test(output);
 
+/**
+ * The start of the error a copy row keeps when a comparison found it other than the backup - bytes
+ * that differ, or a file missing: what its next upload sends again in full (uploadOne).
+ */
+const CONTENT_DIFFERS = 'Differs from the backup';
+
+/** A comparison that found the copy other than the backup's files, rather than one that could not run. */
+class CopyDiffers extends Error {}
+
+/**
+ * rclone check's failure when it ran and found the copy other than the files: its summary counts the
+ * differences, a file missing at the destination among them (fs/operations/check.go).
+ */
+const differs =
+  (dest: BackupDestinationRow) =>
+  (detail: string): Error | undefined => {
+    const summary = /\b([1-9]\d*) differences found\b/.exec(detail);
+    return summary ? new CopyDiffers(`${CONTENT_DIFFERS} at "${dest.name}": ${summary[1]} file(s) differ or are missing`) : undefined;
+  };
+
+/** A destination's copy that compared, and the destination as it was then (its `updatedAt`). */
+export interface ComparedCopy {
+  destinationId: number;
+  updatedAt: number;
+}
+
+/** How long a backup that could not leave its server waits before it is tried again (enqueueLeaving). */
+const LEAVE_RETRY_MS = 60 * 60_000;
+/** The same, after its files no longer matched their own checksums: a person has to look. */
+const LEAVE_INTEGRITY_HOLD_MS = 24 * 3600_000;
+
 export const offsiteLane = (serverId: number) => `offsite:${serverId}`;
 /** Where the jobs that compare a copy before a backup leaves its server run, beside the offsite lane. */
 export const leavingLane = (serverId: number) => `offsite-leave:${serverId}`;
@@ -541,13 +572,13 @@ export class OffsiteService {
    * only when every destination failed, so a red job on the Jobs page means "this backup is
    * nowhere" rather than "one of four buckets was grumpy".
    */
-  async uploadBackup(backupId: number, ctx: CopyLog = silentLog): Promise<{ ok: number; failed: number; verifiedAt: number[] }> {
+  async uploadBackup(backupId: number, ctx: CopyLog = silentLog): Promise<{ ok: number; failed: number; verified: ComparedCopy[] }> {
     const pending = this.outstandingCopies(backupId);
-    if (pending.length === 0) return { ok: 0, failed: 0, verifiedAt: [] };
+    if (pending.length === 0) return { ok: 0, failed: 0, verified: [] };
     let ok = 0;
     let failed = 0;
-    // The destinations whose copy was compared as strictly as removing the files asks for.
-    const verifiedAt: number[] = [];
+    // The copies compared as strictly as removing the files asks for, with their destination as it was.
+    const verified: ComparedCopy[] = [];
 
     for (const copy of pending) {
       // Re-read per destination: a backup can be deleted while an earlier upload in this
@@ -565,7 +596,7 @@ export class OffsiteService {
       if (!dest || dest.enabled === 0) continue;
 
       try {
-        if (await this.uploadOne(backup, dest, copy, ctx)) verifiedAt.push(dest.id);
+        if (await this.uploadOne(backup, dest, copy, ctx)) verified.push({ destinationId: dest.id, updatedAt: dest.updatedAt });
         ok++;
       } catch (err) {
         failed++;
@@ -577,7 +608,7 @@ export class OffsiteService {
     if (failed > 0 && ok === 0) {
       throw new Error(`Offsite copy failed for every destination (${failed})`);
     }
-    return { ok, failed, verifiedAt };
+    return { ok, failed, verified };
   }
 
   /** Upload one copy and compare it; true when compared as strictly as removing the files asks (verifyCopy). */
@@ -591,9 +622,12 @@ export class OffsiteService {
     // Where the copy row says, as its verification, size, fetch and purge read it: a prefix edited
     // since the row was made does not move a copy half made.
     const remote = this.remoteFor(dest, backup, copy.remotePath);
-    // An earlier attempt may have left an object of the right size and time but the wrong bytes -
-    // the comparison that failed it says so -, which a plain copy would skip as done.
-    const resend = copy.startedAt !== null;
+    // An earlier attempt may have left objects there: what is sent over them comes from files that
+    // still match their own checksums, or a damaged file on the server would replace a good copy.
+    if (copy.startedAt !== null) await this.backup.verifyChecksums(backup);
+    // A comparison found an object of the right size and time but the wrong bytes: a plain copy
+    // would skip it as done. Any other retry sends only what is not there whole.
+    const resend = copy.error?.startsWith(CONTENT_DIFFERS) === true;
     this.db
       .update(backupCopies)
       .set({ status: 'uploading', startedAt: Date.now(), error: null })
@@ -680,6 +714,7 @@ export class OffsiteService {
         binds,
         timeoutMs: 2 * 3600_000,
         what: `verify at ${dest.name}`,
+        failure: differs(dest),
       });
       readBack = strict && comparedBySizeAlone(`${res.stdout}\n${res.stderr}`);
       if (!readBack) return;
@@ -690,6 +725,7 @@ export class OffsiteService {
       binds,
       timeoutMs: 12 * 3600_000,
       what: `read-back at ${dest.name}`,
+      failure: differs(dest),
     });
   }
 
@@ -1101,21 +1137,27 @@ export class OffsiteService {
 
   /**
    * Remove a backup's files from its server when mayLeaveServer says it may, the row staying as
-   * remote only. A lasting copy has to be one `verifiedAt` names - checked just now, strictly enough
-   * - or is compared with the files first: a copy uploaded long ago may have been deleted by the
-   * provider since, or checked by its size alone. One that does not compare is marked failed, so the
-   * files stay and the copy is made again.
+   * remote only. It relies on one lasting copy that compared: one `verified` names - checked just
+   * now, strictly enough - or one compared with the files first, as a copy uploaded long ago may
+   * have been deleted by the provider since, or checked by its size alone. Either counts only while
+   * its destination is as it was then: an endpoint edited meanwhile is where Fetch back would go,
+   * and nothing there was compared.
+   *
+   * A copy that differs is not simply made again: the backup's files are checked against their own
+   * checksums first. Matching, the copy is marked failed and resent from them. Not matching, the
+   * damage may be on the server: nothing is changed on either side, the backup is held back, and the
+   * job fails saying so. A backup that could not be compared, or removed, is held back for a while
+   * so the others on its server get their turn.
    */
   async removeLocalOnceCopied(
     backupId: number,
-    opts: { except?: readonly number[]; verifiedAt?: readonly number[]; log?: CopyLog; checkCanceled?: () => void } = {},
+    opts: { except?: readonly number[]; verified?: readonly ComparedCopy[]; log?: CopyLog; checkCanceled?: () => void } = {},
   ): Promise<boolean> {
     const log = opts.log ?? silentLog;
     const ready = this.mayLeaveServer(backupId, opts.except);
     if (!ready) return false;
-    // The destinations whose copy compared: removal relies on one of these, and on no other.
-    const compared = new Set(opts.verifiedAt ?? []);
-    if (!ready.lasting.some((c) => compared.has(c.destinationId))) {
+    const compared = [...(opts.verified ?? [])];
+    if (!ready.lasting.some((c) => this.stillAsCompared(c, compared))) {
       const copy = ready.lasting[0]!;
       const dest = this.byId(copy.destinationId);
       try {
@@ -1124,23 +1166,42 @@ export class OffsiteService {
         await this.verifyCopy(ready.row, dest, copy.remotePath, log, true);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        log.warn(`Kept on the server: its copy at "${dest.name}" does not compare (${message}). It is copied again.`);
-        this.recordFailure(copy, dest, `Did not compare with the backup before its files left the server: ${message}`);
-        return false;
+        if (!(err instanceof CopyDiffers)) {
+          this.holdBack(backupId, LEAVE_RETRY_MS);
+          log.warn(`Kept on the server: its copy at "${dest.name}" could not be compared (${message}). It is tried again later.`);
+          return false;
+        }
+        // Which side changed: the files' own checksums, taken when the backup was made, say.
+        const intact = await this.backup.verifyChecksums(ready.row).then(
+          () => true,
+          () => false,
+        );
+        if (intact) {
+          log.warn(`Kept on the server: its copy at "${dest.name}" differs from it (${message}). It is copied again.`);
+          this.recordFailure(copy, dest, message);
+          return false;
+        }
+        this.holdBack(backupId, LEAVE_INTEGRITY_HOLD_MS);
+        throw new Error(
+          `Backup #${backupId}'s files on its server no longer match their own checksums, and its copy at "${dest.name}" ` +
+            `differs from them: neither was changed. Fetch the copy back, or download the files, to see which is whole.`,
+        );
       }
-      compared.add(copy.destinationId);
+      compared.push({ destinationId: dest.id, updatedAt: dest.updatedAt });
     }
     // A job canceled meanwhile, or past its deadline, removes nothing.
     opts.checkCanceled?.();
     // Asked again after the wait, with nothing awaited from here to the removal marking itself
-    // (BackupService.removeLocalFiles): a download or a job that started meanwhile wins, and so does
-    // a removal of the destination whose copy compared - another copy on record was not compared.
+    // (BackupService.removeLocalFiles): a download or a job that started meanwhile wins, and so do a
+    // removal or an edit of the destination whose copy compared - another copy on record was not.
     const now = this.mayLeaveServer(backupId, opts.except);
-    if (!now || !now.lasting.some((c) => compared.has(c.destinationId))) return false;
+    if (!now || !now.lasting.some((c) => this.stillAsCompared(c, compared))) return false;
     try {
       await this.backup.removeLocalFiles(now.row);
-    } catch {
-      return false; // its server cannot be reached: a later tick tries again
+    } catch (err) {
+      this.holdBack(backupId, LEAVE_RETRY_MS);
+      log.warn(`Kept on the server: its files could not be removed (${err instanceof Error ? err.message : String(err)}).`);
+      return false;
     }
     // A copy row a tick made meanwhile has nothing left to upload from.
     this.backup.dropIncompleteCopies(now.row.id);
@@ -1179,6 +1240,7 @@ export class OffsiteService {
     for (const backup of candidates) {
       const lane = leavingLane(backup.serverId);
       if (busy.has(lane) || active.has(backup.id) || doomed.has(backup.id)) continue;
+      if ((this.leaveHolds.get(backup.id) ?? 0) > Date.now()) continue;
       const server = this.servers.rowById(backup.serverId);
       if (!server || server.status === 'unreachable') continue;
       if (!this.mayLeaveServer(backup.id)) continue;
@@ -1190,6 +1252,21 @@ export class OffsiteService {
       enqueued++;
     }
     return enqueued;
+  }
+
+  /** Whether this copy is one that compared, at its destination as it was when it did. */
+  private stillAsCompared(copy: BackupCopyRow, compared: readonly ComparedCopy[]): boolean {
+    const at = compared.find((c) => c.destinationId === copy.destinationId);
+    if (!at) return false;
+    const dest = this.db.select({ updatedAt: backupDestinations.updatedAt }).from(backupDestinations).where(eq(backupDestinations.id, copy.destinationId)).get();
+    return dest?.updatedAt === at.updatedAt;
+  }
+
+  /** Backups that could not leave their server lately, by id: when they may be tried again. */
+  private readonly leaveHolds = new Map<number, number>();
+
+  private holdBack(backupId: number, ms: number): void {
+    this.leaveHolds.set(backupId, Date.now() + ms);
   }
 
   /** Destinations a queued or running `backup.offsitePurge` is removing, with every copy at them. */
@@ -1393,6 +1470,8 @@ export class OffsiteService {
       what: string;
       tolerateFailure?: boolean;
       tolerateMissing?: boolean;
+      /** The error to throw for a failure this recognizes in rclone's (redacted) output. */
+      failure?: (detail: string) => Error | undefined;
     },
   ): Promise<{ stdout: string; stderr: string; exitCode: number }> {
     const crypt = this.cryptOf(dest);
@@ -1421,6 +1500,8 @@ export class OffsiteService {
       const detail = (res.stderr || res.stdout).trim();
       // `purge` of a directory that is already gone is success as far as we are concerned.
       if (opts.tolerateMissing && /directory not found|not found|doesn't exist/i.test(detail)) return res;
+      const own = opts.failure?.(redact(detail));
+      if (own) throw own;
       throw new Error(`rclone ${opts.what} failed (exit ${res.exitCode}): ${redact(detail).slice(0, 500)}`);
     }
     return res;

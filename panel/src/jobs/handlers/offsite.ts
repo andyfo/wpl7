@@ -26,7 +26,11 @@ export async function backupOffsite(
   ctx: JobContext<z.infer<typeof backupOffsitePayload>>,
   s: CoreServices,
 ): Promise<void> {
-  const { ok, failed, verifiedAt } = await s.offsite.uploadBackup(ctx.payload.backupId, logOf(ctx));
+  // Queued for leaving the server only (enqueueLeaving): it compares and removes, and uploads
+  // nothing - a copy asked for meanwhile is the offsite lane's to make, and keeps the files here.
+  const { ok, failed, verified } = ctx.payload.leaveServer
+    ? { ok: 0, failed: 0, verified: [] }
+    : await s.offsite.uploadBackup(ctx.payload.backupId, logOf(ctx));
   if (ok === 0 && failed === 0 && !ctx.payload.leaveServer) {
     ctx.info('Nothing left to copy - every destination already has this backup.');
   }
@@ -37,7 +41,7 @@ export async function backupOffsite(
     (ok > 0 || ctx.payload.leaveServer === true) &&
     (await s.offsite.removeLocalOnceCopied(ctx.payload.backupId, {
       except: [ctx.jobId],
-      verifiedAt,
+      verified,
       log: logOf(ctx),
       checkCanceled: () => ctx.checkCanceled(),
     }));

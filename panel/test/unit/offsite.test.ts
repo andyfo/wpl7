@@ -843,21 +843,93 @@ describe('Settings -> Backups, for the remote copies', () => {
     expect(rcloneCalls(w).some((c) => / check .*--download/.test(c.argv))).toBe(true);
   });
 
-  it('keeps the files of a backup copied earlier whose copy does not compare, and copies it again', async () => {
+  /** What rclone check says of a copy with one file missing at the destination. */
+  const missingFile = { stdout: '', stderr: 'ERROR : db.sql.gz: file not in S3 bucket b\nNOTICE: S3 bucket b: 1 files missing\nNOTICE: S3 bucket b: 1 differences found', exitCode: 1 };
+
+  it('keeps the files of a backup copied earlier whose copy differs, and copies it again in full', async () => {
     const w = await makeWorld({ exec: hostExec });
     w.deps.settings.update({ backupKeepLocal: false });
     const { made } = await fourCopied(w);
-    w.docker.ephemeral = (opts) =>
-      opts.cmd.join(' ').includes(' check ')
-        ? { stdout: '', stderr: 'ERROR : db.sql.gz: file not in S3 bucket\nNOTICE: 1 files missing', exitCode: 1 }
-        : { stdout: '', stderr: '', exitCode: 0 };
+    w.docker.ephemeral = (opts) => (opts.cmd.join(' ').includes(' check ') ? missingFile : { stdout: '', stderr: '', exitCode: 0 });
 
     expect(await removeOnce(w, made[0]!.id)).toBe(false);
     expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
     const copy = copiesOf(w, made[0]!.id)[0]!;
     expect(copy.status).toBe('failed');
     expect(copy.nextAttemptAt).toBeGreaterThan(Date.now());
-    expect(copy.error).toMatch(/Did not compare/);
+    expect(copy.error).toMatch(/^Differs from the backup/);
+
+    // Its files still match their checksums: the retry sends every one of them again.
+    w.docker.ephemeral = null;
+    w.db.update(backupCopies).set({ nextAttemptAt: 1 }).where(eq(backupCopies.id, copy.id)).run();
+    await w.offsite.uploadBackup(made[0]!.id);
+    expect(rcloneCalls(w).filter((c) => /exec rclone copy /.test(c.argv)).at(-1)!.argv).toContain('--ignore-times');
+    expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
+  });
+
+  it('changes nothing when the files on the server no longer match their own checksums', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { made } = await fourCopied(w);
+    // One byte changed on the server since it was copied; the copy is whole, so they differ.
+    const archive = path.join(made[0]!.path, 'files.tar.gz');
+    const bytes = fs.readFileSync(archive);
+    bytes[0] = bytes[0]! ^ 0xff;
+    fs.writeFileSync(archive, bytes);
+    w.docker.ephemeral = (opts) => (opts.cmd.join(' ').includes(' check ') ? missingFile : { stdout: '', stderr: '', exitCode: 0 });
+
+    await expect(removeOnce(w, made[0]!.id)).rejects.toThrow(/no longer match their own checksums/);
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+    // The copy is left as it was: nothing is sent over it from the damaged files.
+    expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
+    expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(false);
+    // And it waits: the next backup on the server gets its turn.
+    w.docker.ephemeral = null;
+    w.offsite.tick();
+    const queued = w.db.select().from(jobs).where(eq(jobs.type, 'backup.offsite')).all().filter((j) => JSON.parse(j.payload).leaveServer);
+    expect(queued.map((j) => JSON.parse(j.payload).backupId)).toEqual([made[1]!.id]);
+  });
+
+  it('keeps the files when the destination is edited while its copy is compared', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { dest, made } = await fourCopied(w);
+    w.docker.ephemeral = (opts) => {
+      if (opts.cmd.join(' ').includes(' check ')) w.offsite.update(dest.id, { config: { bucket: 'elsewhere' } });
+      return { stdout: '', stderr: '', exitCode: 0 };
+    };
+    expect(await removeOnce(w, made[0]!.id)).toBe(false);
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+  });
+
+  it('holds back a backup whose files could not be removed, so the next one gets its turn', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { made } = await fourCopied(w);
+    const files = w.servers.handleFor(1).files;
+    const rm = files.rm.bind(files);
+    files.rm = async (p: string) => {
+      if (p === made[0]!.path) throw new Error('Permission denied');
+      return rm(p);
+    };
+    expect(await removeOnce(w, made[0]!.id)).toBe(false);
+    w.offsite.tick();
+    const queued = w.db.select().from(jobs).where(eq(jobs.type, 'backup.offsite')).all().filter((j) => JSON.parse(j.payload).leaveServer);
+    expect(queued.map((j) => JSON.parse(j.payload).backupId)).toEqual([made[1]!.id]);
+  });
+
+  it('uploads nothing from a job queued to leave the server: a copy asked for meanwhile keeps the files', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { made } = await fourCopied(w);
+    const job = w.worker.enqueue('backup.offsite', { backupId: made[0]!.id, leaveServer: true }, undefined, { lane: 'offsite-leave:1' });
+    // Copy now, to a destination added since: a pending copy, and its own upload job in the offsite lane.
+    addDestination(w, { name: 'added' });
+    w.offsite.requeue(rowOf(w, made[0]!.id)!);
+
+    await backupOffsite(new JobContext(job.id, { backupId: made[0]!.id, leaveServer: true }, w.db) as never, w.core);
+    expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(false);
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
   });
 
   it('keeps the files while the only destination holding them is being removed with its copies', async () => {
@@ -910,7 +982,7 @@ describe('Settings -> Backups, for the remote copies', () => {
     }
   });
 
-  it('uploads to the path its copy row records, also after the prefix is edited, and resends on a retry', async () => {
+  it('uploads to the path its copy row records, also after the prefix is edited', async () => {
     const w = await makeWorld({ exec: hostExec });
     const site = makeSite(w);
     const dest = addDestination(w);
@@ -926,9 +998,8 @@ describe('Settings -> Backups, for the remote copies', () => {
     const copies = rcloneCalls(w).filter((c) => /exec rclone copy /.test(c.argv));
     expect(copies).toHaveLength(2);
     for (const c of copies) expect(c.argv).toContain(`DEST:${recorded}`);
-    // The first time nothing is there yet; the retry sends every file again.
-    expect(copies[0]!.argv).not.toContain('--ignore-times');
-    expect(copies[1]!.argv).toContain('--ignore-times');
+    // A retry after a failure that found no difference sends only what is not there whole.
+    for (const c of copies) expect(c.argv).not.toContain('--ignore-times');
     const check = rcloneCalls(w).filter((c) => / check /.test(c.argv)).at(-1)!;
     expect(check.argv).toContain(`DEST:${recorded}`);
   });
