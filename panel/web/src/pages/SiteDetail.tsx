@@ -1040,7 +1040,11 @@ function BackupsTab({ slug }: { slug: string }) {
                 </span>
               ) : scheduled ? (
                 <>
-                  Runs <b>{schedule}</b>. Schedule and retention in Settings.
+                  Runs <b>{schedule}</b>. Schedule and retention in{' '}
+                  <Link className="underline" to="/settings?tab=backups">
+                    Settings
+                  </Link>
+                  .
                 </>
               ) : (
                 <>
@@ -1067,8 +1071,9 @@ function BackupsTab({ slug }: { slug: string }) {
               <span className="max-w-xl text-xs text-neutral-500">
                 {offsite ? (
                   <>
-                    Every new backup is also copied to the{' '}
-                    <Link className="underline" to="/backups/storage">remote destinations</Link>.
+                    Every new backup is {meta.data?.backupKeepLocal === false ? '' : 'also '}copied to the{' '}
+                    <Link className="underline" to="/backups/storage">remote destinations</Link>
+                    {meta.data?.backupKeepLocal === false && ', then leaves this server'}.
                   </>
                 ) : (
                   <>Off — new backups stay on this server. Existing copies are kept.</>
@@ -1091,6 +1096,22 @@ function BackupsTab({ slug }: { slug: string }) {
               <span className="max-w-xl text-xs text-neutral-500">
                 Manual and final backups, and the newest one, always stay. Scheduled ones stop at the newest{' '}
                 {meta.data?.backupRetention ?? 10} either way.
+                {offsiteConfigured && offsite && (
+                  <>
+                    {' '}
+                    {meta.data?.remoteRetentionOwn ? (
+                      <>
+                        Remote copies are kept as{' '}
+                        <Link className="underline" to="/settings?tab=backups">
+                          Settings
+                        </Link>{' '}
+                        says.
+                      </>
+                    ) : (
+                      'Remote copies go with their backups.'
+                    )}
+                  </>
+                )}
               </span>
             </div>
           )}

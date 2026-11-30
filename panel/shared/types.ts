@@ -1793,6 +1793,10 @@ export interface MetaDto {
   backupKeepDays: number;
   /** How many scheduled backups each site keeps, whatever their age. */
   backupRetention: number;
+  /** false = a site backup leaves its server once its remote copies are done. */
+  backupKeepLocal: boolean;
+  /** Whether the remote copies of sites' backups have a count or a keep period of their own (Settings -> Backups). */
+  remoteRetentionOwn: boolean;
   /** Whether an update backs a site up first, unless the site sets its own. */
   backupBeforeUpdates: BackupBeforeUpdates;
   /** Where each server keeps its backups, so a page can say so without a second call. */

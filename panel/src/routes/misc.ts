@@ -54,6 +54,10 @@ export function registerMiscRoutes(app: FastifyInstance, deps: AppDeps): void {
       // its scheduled backups either way.
       backupKeepDays: deps.settings.get('backupKeepDays') ?? 0,
       backupRetention: deps.settings.get('backupRetention') || 10,
+      // What a site's Backups tab says of its remote copies: whether its backups leave the server
+      // once copied, and whether the copies follow the server's retention or have their own.
+      backupKeepLocal: deps.settings.get('backupKeepLocal') !== false,
+      remoteRetentionOwn: (deps.settings.get('remoteBackupRetention') ?? null) !== null || (deps.settings.get('remoteBackupKeepDays') ?? null) !== null,
       // Whether an update backs a site up first, for the sites without a setting of their own:
       // the update buttons ask, or say what happens, from it.
       backupBeforeUpdates: backupBeforeUpdatesOf(null, deps.settings.get('backupBeforeUpdates')),

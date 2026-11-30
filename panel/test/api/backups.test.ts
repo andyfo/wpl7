@@ -526,6 +526,17 @@ describe('PUT /api/settings: how long backups are kept', () => {
       expect((await settings(payload)).statusCode, JSON.stringify(payload)).toBe(400);
     }
   });
+
+  it("tells a site's Backups tab whether backups leave the server and whether the copies have retention of their own", async () => {
+    const ctx = await authedApp();
+    const meta = async () => (await ctx.app.inject({ method: 'GET', url: '/api/meta', headers: ctx.headers })).json();
+    expect(await meta()).toMatchObject({ backupKeepLocal: true, remoteRetentionOwn: false });
+    await ctx.app.inject({ method: 'PUT', url: '/api/settings', headers: ctx.headers, payload: { backupKeepLocal: false, remoteBackupKeepDays: 365 } });
+    expect(await meta()).toMatchObject({ backupKeepLocal: false, remoteRetentionOwn: true });
+    // The panel's own snapshots are not a site's: their remote keep period says nothing here.
+    await ctx.app.inject({ method: 'PUT', url: '/api/settings', headers: ctx.headers, payload: { remoteBackupKeepDays: null, remotePanelBackupKeepDays: 30 } });
+    expect(await meta()).toMatchObject({ remoteRetentionOwn: false });
+  });
 });
 
 describe('GET /api/backups/:id/download while its files are being removed', () => {
