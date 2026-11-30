@@ -96,10 +96,63 @@ describe.skipIf(!HAS_PHP)("WPL7's exploit overrides", () => {
   }
 });
 
+/** What `pattern` matches in `code`, by PHP's preg_match, or null. */
+function matchOf(pattern: string, code: string): string | null {
+  const res = spawnSync('php', ['-r', 'echo json_encode(preg_match($argv[1], $argv[2], $m) === 1 ? $m[0] : null);', pattern, code], { encoding: 'utf8' });
+  if (res.status !== 0) throw new Error(`preg_match failed: ${res.stdout}${res.stderr}`);
+  return JSON.parse(res.stdout) as string | null;
+}
+
+/** AMWScan's signature b694cdd3, exactly as its definitions have it: attack probes, each alone on a line. */
+const PROBE_SIGNATURE =
+  String.raw`^([\w%0\\x <>"'\\\/;=]{0,30}(confirm|prompt|alert|console\.log)\(\d{4,}\)[\w%0\\x <>"'\\\/;=]{0,30}|[%2ef5c \.\/\\]*(etc[\/%2f]+passwd|win[\.%2e]+ini)|([@\$%][\(\{])?\d{4}[\*\/]\d{3,4}[\)\}]?|[` +
+  '`' +
+  String.raw`\(\)\[\]>_\| \{:;\}\$]+(\/bin\/)?sleep|O:3:"PDO":0:\{\}|TzozOiJQRE8iOjA6e30\=|8ldr''brur|[a-z'\\">\?%\}<\[\$\{]+\}cake)[\s\S]{0,10}$`;
+
 describe('inert signatures', () => {
   it('are named the way AMWScan names a signature inside its merged regexes: crc32b of the pattern', () => {
     // A raw signature's pattern is its text, regex-quoted - "@preg_replace" has nothing to quote.
     const preg = INERT_SIGNATURES.find((s) => s.id === '22c684e7')!;
     expect(zlib.crc32('@preg_replace').toString(16).padStart(8, '0')).toBe(preg.id);
+    const probes = INERT_SIGNATURES.find((s) => s.id === 'b694cdd3')!;
+    expect(zlib.crc32(PROBE_SIGNATURE).toString(16).padStart(8, '0')).toBe(probes.id);
+  });
+
+  describe.skipIf(!HAS_PHP)('the probe signature', () => {
+    const rule = INERT_SIGNATURES.find((s) => s.id === 'b694cdd3')!;
+    // As AMWScan runs every signature: ^ and $ are a line's.
+    const scanned = (code: string) => matchOf(`#${PROBE_SIGNATURE}#smiS`, code);
+
+    it('is dropped where it matched a line of only indentation and a sleep() call', () => {
+      for (const code of [
+        '<?php\nfunction retry($wait) {\n    sleep($wait);\n}\n',
+        '<?php\nwhile (busy()) {\n        sleep(1);\n}\n',
+        '<?php\nif ($busy) {\n  sleep (2);\n}\n',
+        "async function poll() {\n    sleep(500)\n}\n",
+      ]) {
+        const match = scanned(code);
+        expect(match, code).not.toBeNull();
+        expect(matchOf(rule.matching!, match!), match!).not.toBeNull();
+      }
+    });
+
+    it('is still reported for every probe it was written for, ;sleep and |sleep among them', () => {
+      for (const probe of [
+        ';sleep 5',
+        '|sleep 10',
+        '`sleep 5`',
+        '$(sleep 5)',
+        ';/bin/sleep 5',
+        ');sleep(5)--',
+        '"><script>alert(1337)</script>',
+        '../../../../etc/passwd',
+        '${1337*1337}',
+        'O:3:"PDO":0:{}',
+      ]) {
+        const match = scanned(`<?php\n$probe = '\n${probe}\n';\n`);
+        expect(match, probe).not.toBeNull();
+        expect(matchOf(rule.matching!, match!), probe).toBeNull();
+      }
+    });
   });
 });

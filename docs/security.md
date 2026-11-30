@@ -416,6 +416,9 @@ scanner it was written for changes:
   exactly the one replaced; otherwise its own runs, and the scan's log says so.
 - **A signature that cannot match running code on PHP 8 is left out**: the bare text
   `@preg_replace`, written for the `/e` modifier PHP 7.0 removed.
+- **So is a line of indentation and a `sleep()` call.** One signature lists attack probes, each
+  alone on a line: `;sleep 5`, `../etc/passwd`, `alert(1337)`. AMWScan matches it line by line,
+  so `    sleep($wait);` in a plugin matched it too. The probes are still reported.
 - **A script too large to read whole is a note on the scan**, not a finding. A catalog zip holds
   such a file back until it is reviewed: its unread middle is nobody's word.
 - **A signature finding is named after the signature itself.** AMWScan names it after its place

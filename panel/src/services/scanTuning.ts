@@ -9,8 +9,10 @@
  *   signature ids      a signature finding is named after the signature itself, not after its
  *                      place in AMWScan's merged list - which moves with every definitions
  *                      update and would reopen every ignored finding
- *   inert signatures   signatures that cannot match anything that runs on the sites' PHP;
- *                      dropped by the reducer, by the signature's own id
+ *   inert signatures   signatures that cannot match anything that runs on the sites' PHP, and
+ *                      the matches of a signature that are ordinary code, not what it was
+ *                      written for; dropped by the reducer, by the signature's own id and, for
+ *                      the latter, the text it matched
  *   presence checks    "this file calls eval()": dropped at the warning level they are reported
  *                      at; the same function hidden behind an encoding (danger) is kept
  *   oversized scripts  a note on the scan, not a finding
@@ -20,7 +22,7 @@
  */
 
 // @docs security/malware-scans
-export const TUNING_VERSION = 1;
+export const TUNING_VERSION = 2;
 
 export interface ExploitOverride {
   /** AMWScan's name for the exploit. */
@@ -61,6 +63,12 @@ export interface InertSignature {
    * read back is kept.
    */
   id: string;
+  /**
+   * Only the matches like this, where the rest of what the signature matches is still what it
+   * is for: a PCRE pattern, delimiters and all, held to the text the signature matched. Left
+   * out, every match of the signature is dropped.
+   */
+  matching?: string;
   /** The signature itself, for whoever reads this. */
   signature: string;
   why: string;
@@ -74,12 +82,21 @@ export const INERT_SIGNATURES: readonly InertSignature[] = [
       "Matches the text @preg_replace and nothing more. It was written for preg_replace's /e modifier, which ran the replacement as PHP - " +
       'PHP 7.0 removed /e, and every site runs PHP 8.',
   },
+  {
+    id: 'b694cdd3',
+    matching: String.raw`/^ +sleep\s*\(/`,
+    signature: 'attack probes, each alone on a line: alert(1337), ../etc/passwd, ${1234*5678}, ;sleep 5, O:3:"PDO":0:{}',
+    why:
+      'Written for the strings a vulnerability scanner sends. AMWScan matches it line by line, so its ;sleep probe also matches a line ' +
+      "of only indentation and PHP's own sleep() call, such as `    sleep($wait);`. Only such a line is dropped: the probes, " +
+      ';sleep and |sleep among them, are still reported.',
+  },
 ];
 
 /** What the scanner's container is handed: the prelude writes the overrides, the reducer drops the rest. */
 export function tuningArg(): string {
   return JSON.stringify({
     overrides: EXPLOIT_OVERRIDES.map(({ name, replaces, pattern }) => ({ name, replaces, pattern })),
-    inert: INERT_SIGNATURES.map(({ id }) => id),
+    inert: INERT_SIGNATURES.map(({ id, matching }) => (matching === undefined ? { id } : { id, matching })),
   });
 }

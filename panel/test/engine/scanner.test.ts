@@ -63,6 +63,8 @@ const QUIET: Record<string, string> = {
   'wp-content/plugins/demo/admin.php': "<?php\n$ids = array_filter(array_map('intval', $_POST['allowed_users']));\nupdate_option('demo_users', $ids);\n",
   // The @preg_replace signature: a quiet regex replace, which has run no code since PHP 7.
   'wp-content/plugins/demo/lib/strings.php': "<?php\nfunction demo_squash($text) {\n    return @preg_replace('/\\s+/', ' ', $text);\n}\n",
+  // The attack-probe signature's ;sleep, which AMWScan matches line by line: a retry's pause.
+  'wp-content/plugins/demo/lib/retry.php': "<?php\nfunction demo_retry($wait) {\n    sleep($wait);\n}\n",
   // Presence: what plugins call.
   'wp-content/plugins/demo/lib/run.php': "<?php\nfunction demo_run($code) {\n    assert(is_string($code));\n    exec('git --version', $out);\n    return eval($code);\n}\n",
   // The WordPress image's own wp-config line.
@@ -87,6 +89,9 @@ const CAUGHT: Record<string, string> = {
 };
 
 const BIG_SCRIPT = 'wp-content/plugins/demo/dist/app.js';
+/** A file a vulnerability scanner left: its ;sleep probe alone on a line, under a sleep() call that is dropped. */
+const PROBE = 'wp-content/uploads/2026/10/probe.php';
+const PROBE_TEXT = "<?php\nfunction pause($wait) {\n    sleep($wait);\n}\n$probe = '\n;sleep 5\n';\n";
 
 function tree(files: Record<string, string>): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wpl7-engine-'));
@@ -107,7 +112,7 @@ describe.skipIf(!ENABLED)("AMWScan, the pinned image, with WPL7's tuning", () =>
   });
 
   it('stays quiet on the code the tuning is for, and still catches every backdoor sample', async () => {
-    const root = tree({ ...QUIET, ...CAUGHT, [MU_PLUGIN_PATH]: MU_PLUGIN_SOURCE, [BIG_SCRIPT]: 'var a = 1;\n'.repeat(120_000) });
+    const root = tree({ ...QUIET, ...CAUGHT, [MU_PLUGIN_PATH]: MU_PLUGIN_SOURCE, [BIG_SCRIPT]: 'var a = 1;\n'.repeat(120_000), [PROBE]: PROBE_TEXT });
     const result = await runSignatures(handle, root, { memoryBytes: 1024 * MIB, timeoutMs: 10 * 60_000, skip: [] });
 
     expect(result.problem).toBeNull();
@@ -125,9 +130,13 @@ describe.skipIf(!ENABLED)("AMWScan, the pinned image, with WPL7's tuning", () =>
     // check holding it to its hash is what keeps it out of a site's findings.
     expect(byFile.get(MU_PLUGIN_PATH)).toEqual(['signature:dd7c6777']);
     expect(byFile.get('wp-content/mu-plugins/letmein.php')).toContain('signature:dd7c6777');
+    // The probe that signature is for is still reported, in the same file as a dropped sleep() call.
+    expect(byFile.get(PROBE)).toEqual(['signature:b694cdd3']);
+    expect(result.findings.find((f) => f.path === PROBE)?.line).toBe(6);
 
     expect(result.partial).toEqual([{ path: BIG_SCRIPT, bytes: 1_320_000 }]);
-    expect(result.quieted.inert).toBe(1);
+    // @preg_replace, and the two sleep() calls.
+    expect(result.quieted.inert).toBe(3);
     expect(result.quieted.presence).toBeGreaterThan(0);
   }, 15 * 60_000);
 
@@ -162,6 +171,6 @@ describe.skipIf(!ENABLED)("AMWScan, the pinned image, with WPL7's tuning", () =>
     const result = await runZipCheck(handle, zip, 'demo', { memoryBytes: 512 * MIB, timeoutMs: 10 * 60_000, unpackedMb: 32 });
     expect(result.problem).toBeNull();
     expect(result).toMatchObject({ state: 'complete', name: 'Demo', version: '1.0', findings: [] });
-    expect(Object.keys(result.files).sort()).toEqual(['admin.php', 'demo.php', 'lib/relative.php', 'lib/run.php', 'lib/strings.php']);
+    expect(Object.keys(result.files).sort()).toEqual(['admin.php', 'demo.php', 'lib/relative.php', 'lib/retry.php', 'lib/run.php', 'lib/strings.php']);
   }, 15 * 60_000);
 });

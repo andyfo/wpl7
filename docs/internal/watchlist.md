@@ -22,7 +22,7 @@ for a reason; remove one once there is nothing left to watch.
 | [Reminders: Cloudflare token lifetime](#reminders-cloudflare-token-lifetime) | Medium | 2026-11-13 13:15 UTC | Contracts unchanged; neither verify endpoint is documented to take `cfoat_` OAuth tokens, so one would get no date |
 | [Traefik: an idle visitor's rate limit refills](#traefik-an-idle-visitors-rate-limit-refills) | High | 2026-11-24 09:18 UTC | Open upstream, fix #13958 awaiting review; not in v3.7.20 or v3.8.0; worked around. New, #14328: requests arriving at once each get a full bucket, past the bursts of 2 |
 | [AMWScan: the pinned image and its signatures](#amwscan-the-pinned-image-and-its-signatures) | High | 2026-11-24 10:53 UTC | 0.21.20, the latest, pinned; same definitions; ends 0.21.12's crash on oversized scripts; engine test passes |
-| [AMWScan: WPL7's tuning of it](#amwscan-wpl7s-tuning-of-it) | Medium | 2026-11-24 10:53 UTC | On 0.21.20 both overrides apply and `@preg_replace` is still dropped; engine test passes |
+| [AMWScan: WPL7's tuning of it](#amwscan-wpl7s-tuning-of-it) | Medium | 2026-11-30 19:07 UTC | 0.21.20 is still the latest; both overrides apply, `@preg_replace` is still dropped, and the probe signature `b694cdd3` is dropped only on an indented `sleep(` line; engine test passes |
 | [SFTPGo: our build and its overwrite patch](#sftpgo-our-build-and-its-overwrite-patch) | High | 2026-11-24 09:19 UTC | 2.7.6 is the latest, no new advisory; patch still needed |
 | [PHP security releases and the site image's floor](#php-security-releases-and-the-site-images-floor) | High | 2026-11-28 19:58 UTC | No release since 2026-11-19: the bases, 0.5.0's and edge's images carry the floors; a notice's "between 14:00 and 14:30 UTC" is read as its date alone; the 30-minute refresh starts only every 7 to 10 hours, every run passing |
 | [phpredis: the pinned 6.3.0](#phpredis-the-pinned-630) | Medium | 2026-11-01 09:08 UTC | 6.3.0 is the latest on PECL and GitHub |
@@ -173,27 +173,36 @@ for a reason; remove one once there is nothing left to watch.
 ## AMWScan: WPL7's tuning of it
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-24 10:53 UTC, on 0.21.20. Both overrides apply, `@preg_replace`
-  (22c684e7) is still dropped, and every signature finding is read back to its own id: the engine
-  test passes, 4 of 4. Its definitions are the same 2026.09.08.1 as 0.21.12's.
+- **Last checked:** 2026-11-30 19:07 UTC, on 0.21.20, still the latest release. Both overrides
+  apply, `@preg_replace` (22c684e7) is still dropped, the probe signature (b694cdd3) is dropped
+  only where it matched a line of indentation and `sleep(`, and every signature finding is read
+  back to its own id: the engine test passes, 4 of 4. Its definitions are the same 2026.09.08.1
+  as 0.21.12's.
 - **The problem:** `panel/src/services/scanTuning.ts` works around AMWScan in four ways
   (docs/security.md, "What the scanner is not asked to say"): two exploit patterns that reach
   too far (`str_replace_eval`, `execution2`) are replaced through its local-rules folder; the
-  raw signature `@preg_replace` is dropped by its id; presence findings (`function:`,
-  `process:` at the warning level) and oversized-script notes are not findings; and signature
-  findings are renamed after the signature, read back from the named group AMWScan puts after
-  each signature in its merged regexes (`Signatures::getAll()`, loaded from the phar by the
-  reducer). Each steps aside when AMWScan changes under it - an override whose pattern changed
-  is skipped, a signature that cannot be read back keeps AMWScan's name - so a change means more
-  findings, never fewer. The renaming relies on AMWScan internals that are no API.
+  raw signature `@preg_replace` is dropped by its id, and the attack-probe signature b694cdd3
+  where what it matched is a line of indentation and `sleep(` (AMWScan runs every signature
+  with `m`, so the `^…$` it was written with match one line, not the whole file); presence
+  findings (`function:`, `process:` at the warning level) and oversized-script notes are not
+  findings; and signature findings are renamed after the signature, read back from the named
+  group AMWScan puts after each signature in its merged regexes (`Signatures::getAll()`, loaded
+  from the phar by the reducer). Each steps aside when AMWScan changes under it - an override
+  whose pattern changed is skipped, a signature that cannot be read back keeps AMWScan's name -
+  so a change means more findings, never fewer. The renaming relies on AMWScan internals that
+  are no API.
 - **Check:** `WPL7_ENGINE_TESTS=1 npx vitest run test/engine` (Docker, the pinned image pulled).
   For the latest release, read its `exploits.json` (`resources/definitions/definitions.amwdb`
-  in the phar, a gzipped tar) for the two patterns, and its signatures for `@preg_replace`.
+  in the phar, a gzipped tar) for the two patterns, and its signatures for `@preg_replace` and
+  for the probe signature (`PROBE_SIGNATURE` in `test/unit/scanTuning.test.ts`).
 - **When it changes:**
   - **Upstream fixed a pattern itself:** drop the override, and bump `TUNING_VERSION`.
   - **Upstream changed it otherwise:** write the override against the new pattern (the
     positive and ordinary cases in `test/unit/scanTuning.test.ts` must still hold), and bump
     `TUNING_VERSION`.
+  - **The probe signature changed:** its id changes with it, and the indented `sleep(` lines it
+    matches are reported again. If the new pattern still matches them, move the id and
+    `PROBE_SIGNATURE` to it, and bump `TUNING_VERSION`; if it no longer does, drop the entry.
   - **The engine test says signatures are not named:** adapt the reducer's lookup in
     `scanScripts.ts` to how the new version names them. Until then findings keep AMWScan's
     names, and a scanner bump reopens ignored ones once.
