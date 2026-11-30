@@ -69,13 +69,25 @@ const CONTENT_DIFFERS = 'Differs from the backup';
 /** A comparison that found the copy other than the backup's files, rather than one that could not run. */
 class CopyDiffers extends Error {}
 
-/** A copy whose manifest.json and the server's are both there and differ: nothing can tell which is right. */
-class ManifestDiffers extends Error {}
+/**
+ * A failure no retry can put right, so none is scheduled and the backup is held for a look: another
+ * backup at the copy's path, two manifest.json that differ, files the checksums cannot vouch for.
+ */
+class NeedsLook extends Error {}
 
-/** What to say when the two manifest.json differ, and how to look at both without changing either. */
-const manifestDiffersMessage = (backupId: number, dest: BackupDestinationRow, remotePath: string): string =>
-  `Backup #${backupId}'s manifest.json differs between its server and its copy at "${dest.name}": neither was changed. ` +
+/**
+ * What to say when the two manifest.json differ, and how to look at both without changing either.
+ * `outcome` says what became of them, as it was: "neither was changed", or that the copy's was not
+ * written over.
+ */
+const manifestDiffersMessage = (backupId: number, dest: BackupDestinationRow, remotePath: string, outcome: string): string =>
+  `Backup #${backupId}'s manifest.json differs between its server and its copy at "${dest.name}": ${outcome}. ` +
   compareByHand(`${remotePath}/manifest.json`);
+
+/** Another backup's manifest.json or sha256sums at the copy's path: nothing is written there. */
+const elsewhereMessage = (backupId: number, dest: BackupDestinationRow, remotePath: string, file: string): string =>
+  `Something else is at the path of backup #${backupId}'s copy at "${dest.name}": its ${file} is not this backup's. ` +
+  `Nothing was written there. ${compareByHand(`${remotePath}/${file}`)}`;
 
 /**
  * How to look at both sides without changing either - Fetch back is not offered while the files are on
@@ -629,7 +641,7 @@ export class OffsiteService {
         failed++;
         const message = err instanceof Error ? err.message : String(err);
         ctx.error(`Copy to "${dest.name}" failed: ${message}`);
-        if (this.recordFailure(copy, dest, message, err instanceof ManifestDiffers)) retrying++;
+        if (this.recordFailure(copy, dest, message, err instanceof NeedsLook)) retrying++;
       }
     }
     if (failed > 0 && ok === 0) {
@@ -659,19 +671,30 @@ export class OffsiteService {
     await this.ensureImage(handle, ctx);
 
     // Something may be at the copy's path already: an earlier attempt's, or what a destination removed
-    // and added again kept. It may be another backup's bytes, or this one's damaged, and rclone skips an
-    // object of the right size - and time, where it keeps one - as done. So it is written over only from
-    // files that can be vouched for (BackupService.filesVouchedFor), and the copy is then compared by
-    // content, read back where rclone has no checksum. manifest.json, which nothing vouches for, is sent
-    // only where it is missing.
+    // and added again kept - another backup's, even. Before a byte is written there, the manifest.json
+    // and sha256sums already there - a few kilobytes each, read back - have to be this backup's, or not
+    // there: another backup's is left as it is, and this one held for a look. Leftover archives with
+    // neither are no backup anyone can fetch back. Then what is there is written over only from files
+    // that can be vouched for (BackupService.filesVouchedFor), and the copy compared by content, read
+    // back where rclone has no checksum: rclone skips an object of the right size - and time, where it
+    // keeps one - as done. manifest.json, which nothing vouches for, is sent only where it is missing.
+    const names = await this.listAt(handle, dest, remote.target);
     const there =
-      copy.startedAt !== null ||
-      copy.completedAt !== null ||
-      repairMarkerOf(copy) !== null ||
-      (await this.somethingAt(handle, dest, remote.target)) !== false;
-    if (there && !(await this.backup.filesVouchedFor(backup))) {
-      this.backup.holdForLook(backup.id);
-      throw new Error(notVouchedMessage(backup.id, dest, copy.remotePath, 'something is already at its copy\'s path'));
+      copy.startedAt !== null || copy.completedAt !== null || repairMarkerOf(copy) !== null || names === null || names.length > 0;
+    if (there) {
+      for (const file of ['manifest.json', 'sha256sums'] as const) {
+        if (names !== null && !names.includes(file)) continue; // not there: nothing of another backup's to keep
+        const verdict = await this.metadataCompares(backup, dest, copy.remotePath, file, ctx);
+        if (verdict === 'differs') {
+          this.backup.holdForLook(backup.id);
+          throw new NeedsLook(elsewhereMessage(backup.id, dest, copy.remotePath, file));
+        }
+        if (verdict === 'unknown') throw new Error(`The ${file} already at "${dest.name}" could not be checked, so nothing was written there`);
+      }
+      if (!(await this.backup.filesVouchedFor(backup))) {
+        this.backup.holdForLook(backup.id);
+        throw new NeedsLook(notVouchedMessage(backup.id, dest, copy.remotePath, 'something is already at its copy\'s path'));
+      }
     }
     // A comparison found an object of the right size and time but the wrong bytes: a plain copy
     // would skip it as done. Any other retry sends only what is not there whole.
@@ -715,10 +738,10 @@ export class OffsiteService {
     } catch (err) {
       if (!(err instanceof CopyDiffers)) throw err;
       // Only data that differs is resent in full; a manifest.json put there is never written over.
-      const manifest = await this.manifestCompares(backup, dest, copy.remotePath, ctx);
+      const manifest = await this.metadataCompares(backup, dest, copy.remotePath, 'manifest.json', ctx);
       if (manifest === 'differs') {
         this.backup.holdForLook(backup.id);
-        throw new ManifestDiffers(manifestDiffersMessage(backup.id, dest, copy.remotePath));
+        throw new NeedsLook(manifestDiffersMessage(backup.id, dest, copy.remotePath, "the copy's was not written over"));
       }
       if (manifest === 'same') throw err;
       // Missing: the retry puts it there. Not known: an ordinary retry, which resends nothing whole.
@@ -1247,7 +1270,7 @@ export class OffsiteService {
           }
           // A manifest.json that differs cannot be put right from here - nothing vouches for either -,
           // and the data may well be whole: the copy stays as it is, and can still be fetched back.
-          const manifest = await this.manifestCompares(ready.row, dest, copy.remotePath, log);
+          const manifest = await this.metadataCompares(ready.row, dest, copy.remotePath, 'manifest.json', log);
           if (manifest === 'unknown') {
             this.holdBack(backupId, LEAVE_RETRY_MS);
             log.warn(`Kept on the server: its copy at "${dest.name}" differs from it, and its manifest.json could not be compared.`);
@@ -1255,7 +1278,7 @@ export class OffsiteService {
           }
           if (manifest === 'differs') {
             this.backup.holdForLook(backupId);
-            throw new Error(manifestDiffersMessage(backupId, dest, copy.remotePath));
+            throw new Error(manifestDiffersMessage(backupId, dest, copy.remotePath, 'neither was changed'));
           }
           if (manifest === 'missing') {
             // Nothing there to keep: the copy is unusable until the server's is put back, and is
@@ -1346,46 +1369,49 @@ export class OffsiteService {
   }
 
   /**
-   * Whether anything is at a copy's path already: rclone's `lsf` lists it, and exits 3 when the path
-   * does not exist ("directory not found"). Null when the listing could not say.
+   * What is at a copy's path already, by name: rclone's `lsf` lists it, and exits 3 when the path does
+   * not exist ("directory not found"), which is nothing. Null when the listing could not say.
    */
-  private async somethingAt(handle: ServerHandle, dest: BackupDestinationRow, target: string): Promise<boolean | null> {
+  private async listAt(handle: ServerHandle, dest: BackupDestinationRow, target: string): Promise<string[] | null> {
     const res = await this.rclone(handle, dest, ['lsf', target], {
       timeoutMs: 10 * 60_000,
       what: `listing at ${dest.name}`,
       tolerateFailure: true,
     });
-    if (res.exitCode === 0) return res.stdout.trim() !== '';
-    return res.exitCode === 3 ? false : null;
+    if (res.exitCode === 0) return res.stdout.split('\n').map((line) => line.trim()).filter(Boolean);
+    return res.exitCode === 3 ? [] : null;
   }
 
   /**
-   * Whether the copy's manifest.json is the server's: read back, it is a few kilobytes. 'missing'
-   * when the copy has none - rclone names the file "not in" the destination (fs/operations/check.go).
+   * Whether the copy's manifest.json, or sha256sums, is the server's: read back, it is a few kilobytes.
+   * 'missing' when the copy has none - rclone names the file "not in" the destination
+   * (fs/operations/check.go).
    */
-  private async manifestCompares(
+  private async metadataCompares(
     backup: BackupRow,
     dest: BackupDestinationRow,
     remotePath: string,
+    file: 'manifest.json' | 'sha256sums',
     log: CopyLog,
   ): Promise<'same' | 'differs' | 'missing' | 'unknown'> {
     const handle = this.servers.handleFor(backup.serverId);
     const remote = this.remoteFor(dest, backup, remotePath);
+    const notThere = new RegExp(`\\b${file.replace('.', '\\.')}: file not in\\b`);
     let missing = false;
     try {
-      await this.rclone(handle, dest, ['check', '/data', remote.target, '--one-way', '--download', '--include', '/manifest.json'], {
+      await this.rclone(handle, dest, ['check', '/data', remote.target, '--one-way', '--download', '--include', `/${file}`], {
         binds: [`${this.backup.backupDir(backup)}:/data:ro`],
         timeoutMs: 10 * 60_000,
-        what: `manifest check at ${dest.name}`,
+        what: `${file} check at ${dest.name}`,
         failure: (detail) => {
-          missing = /\bmanifest\.json: file not in\b/.test(detail);
+          missing = notThere.test(detail);
           return differs(dest)(detail);
         },
       });
       return 'same';
     } catch (err) {
       if (err instanceof CopyDiffers) return missing ? 'missing' : 'differs';
-      log.warn(`Could not compare manifest.json at "${dest.name}": ${err instanceof Error ? err.message : String(err)}`);
+      log.warn(`Could not compare ${file} at "${dest.name}": ${err instanceof Error ? err.message : String(err)}`);
       return 'unknown';
     }
   }

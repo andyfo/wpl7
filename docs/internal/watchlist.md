@@ -2001,10 +2001,10 @@ for a reason; remove one once there is nothing left to watch.
   still succeeds. With **Keep backups on the server too** off (`backup.keepLocal`), that check is the
   last one before a backup's files leave its server, so a damaged copy of the right size would be
   found only at Fetch back. Where something is already at a copy's path (an earlier attempt, a
-  destination added again), `rclone copy` skips an object of the right size there too: on
-  2026-11-30, rclone 1.71 against `rclone serve webdav` (vendor `other`) transferred 0 B over an
-  archive with one wrong byte, and `check` said "3 hashes could not be checked" and exited 0, while
-  `check --download` said "1 differences found" and `copy --ignore-times` put it right.
+  destination added again), `rclone copy` skips an object of the right size there too: rclone 1.71
+  against `rclone serve webdav` (vendor `other`) transferred 0 B over an archive with one wrong byte,
+  and `check` said "3 hashes could not be checked" and exited 0, while `check --download` said
+  "1 differences found" and `copy --ignore-times` put it right.
 - **What we do about it:** `checksSizeOnly` in `panel/src/services/offsite.ts` names FTP, and WebDAV
   unless its server software is Nextcloud or ownCloud. With the switch off, a copy there is compared
   with `rclone check --download`, which reads it back at the destination's bandwidth limit. Anywhere
@@ -2012,9 +2012,11 @@ for a reason; remove one once there is nothing left to watch.
   an SFTP account that may run no command, a custom remote) is followed by the same read-back.
   Encrypted destinations use `cryptcheck`. Every upload first asks `rclone lsf` what is at the copy's
   path (`somethingAt`; exit code 3, "directory not found", is nothing): anything there is compared the
-  same strict way, whatever the switch says. A comparison that fails with "N differences found"
-  (`differs`) leads to a resend with `--ignore-times`; one naming `manifest.json: file not in` the
-  destination puts it back.
+  same strict way, whatever the switch says, and before anything is written there, the
+  `manifest.json` and `sha256sums` already there are read back and compared (`metadataCompares`,
+  `check --download --include /<file>`): another backup's stops the upload. A comparison that fails
+  with "N differences found" (`differs`) leads to a resend with `--ignore-times`; one naming
+  `manifest.json: file not in` the destination puts it back.
 - **Check:** the three pages above, for the rclone release the panel pins and the latest: whether FTP
   gained a checksum, whether WebDAV's list of vendors with hashes changed, and whether the vendors the
   destination form offers (`panel/shared/backupProviders.ts`) are still among them. In

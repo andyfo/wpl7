@@ -1090,10 +1090,11 @@ describe('Settings -> Backups, for the remote copies', () => {
     // with one wrong byte. rclone skips it, and its own check compares sizes only - as rclone 1.71
     // does against a generic WebDAV server.
     let attempt = 0;
+    w.docker.rcloneListing = () => ({ stdout: 'files.tar.gz\nmanifest.json\nsha256sums\n', stderr: '', exitCode: 0 });
     w.docker.ephemeral = (opts) => {
       const argv = opts.cmd.join(' ');
-      if (argv.includes('exec rclone lsf ')) return { stdout: 'files.tar.gz\nmanifest.json\nsha256sums\n', stderr: '', exitCode: 0 };
-      if (argv.includes(' check ') && argv.includes('--download') && !argv.includes('/manifest.json') && attempt === 0) {
+      // The archive differs; its manifest.json and sha256sums there are this backup's.
+      if (argv.includes(' check ') && argv.includes('--download') && !argv.includes('--include') && attempt === 0) {
         return { stdout: '', stderr: "NOTICE: webdav root 'x': 1 differences found\nNOTICE: webdav root 'x': 2 matching files", exitCode: 1 };
       }
       return ok;
@@ -1118,6 +1119,65 @@ describe('Settings -> Backups, for the remote copies', () => {
     expect(copiesOf(w, backup.id)[0]!.status).toBe('complete');
   });
 
+  it("writes nothing over another backup at a copy's path, and holds this one for a look", async () => {
+    for (const file of ['manifest.json', 'sha256sums'] as const) {
+      const w = await makeWorld({ exec: hostExec });
+      const site = makeSite(w);
+      addDestination(w);
+      const backup = await w.core.backup.create(site, 'scheduled', {});
+      w.offsite.tick();
+      // A destination added again holds a different backup at this path: its manifest.json differs,
+      // or - with none there - its sha256sums does.
+      const there = file === 'manifest.json' ? 'files.tar.gz\nmanifest.json\nsha256sums\n' : 'files.tar.gz\nsha256sums\n';
+      w.docker.rcloneListing = () => ({ stdout: there, stderr: '', exitCode: 0 });
+      w.docker.ephemeral = (opts) => {
+        const argv = opts.cmd.join(' ');
+        return argv.includes(' check ') && argv.includes(`--include /${file}`)
+          ? { stdout: '', stderr: "NOTICE: S3 bucket b: 1 differences found", exitCode: 1 }
+          : ok;
+      };
+      const job = w.db.select().from(jobs).where(eq(jobs.type, 'backup.offsite')).get()!;
+      await expect(backupOffsite(new JobContext(job.id, { backupId: backup.id }, w.db) as never, w.core)).rejects.toThrow(/every destination/);
+      // Not a byte written there.
+      expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(false);
+      const copy = copiesOf(w, backup.id)[0]!;
+      expect(copy.status).toBe('failed');
+      expect(copy.nextAttemptAt).toBeNull();
+      expect(copy.error).toMatch(new RegExp(`Something else is at the path .*: its ${file.replace('.', '\\.')} is not this backup's\\. Nothing was written there`));
+      expect(w.core.backup.isHeld(w.db.select().from(backups).where(eq(backups.id, backup.id)).get()!)).toBe(true);
+    }
+  });
+
+  it("writes over leftover archives at a copy's path, which no one could fetch back", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    addDestination(w);
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    w.offsite.tick();
+    w.docker.rcloneListing = () => ({ stdout: 'files.tar.gz\n', stderr: '', exitCode: 0 });
+    await w.offsite.uploadBackup(backup.id);
+    // No manifest.json or sha256sums there to compare; the files are vouched for, sent, and read back.
+    expect(rcloneCalls(w).filter((c) => c.argv.includes('--include /manifest.json --download'))).toHaveLength(0);
+    expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(true);
+    expect(copiesOf(w, backup.id)[0]!.status).toBe('complete');
+  });
+
+  it("writes nothing while what is at a copy's path cannot be checked, and tries again later", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    addDestination(w);
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    w.offsite.tick();
+    w.docker.rcloneListing = () => ({ stdout: 'files.tar.gz\nmanifest.json\n', stderr: '', exitCode: 0 });
+    w.docker.ephemeral = (opts) =>
+      opts.cmd.join(' ').includes(' check ') ? { stdout: '', stderr: 'dial tcp: i/o timeout', exitCode: 1 } : ok;
+    await w.offsite.uploadBackup(backup.id).catch(() => undefined);
+    expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(false);
+    const copy = copiesOf(w, backup.id)[0]!;
+    expect(copy.error).toMatch(/could not be checked, so nothing was written there/);
+    expect(copy.nextAttemptAt).toBeGreaterThan(Date.now());
+  });
+
   it("sends nothing over what is at a copy's path from files that cannot be vouched for, and holds the backup", async () => {
     const w = await makeWorld({ exec: hostExec });
     const site = makeSite(w);
@@ -1129,6 +1189,8 @@ describe('Settings -> Backups, for the remote copies', () => {
     await w.offsite.uploadBackup(backup.id).catch(() => undefined);
     expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(false);
     expect(copiesOf(w, backup.id)[0]!.error).toMatch(/something is already at its copy's path/);
+    // Damaged files do not heal: no retry is scheduled, the copy waits in Recent failures.
+    expect(copiesOf(w, backup.id)[0]!.nextAttemptAt).toBeNull();
     expect(w.core.backup.isHeld(w.db.select().from(backups).where(eq(backups.id, backup.id)).get()!)).toBe(true);
   });
 
@@ -1143,18 +1205,21 @@ describe('Settings -> Backups, for the remote copies', () => {
     await w.offsite.uploadBackup(backup.id);
     expect(rcloneCalls(w).filter((c) => / check /.test(c.argv)).at(-1)!.argv).not.toContain('--download');
 
-    // Any other failure: it cannot be told, so it is treated as something there - vouched for and compared.
+    // Any other failure: it cannot be told, so it is treated as something there - its manifest.json and
+    // sha256sums checked (and found this backup's), the files vouched for, the copy read back.
     const second = await w.core.backup.create(site, 'scheduled', {});
     w.offsite.tick();
     w.docker.rcloneListing = () => ({ stdout: '', stderr: 'dial tcp: i/o timeout', exitCode: 1 });
     w.docker.ephemeral = (opts) =>
       opts.cmd.join(' ').includes(' check ') && !opts.cmd.join(' ').includes('--download')
         ? { stdout: '', stderr: 'NOTICE: 1 hashes could not be checked', exitCode: 0 }
-        : opts.cmd.join(' ').includes('exec rclone lsf ')
-          ? { stdout: '', stderr: 'dial tcp: i/o timeout', exitCode: 1 }
-          : ok;
+        : ok;
+    const before = rcloneCalls(w).length;
     await w.offsite.uploadBackup(second.id);
-    expect(rcloneCalls(w).filter((c) => / check /.test(c.argv)).at(-1)!.argv).toContain('--download');
+    const checks = rcloneCalls(w).slice(before).filter((c) => / check /.test(c.argv));
+    expect(checks.filter((c) => c.argv.includes('--include /manifest.json'))).toHaveLength(1);
+    expect(checks.filter((c) => c.argv.includes('--include /sha256sums'))).toHaveLength(1);
+    expect(checks.at(-1)!.argv).toContain('--download');
   });
 
   it('never sends manifest.json over a copy that is there, nor anything from files that cannot be vouched for', async () => {
@@ -1179,7 +1244,7 @@ describe('Settings -> Backups, for the remote copies', () => {
     w.db.update(backupCopies).set({ status: 'pending', startedAt: Date.now() }).where(eq(backupCopies.backupId, backup.id)).run();
     const before = rcloneCalls(w).length;
     await w.offsite.uploadBackup(backup.id).catch(() => undefined);
-    expect(rcloneCalls(w).length).toBe(before);
+    expect(rcloneCalls(w).slice(before).filter((c) => /exec rclone copy /.test(c.argv))).toHaveLength(0);
     expect(copiesOf(w, backup.id)[0]!.error).toMatch(/cannot be vouched for/);
   });
 

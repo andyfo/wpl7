@@ -646,9 +646,10 @@ export class FakeDocker implements DockerPort {
       fs.cpSync(from('/delta'), from('/var/www/html'), { recursive: true, force: true, preserveTimestamps: true });
       return { stdout: '', stderr: '', exitCode: 0 };
     }
+    // Before `ephemeral`, which tests set to answer the transfers and the checks.
+    if (/\bexec rclone lsf\b/.test(opts.cmd.join(' '))) return this.rcloneListing(opts);
     if (this.ephemeral) return this.ephemeral(opts);
     if (opts.labels?.['wpl7.migration']) return this.migrationResult;
-    if (/\bexec rclone lsf\b/.test(opts.cmd.join(' '))) return this.rcloneListing(opts);
     return this.execQueue.shift() ?? this.execDefault;
   }
   /**

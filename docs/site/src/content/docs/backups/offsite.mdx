@@ -53,9 +53,10 @@ go, as set under **What gets copied, and for how long**. **Pause** stops a desti
 **Copy this site's backups to a remote destination** switch leaves that site out.
 
 Something may already be at a copy's path, from an earlier attempt or from a destination added
-again. The panel sends over it only from files that still match the checksums taken with the backup,
-then compares the copy by content, reading it back where rclone has no checksum. It never writes
-over a `manifest.json` already there.
+again. If a `manifest.json` or `sha256sums` there is another backup's, the panel writes nothing.
+Otherwise it sends over what is there only from files that still match the checksums taken with the
+backup, then compares the copy by content, reading it back where rclone has no checksum. It never
+writes over a `manifest.json` already there.
 
 ## Where copies go
 
@@ -145,10 +146,14 @@ A failed copy is tried again after 10 minutes, an hour and 6 hours, then left. *
 on **Backups → Storage** lists it with **Retry**. The address in **Send alerts to**, in **Settings
 → Monitoring**, gets one email a day at most per destination.
 
-Two failures change nothing on either side: a copy whose `manifest.json` differs from the server's,
-which is not tried again, and files on the server that no longer match their checksums. The job says
-where the copy is. The backup stays on the server for a week, whatever retention says, so both sides
-can be compared by hand, as [Manual recovery](/docs/reference/manual-recovery/) shows.
+Three failures change nothing on either side, and are not tried again:
+
+- Another backup's `manifest.json` or `sha256sums` at the copy's path.
+- A copy whose `manifest.json` differs from the server's.
+- Files on the server that no longer match their checksums.
+
+The job says where the copy is. The backup stays on the server for a week, whatever retention says,
+so both sides can be compared by hand, as [Manual recovery](/docs/reference/manual-recovery/) shows.
 
 ## The panel's own database
 
