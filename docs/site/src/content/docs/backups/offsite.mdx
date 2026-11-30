@@ -108,9 +108,13 @@ is listed as **remote only**. To restore it, choose **Fetch back** first.
 Backups copied before the switch went off follow, one at a time on each server, beside its uploads
 and fetches. Before their files go, one copy is compared with them, or the next one if a destination
 cannot be reached. A copy that differs is made again from the files, if the checksums taken with the
-backup still cover and match them all. If they don't, or the two `manifest.json` differ, nothing is
-changed on either side, the copy can still be fetched back, and the job fails saying so.
-`manifest.json` is only ever uploaded where it is missing.
+backup still cover and match them all. A `manifest.json` missing from the copy is put back. If the
+checksums don't match, or both `manifest.json` files exist and differ, nothing is changed on either
+side, and the job fails saying where the copy's file is, to compare by hand as
+[Manual recovery](/docs/reference/manual-recovery/) shows.
+
+An upload never writes over `manifest.json` at a destination, and a first upload writes over nothing
+there. A destination added again over the copies it held keeps them as they are.
 
 A backup stays on the server while a copy of it is still waiting or has failed, while an active
 destination that takes it has no copy yet, and while the only destinations holding it are being

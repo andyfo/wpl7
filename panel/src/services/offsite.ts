@@ -69,6 +69,15 @@ const CONTENT_DIFFERS = 'Differs from the backup';
 /** A comparison that found the copy other than the backup's files, rather than one that could not run. */
 class CopyDiffers extends Error {}
 
+/** A copy whose manifest.json and the server's are both there and differ: nothing can tell which is right. */
+class ManifestDiffers extends Error {}
+
+/** What to say when the two manifest.json differ, and how to look at both without changing either. */
+const manifestDiffersMessage = (backupId: number, dest: BackupDestinationRow, remotePath: string): string =>
+  `Backup #${backupId}'s manifest.json differs between its server and its copy at "${dest.name}": neither was changed, ` +
+  `and the backup stays on its server. To see which is right, download the backup (Download, Everything) for the ` +
+  `server's, and read the copy's at ${remotePath}/manifest.json by hand, as Manual recovery in the docs shows.`;
+
 /** A copy's error, kept through a reset when it says a comparison found it different: its retry resends in full. */
 const repairMarkerOf = (copy: BackupCopyRow): string | null => (copy.error?.startsWith(CONTENT_DIFFERS) ? copy.error : null);
 
@@ -605,7 +614,7 @@ export class OffsiteService {
         failed++;
         const message = err instanceof Error ? err.message : String(err);
         ctx.error(`Copy to "${dest.name}" failed: ${message}`);
-        this.recordFailure(copy, dest, message);
+        this.recordFailure(copy, dest, message, err instanceof ManifestDiffers);
       }
     }
     if (failed > 0 && ok === 0) {
@@ -664,25 +673,42 @@ export class OffsiteService {
       ...(resend ? ['--ignore-times'] : []),
       ...(dest.bwlimit ? ['--bwlimit', dest.bwlimit] : []),
     ];
-    await this.rclone(handle, dest, ['copy', '/data', remote.target, ...flags, ...(over ? ['--exclude', '/manifest.json'] : [])], {
+    // A first attempt writes over nothing: objects already there - a destination removed and added
+    // again keeps what it held - stay, and the comparison below says whether they are this backup.
+    // A retry sends over what differs, from files vouched for above. manifest.json, which nothing
+    // vouches for, goes only where there is none.
+    const first = over ? [] : ['--ignore-existing'];
+    await this.rclone(handle, dest, ['copy', '/data', remote.target, ...flags, ...first, '--exclude', '/manifest.json'], {
       binds: [`${this.backup.backupDir(backup)}:/data:ro`],
       timeoutMs: 12 * 3600_000,
       onOutput: (line) => ctx.info(`rclone: ${line}`),
       what: `copy to ${dest.name}`,
     });
-    if (over) {
-      await this.rclone(handle, dest, ['copy', '/data', remote.target, '--ignore-existing', '--include', '/manifest.json'], {
-        binds: [`${this.backup.backupDir(backup)}:/data:ro`],
-        timeoutMs: 10 * 60_000,
-        what: `manifest to ${dest.name}`,
-      });
-    }
+    await this.rclone(handle, dest, ['copy', '/data', remote.target, '--ignore-existing', '--include', '/manifest.json'], {
+      binds: [`${this.backup.backupDir(backup)}:/data:ro`],
+      timeoutMs: 10 * 60_000,
+      what: `manifest to ${dest.name}`,
+    });
 
     // Verify rather than trust the exit code. Strictly where the files leave the server once copied
     // (backup.keepLocal): a size alone is not enough to delete the only other copy on.
     ctx.info('Verifying the uploaded copy…');
     const strict = this.settings.get('backupKeepLocal') === false && backup.type !== 'panel';
-    await this.verifyCopy(backup, dest, copy.remotePath, ctx, strict);
+    try {
+      await this.verifyCopy(backup, dest, copy.remotePath, ctx, strict);
+    } catch (err) {
+      if (!(err instanceof CopyDiffers)) throw err;
+      // Only data that differs is resent in full; a manifest.json put there is never written over.
+      const manifest = await this.manifestCompares(backup, dest, copy.remotePath, ctx);
+      if (manifest === 'differs') throw new ManifestDiffers(manifestDiffersMessage(backup.id, dest, copy.remotePath));
+      if (manifest === 'same') throw err;
+      // Missing: the retry puts it there. Not known: an ordinary retry, which resends nothing whole.
+      throw new Error(
+        manifest === 'missing'
+          ? `manifest.json is missing at "${dest.name}"`
+          : `The copy at "${dest.name}" did not compare, and its manifest.json could not be checked to tell what differs`,
+      );
+    }
 
     const size = await this.rclone(handle, dest, ['size', remote.target, '--json'], {
       timeoutMs: 10 * 60_000,
@@ -746,9 +772,10 @@ export class OffsiteService {
     });
   }
 
-  private recordFailure(copy: BackupCopyRow, dest: BackupDestinationRow, message: string): void {
+  /** `giveUp`: no retry can put it right, so none is scheduled - someone has to look (Recent failures). */
+  private recordFailure(copy: BackupCopyRow, dest: BackupDestinationRow, message: string, giveUp = false): void {
     const attempts = copy.attempts + 1;
-    const backoff = RETRY_BACKOFF_MS[attempts - 1];
+    const backoff = giveUp ? undefined : RETRY_BACKOFF_MS[attempts - 1];
     this.db
       .update(backupCopies)
       .set({
@@ -1204,10 +1231,14 @@ export class OffsiteService {
           }
           if (manifest === 'differs') {
             this.holdBack(backupId, LEAVE_INTEGRITY_HOLD_MS);
-            throw new Error(
-              `Backup #${backupId}'s manifest.json differs between its server and its copy at "${dest.name}": neither was ` +
-                `changed, and the copy can still be fetched back. Compare the two to see which is right.`,
-            );
+            throw new Error(manifestDiffersMessage(backupId, dest, copy.remotePath));
+          }
+          if (manifest === 'missing') {
+            // Nothing there to keep: the copy is unusable until the server's is put back, and is
+            // marked so - neither this nor the server's retention may lean on it meanwhile.
+            log.warn(`Kept on the server: its copy at "${dest.name}" has no manifest.json. It is put back.`);
+            this.recordFailure(copy, dest, `manifest.json is missing at "${dest.name}"`);
+            return false;
           }
           // Which side changed: the files' own checksums, taken when the backup was made, say.
           if (await this.backup.filesVouchedFor(ready.row)) {
@@ -1293,20 +1324,32 @@ export class OffsiteService {
     return enqueued;
   }
 
-  /** Whether the copy's manifest.json is the server's: read back, it is a few kilobytes. */
-  private async manifestCompares(backup: BackupRow, dest: BackupDestinationRow, remotePath: string, log: CopyLog): Promise<'same' | 'differs' | 'unknown'> {
+  /**
+   * Whether the copy's manifest.json is the server's: read back, it is a few kilobytes. 'missing'
+   * when the copy has none - rclone names the file "not in" the destination (fs/operations/check.go).
+   */
+  private async manifestCompares(
+    backup: BackupRow,
+    dest: BackupDestinationRow,
+    remotePath: string,
+    log: CopyLog,
+  ): Promise<'same' | 'differs' | 'missing' | 'unknown'> {
     const handle = this.servers.handleFor(backup.serverId);
     const remote = this.remoteFor(dest, backup, remotePath);
+    let missing = false;
     try {
       await this.rclone(handle, dest, ['check', '/data', remote.target, '--one-way', '--download', '--include', '/manifest.json'], {
         binds: [`${this.backup.backupDir(backup)}:/data:ro`],
         timeoutMs: 10 * 60_000,
         what: `manifest check at ${dest.name}`,
-        failure: differs(dest),
+        failure: (detail) => {
+          missing = /\bmanifest\.json: file not in\b/.test(detail);
+          return differs(dest)(detail);
+        },
       });
       return 'same';
     } catch (err) {
-      if (err instanceof CopyDiffers) return 'differs';
+      if (err instanceof CopyDiffers) return missing ? 'missing' : 'differs';
       log.warn(`Could not compare manifest.json at "${dest.name}": ${err instanceof Error ? err.message : String(err)}`);
       return 'unknown';
     }

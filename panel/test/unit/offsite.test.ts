@@ -168,7 +168,12 @@ describe('uploading', () => {
     await w.offsite.uploadBackup(backup.id);
 
     const calls = rcloneCalls(w);
-    expect(calls.map((c) => /exec rclone (\w+)/.exec(c.argv)?.[1])).toEqual(['copy', 'check', 'size']);
+    // The files but manifest.json, then manifest.json where there is none; then the check and the size.
+    expect(calls.map((c) => /exec rclone (\w+)/.exec(c.argv)?.[1])).toEqual(['copy', 'copy', 'check', 'size']);
+    // A first attempt writes over nothing already there.
+    expect(calls[0]!.argv).toContain('--ignore-existing');
+    expect(calls[0]!.argv).toContain('--exclude /manifest.json');
+    expect(calls[1]!.argv).toContain('--ignore-existing --include /manifest.json');
     const copy = calls[0]!;
     expect(copy.opts.image).toBe(w.config.rcloneImage);
     expect(copy.opts.entrypoint).toEqual(['/bin/sh']);
@@ -181,8 +186,8 @@ describe('uploading', () => {
     expect(copy.argv).toContain('DEST:b/panel.example.com/demo/');
     expect(copy.argv).toContain('--stats-one-line');
     // Verified, not merely uploaded.
-    expect(calls[1]!.argv).toContain('check /data DEST:');
-    expect(calls[1]!.argv).toContain('--one-way');
+    expect(calls[2]!.argv).toContain('check /data DEST:');
+    expect(calls[2]!.argv).toContain('--one-way');
   });
 
   it('marks the copy complete and stamps the destination', async () => {
@@ -246,8 +251,9 @@ describe('uploading', () => {
     const backup = await w.core.backup.create(site, 'scheduled', {});
     w.offsite.tick();
 
-    // First destination's three commands succeed, the second's copy fails.
+    // First destination's four commands succeed, the second's copy fails.
     w.docker.execQueue.push(
+      { stdout: '', stderr: '', exitCode: 0 },
       { stdout: '', stderr: '', exitCode: 0 },
       { stdout: '', stderr: '', exitCode: 0 },
       { stdout: '{"bytes":10}', stderr: '', exitCode: 0 },
@@ -943,6 +949,52 @@ describe('Settings -> Backups, for the remote copies', () => {
     expect(queued.map((j) => JSON.parse(j.payload).backupId)).not.toContain(made[0]!.id);
   });
 
+  it('puts a missing manifest.json back, and no retention leans on the copy meanwhile', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false, backupRetention: 1 });
+    const { made } = await fourCopied(w);
+    const noManifest = {
+      stdout: '',
+      stderr: 'ERROR : manifest.json: file not in S3 bucket b\nNOTICE: S3 bucket b: 1 files missing\nNOTICE: S3 bucket b: 1 differences found',
+      exitCode: 1,
+    };
+    w.docker.ephemeral = (opts) => (opts.cmd.join(' ').includes(' check ') ? noManifest : ok);
+
+    expect(await removeOnce(w, made[0]!.id)).toBe(false);
+    const copy = copiesOf(w, made[0]!.id)[0]!;
+    expect(copy.status).toBe('failed');
+    expect(copy.error).toMatch(/manifest\.json is missing/);
+    // Not a difference in the data: the retry resends nothing whole.
+    expect(copy.error).not.toMatch(/^Differs from the backup/);
+    // The server's retention takes no files of a backup whose copy is still to be put right.
+    await w.core.backup.prune(1);
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+
+    w.docker.ephemeral = null;
+    w.db.update(backupCopies).set({ nextAttemptAt: 1 }).where(eq(backupCopies.id, copy.id)).run();
+    await w.offsite.uploadBackup(made[0]!.id);
+    const [main, manifest] = rcloneCalls(w).filter((c) => /exec rclone copy /.test(c.argv)).slice(-2);
+    expect(main!.argv).not.toContain('--ignore-times');
+    expect(manifest!.argv).toContain('--ignore-existing --include /manifest.json');
+    expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
+  });
+
+  it('gives up on a copy whose manifest.json differs right after its upload, without resending the archives', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    addDestination(w);
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    w.offsite.tick();
+    // The destination held this path from before, with another manifest.json, which is not written over.
+    w.docker.ephemeral = (opts) => (opts.cmd.join(' ').includes(' check ') ? missingFile : ok);
+    await w.offsite.uploadBackup(backup.id).catch(() => undefined);
+    const copy = copiesOf(w, backup.id)[0]!;
+    expect(copy.status).toBe('failed');
+    expect(copy.nextAttemptAt).toBeNull();
+    expect(copy.error).toMatch(/manifest\.json differs .* by hand, as Manual recovery/);
+    expect(rcloneCalls(w).filter((c) => /exec rclone copy /.test(c.argv) && c.argv.includes('--ignore-times'))).toHaveLength(0);
+  });
+
   it("lets a site's newest leave only once a copy the panel keeps has compared", async () => {
     const w = await makeWorld({ exec: hostExec });
     w.deps.settings.update({ backupKeepLocal: false });
@@ -1486,7 +1538,7 @@ describe('encryption', () => {
 
     // `check` cannot compare hashes against a crypt remote - rclone stores none - so it
     // would quietly degrade to a size comparison. `cryptcheck` hashes the encrypted form.
-    expect(/exec rclone (\w+)/.exec(calls[1]!.argv)?.[1]).toBe('cryptcheck');
+    expect(/exec rclone (\w+)/.exec(calls[2]!.argv)?.[1]).toBe('cryptcheck');
   });
 
   it('never puts the passphrase on the command line', async () => {
