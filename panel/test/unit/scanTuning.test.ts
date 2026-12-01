@@ -123,17 +123,36 @@ describe('inert signatures', () => {
     // As AMWScan runs every signature: ^ and $ are a line's.
     const scanned = (code: string) => matchOf(`#${PROBE_SIGNATURE}#smiS`, code);
 
-    it('is dropped where it matched a line of only indentation and a sleep() call', () => {
+    it('is dropped where it matched a complete sleep() call alone on an indented line', () => {
       for (const code of [
         '<?php\nfunction retry($wait) {\n    sleep($wait);\n}\n',
         '<?php\nwhile (busy()) {\n        sleep(1);\n}\n',
         '<?php\nif ($busy) {\n  sleep (2);\n}\n',
-        "async function poll() {\n    sleep(500)\n}\n",
+        // WordPress's spacing; the line below is too long for the signature's tail.
+        '<?php\nfunction pause( $wait ) {\n    sleep( $wait );\n    return true;\n}\n',
       ]) {
         const match = scanned(code);
         expect(match, code).not.toBeNull();
         expect(matchOf(rule.matching!, match!), match!).not.toBeNull();
       }
+    });
+
+    it('is still reported where anything else is on the line: an SQL comment after the call, no semicolon', () => {
+      for (const probe of ['    sleep(5)-- -', '    sleep(5)#', '  sleep(10)/*', '    sleep(5);-- ', '    sleep(5)', '    sleep 5']) {
+        const match = scanned(`<?php\n$probe = '\n${probe}\n';\n`);
+        expect(match, probe).not.toBeNull();
+        expect(matchOf(rule.matching!, match!), probe).toBeNull();
+      }
+    });
+
+    it('reads all of what it matched: past the call, only blank lines and closing braces may follow', () => {
+      // The signature's tail runs up to ten characters on, into the lines below.
+      const braces = scanned('<?php\nif ($a) {\n  if ($b) {\n    sleep(1);\n  }\n}\n');
+      expect(braces).toBe('    sleep(1);\n  }\n}');
+      expect(matchOf(rule.matching!, braces!)).not.toBeNull();
+      const more = scanned('<?php\n    sleep(1);\n;id\n');
+      expect(more).toBe('    sleep(1);\n;id\n');
+      expect(matchOf(rule.matching!, more!)).toBeNull();
     });
 
     it('is still reported for every probe it was written for, ;sleep and |sleep among them', () => {

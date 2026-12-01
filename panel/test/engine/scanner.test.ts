@@ -89,9 +89,12 @@ const CAUGHT: Record<string, string> = {
 };
 
 const BIG_SCRIPT = 'wp-content/plugins/demo/dist/app.js';
-/** A file a vulnerability scanner left: its ;sleep probe alone on a line, under a sleep() call that is dropped. */
+/**
+ * A file a vulnerability scanner left: its probes alone on their lines - ;sleep, and an indented
+ * sleep() with an SQL comment after it - under a complete sleep() call, which is dropped.
+ */
 const PROBE = 'wp-content/uploads/2026/10/probe.php';
-const PROBE_TEXT = "<?php\nfunction pause($wait) {\n    sleep($wait);\n}\n$probe = '\n;sleep 5\n';\n";
+const PROBE_TEXT = "<?php\nfunction pause($wait) {\n    sleep($wait);\n}\n$probes = '\n;sleep 5\n    sleep(5)-- -\n';\n";
 
 function tree(files: Record<string, string>): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wpl7-engine-'));
@@ -130,9 +133,9 @@ describe.skipIf(!ENABLED)("AMWScan, the pinned image, with WPL7's tuning", () =>
     // check holding it to its hash is what keeps it out of a site's findings.
     expect(byFile.get(MU_PLUGIN_PATH)).toEqual(['signature:dd7c6777']);
     expect(byFile.get('wp-content/mu-plugins/letmein.php')).toContain('signature:dd7c6777');
-    // The probe that signature is for is still reported, in the same file as a dropped sleep() call.
-    expect(byFile.get(PROBE)).toEqual(['signature:b694cdd3']);
-    expect(result.findings.find((f) => f.path === PROBE)?.line).toBe(6);
+    // The probes that signature is for are still reported, in the same file as a dropped sleep() call.
+    const probes = result.findings.filter((f) => f.path === PROBE).map((f) => `${f.rule} line ${f.line}`);
+    expect(probes.sort()).toEqual(['signature:b694cdd3 line 6', 'signature:b694cdd3 line 7']);
 
     expect(result.partial).toEqual([{ path: BIG_SCRIPT, bytes: 1_320_000 }]);
     // @preg_replace, and the two sleep() calls.

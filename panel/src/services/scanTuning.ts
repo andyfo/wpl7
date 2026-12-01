@@ -65,8 +65,9 @@ export interface InertSignature {
   id: string;
   /**
    * Only the matches like this, where the rest of what the signature matches is still what it
-   * is for: a PCRE pattern, delimiters and all, held to the text the signature matched. Left
-   * out, every match of the signature is dropped.
+   * is for: a PCRE pattern, delimiters and all, held to the text the signature matched. It
+   * describes that whole text, \A to \z: what it leaves unread may be what the signature is
+   * for. Left out, every match of the signature is dropped.
    */
   matching?: string;
   /** The signature itself, for whoever reads this. */
@@ -84,12 +85,14 @@ export const INERT_SIGNATURES: readonly InertSignature[] = [
   },
   {
     id: 'b694cdd3',
-    matching: String.raw`/^ +sleep\s*\(/`,
+    // Indentation, one call with a variable or a number, its semicolon - then only the blank lines
+    // and closing braces the signature's tail of up to ten characters runs into.
+    matching: String.raw`/\A +sleep[ \t]*\([ \t]*(?:\$\w+|\d+)[ \t]*\)[ \t]*;[\s}]*\z/`,
     signature: 'attack probes, each alone on a line: alert(1337), ../etc/passwd, ${1234*5678}, ;sleep 5, O:3:"PDO":0:{}',
     why:
       'Written for the strings a vulnerability scanner sends. AMWScan matches it line by line, so its ;sleep probe also matches a line ' +
-      "of only indentation and PHP's own sleep() call, such as `    sleep($wait);`. Only such a line is dropped: the probes, " +
-      ';sleep and |sleep among them, are still reported.',
+      "of only indentation and PHP's own sleep() call, such as `    sleep($wait);`. Only a complete call like that is dropped. " +
+      'Anything else on its line keeps the finding, such as the SQL comment in `    sleep(5)-- -`, and so do ;sleep, |sleep and the other probes.',
   },
 ];
 
