@@ -758,18 +758,34 @@ export function OutButton({ href, primary, children }: { href: string; primary?:
 }
 
 /** Named pass/fail lines: server verification, mail records, a remote connection test. */
-export function ChecksList({ checks }: { checks: { name: string; ok: boolean; detail: string }[] }) {
+export function ChecksList({
+  checks,
+}: {
+  checks: { name: string; ok: boolean; detail: string; warn?: boolean; skipped?: boolean; raw?: string }[];
+}) {
   return (
     <ul className="space-y-1.5 text-sm">
-      {checks.map((c) => (
-        <li key={c.name} className="flex items-start gap-2">
-          <span className={c.ok ? 'text-emerald-600' : 'text-red-600'}>{c.ok ? '✓' : '✗'}</span>
-          <span>
-            <span className="font-medium">{c.name}</span>
-            <span className="ml-2 text-neutral-500">{c.detail}</span>
-          </span>
-        </li>
-      ))}
+      {checks.map((c) => {
+        const [glyph, color, label] = c.skipped
+          ? ['–', 'text-neutral-400', 'not run']
+          : !c.ok
+            ? ['✗', 'text-red-600', 'failed']
+            : c.warn
+              ? ['!', 'font-bold text-amber-600', 'warning']
+              : ['✓', 'text-emerald-600', 'ok'];
+        return (
+          <li key={c.name} className="flex items-start gap-2">
+            <span className={`inline-block w-3 shrink-0 text-center ${color}`} aria-label={label}>
+              {glyph}
+            </span>
+            <span className="min-w-0">
+              <span className="font-medium">{c.name}</span>
+              <span className="ml-2 text-neutral-500">{c.detail}</span>
+              {c.raw && <span className="mt-0.5 block break-words font-mono text-xs text-neutral-500">{c.raw}</span>}
+            </span>
+          </li>
+        );
+      })}
     </ul>
   );
 }

@@ -2097,28 +2097,173 @@ describe('alerts', () => {
 });
 
 describe('connection test', () => {
-  it('reports each probe step and treats a refused delete as an append-only key', async () => {
+  /** One step's line, as the probe prints it: its name, rclone's exit code, lines printed, stderr in base64. */
+  const step = (name: string, exitCode: number, stderr = '', lines = 0) =>
+    `CEOCHECK ${name} ${exitCode} ${lines} ${stderr ? Buffer.from(stderr).toString('base64') : '-'}`;
+  const answer = (...steps: string[]): RunResult => ({ stdout: `${steps.join('\n')}\n`, stderr: '', exitCode: 0 });
+  const rcloneLog = (...lines: string[]) => lines.map((line) => `2026/01/02 03:04:05 ${line}`).join('\n');
+  const S3 = {
+    name: 's3-dest',
+    provider: 's3',
+    config: { accessKeyId: 'A', region: 'eu-central', bucket: 'example-bucket', prefix: 'p' },
+    secrets: { secretAccessKey: 'the-secret-key-123' },
+  };
+  const SFTP = {
+    name: 'box',
+    provider: 'sftp',
+    config: { host: 'sftp.example.test', user: 'u', path: 'backups/panel' },
+    secrets: { pass: 'sftp-password-123' },
+  };
+  const byName = (checks: { name: string }[], name: string) => checks.find((c) => c.name === name)!;
+
+  it('reports each step, and a refused delete as a warning that suits an append-only key', async () => {
     const w = await makeWorld({ exec: hostExec });
-    w.docker.execQueue.push({
-      stdout: [
-        'CEOCHECK list ok  -1 2026-09-20 03:00:00 shop',
-        'CEOCHECK write ok wrote .ceo-probe-abc',
-        'CEOCHECK delete fail AccessDenied: not authorized to perform DeleteObject',
-      ].join('\n'),
-      stderr: '',
-      exitCode: 0,
-    });
-    const res = await w.offsite.test({
-      name: 'locked-bucket',
-      provider: 's3',
-      config: { accessKeyId: 'A', region: 'r', bucket: 'b', prefix: 'p' },
-      secrets: { secretAccessKey: 's' },
-    });
+    w.docker.execQueue.push(
+      answer(
+        step('list', 0, '', 2),
+        step('write', 0),
+        step(
+          'delete',
+          1,
+          rcloneLog(
+            'ERROR : Attempt 1/1 failed with 1 errors and: operation error S3: DeleteObject, https response error StatusCode: 403, RequestID: 0123, HostID: aGk=, api error AccessDenied: Access Denied',
+          ),
+        ),
+      ),
+    );
+    const res = await w.offsite.test(S3);
     expect(res.ok).toBe(true);
-    expect(res.checks.find((c) => c.name === 'write')!.ok).toBe(true);
-    const del = res.checks.find((c) => c.name === 'delete')!;
-    expect(del.ok).toBe(true);
-    expect(del.detail).toMatch(/append-only/);
+    expect(byName(res.checks, 'list')).toEqual({ name: 'list', ok: true, detail: '2 folders' });
+    expect(byName(res.checks, 'write').detail).toMatch(/^Wrote \.ceo-probe-/);
+    expect(byName(res.checks, 'delete')).toMatchObject({
+      ok: true,
+      warn: true,
+      detail: expect.stringMatching(/append-only: switch on "Retention is managed by the provider"/),
+      raw: 'DeleteObject: HTTP 403, AccessDenied: Access Denied',
+    });
+  });
+
+  it('stops at a list that fails, says why in plain words, and keeps rclone\'s own reason under it', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.docker.execQueue.push(
+      answer(
+        step(
+          'list',
+          1,
+          rcloneLog(
+            'ERROR : error listing: operation error S3: ListObjectsV2, https response error StatusCode: 0, RequestID: , HostID: , request send failed, Get "https://example-bucket.s3.eu-central.amazonaws.com/?delimiter=%2F&list-type=2&prefix=p%2F": dial tcp: lookup example-bucket.s3.eu-central.amazonaws.com on 192.0.2.53:53: no such host',
+          ),
+        ),
+      ),
+    );
+    const res = await w.offsite.test(S3);
+    expect(res.ok).toBe(false);
+    expect(byName(res.checks, 'list')).toEqual({
+      name: 'list',
+      ok: false,
+      detail: 'example-bucket.s3.eu-central.amazonaws.com does not exist. Check the region.',
+      raw: 'ListObjectsV2: request send failed, Get "https://example-bucket.s3.eu-central.amazonaws.com/": dial tcp: lookup example-bucket.s3.eu-central.amazonaws.com: no such host',
+    });
+    // Not a passing delete of a file that was never written, as it once was.
+    expect(byName(res.checks, 'write')).toEqual({ name: 'write', ok: false, skipped: true, detail: 'Not tried' });
+    expect(byName(res.checks, 'delete')).toEqual({ name: 'delete', ok: false, skipped: true, detail: 'Not tried' });
+  });
+
+  it('runs rclone once per step with short timeouts and no config file, and writes only after a list', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.docker.execQueue.push(answer(step('list', 0), step('write', 0), step('delete', 0)));
+    await w.offsite.test(S3);
+    const [probe] = rcloneCalls(w);
+    expect(probe!.opts.env).toContain('RCLONE_CONFIG=/dev/null');
+    expect(probe!.opts.env).toContain('WPL7_FOLDER_MADE_ON_WRITE=0');
+    const script = probe!.opts.cmd.at(-1)!;
+    expect(script).toContain('--retries 1 --low-level-retries 1 --contimeout 10s --timeout 30s');
+    expect(script).toMatch(/step list lsd "\$WPL7_ROOT"; listed=\$\?\nif \[ \$listed -eq 0 \] \|\|/);
+  });
+
+  it('passes a server directory that is not there yet: the first write makes it', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.docker.execQueue.push(
+      answer(step('list', 3, rcloneLog('ERROR : error listing: directory not found')), step('write', 0), step('delete', 0)),
+    );
+    const res = await w.offsite.test(SFTP);
+    expect(res.ok).toBe(true);
+    expect(byName(res.checks, 'list')).toEqual({ name: 'list', ok: true, detail: 'Not there yet. The first write makes it.' });
+    expect(rcloneCalls(w)[0]!.opts.env).toContain('WPL7_FOLDER_MADE_ON_WRITE=1');
+  });
+
+  it('fails a bucket that is not there, which nothing makes', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.docker.execQueue.push(answer(step('list', 3, rcloneLog('ERROR : error listing: directory not found'))));
+    const res = await w.offsite.test({
+      ...S3,
+      provider: 's3-compatible',
+      config: { vendor: 'minio', endpoint: 's3.example.test', accessKeyId: 'A', bucket: 'nobucket' },
+    });
+    expect(res.ok).toBe(false);
+    expect(byName(res.checks, 'list').detail).toBe('There is no bucket called "nobucket" at this endpoint.');
+    expect(byName(res.checks, 'write').skipped).toBe(true);
+  });
+
+  it('warns when rclone found the bucket in another region', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.docker.execQueue.push(
+      answer(
+        step('list', 0, rcloneLog('NOTICE: S3 bucket example-bucket: Switched region to "eu-central-1" from "us-east-1"')),
+        step('write', 0),
+        step('delete', 0),
+      ),
+    );
+    const res = await w.offsite.test(S3);
+    expect(res.ok).toBe(true);
+    expect(byName(res.checks, 'list')).toEqual({
+      name: 'list',
+      ok: true,
+      warn: true,
+      detail: 'The bucket is in eu-central-1, not us-east-1. Set the region to eu-central-1.',
+    });
+  });
+
+  it('fails a delete that went wrong for another reason than a refusal', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.docker.execQueue.push(
+      answer(
+        step('list', 0),
+        step('write', 0),
+        step('delete', 1, rcloneLog('CRITICAL: Failed to create file system for "DEST:backups": NewFs: couldn\'t connect SSH: dial tcp 192.0.2.10:22: i/o timeout')),
+      ),
+    );
+    const res = await w.offsite.test(SFTP);
+    expect(res.ok).toBe(false);
+    expect(byName(res.checks, 'delete')).toMatchObject({
+      ok: false,
+      detail: 'No answer from 192.0.2.10 on port 22. Check the host, the port and any firewall in between.',
+    });
+  });
+
+  it('keeps the credentials out of what it reports', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.docker.execQueue.push(
+      answer(step('list', 1, rcloneLog('CRITICAL: Failed to create file system for "DEST:backups": login as sftp-password-123 failed'))),
+    );
+    const res = await w.offsite.test(SFTP);
+    expect(JSON.stringify(res)).not.toContain('sftp-password-123');
+    expect(byName(res.checks, 'list').detail).toBe('login as •••••• failed');
+  });
+
+  it('reports a container that stopped before rclone ran, and one that never finished', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.docker.execQueue.push({ stdout: '', stderr: 'sh: rclone: not found\n', exitCode: 127 });
+    const stopped = await w.offsite.test(S3);
+    expect(stopped.ok).toBe(false);
+    expect(stopped.checks.map((c) => c.name)).toEqual(['rclone', 'probe']);
+    expect(byName(stopped.checks, 'probe').detail).toBe('sh: rclone: not found');
+
+    w.docker.ephemeral = () => {
+      throw new Error('Container timed out after 300000ms');
+    };
+    const hung = await w.offsite.test(S3);
+    expect(byName(hung.checks, 'probe')).toEqual({ name: 'probe', ok: false, detail: 'Container timed out after 300000ms' });
   });
 
   it('fails a configuration that is not complete, without touching the network', async () => {

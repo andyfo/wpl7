@@ -509,7 +509,9 @@ export function rcloneRemoteFor(
 ): RcloneRemote {
   const preset = providerByKey(provider);
   if (!preset) throw new Error(`Unknown backup destination provider "${provider}"`);
-  const env: string[] = [];
+  // No rclone.conf: the remote is all in these variables. Without this, rclone looks for a
+  // config file on every run and says it found none, which reads like the cause of any error.
+  const env: string[] = ['RCLONE_CONFIG=/dev/null'];
   const prelude: string[] = [];
 
   const type = preset.freeform ? (config.type ?? '').trim() : preset.rclone.type;

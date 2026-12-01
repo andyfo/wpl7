@@ -10,6 +10,7 @@ sources:
   - panel/src/jobs/handlers/offsite.ts
   - panel/src/routes/backupDestinations.ts
   - panel/shared/backupProviders.ts
+  - panel/src/lib/rcloneMessages.ts
   - panel/web/src/pages/BackupStorage.tsx
   - panel/web/src/components/backups/BackupParts.tsx
 ---
@@ -41,9 +42,11 @@ copied there.
 | **WebDAV** | Nextcloud, ownCloud and other WebDAV servers |
 | **Custom rclone remote** | Any other rclone backend |
 
-**Test connection** lists the destination, writes a test file and deletes it. A key that may not
-delete still passes. For S3, **Path prefix** starts as the panel's domain, so two panels can share a
-bucket.
+**Test connection** lists the destination, writes a test file and deletes it. Each step runs only
+after the one before it passed. A step that fails says what to check, with rclone's own message
+under it. A key that may not delete still passes, with a warning. On SFTP, FTP and WebDAV, a
+**Remote directory** that does not exist yet passes too, because writing makes it. For S3,
+**Path prefix** starts as the panel's domain, so two panels can share a bucket.
 
 ## How copies are made
 

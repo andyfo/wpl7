@@ -202,7 +202,11 @@ a panel restart mid-upload, a newly added destination and a re-enabled one all c
 | Custom rclone | any other rclone backend, configured by hand |
 
 **Test connection** in the form runs four probes — the rclone image is present, the root lists, a probe
-file writes, the probe file deletes — and reports each one.
+file writes, the probe file deletes — and reports each one. Each probe runs only after the one before it
+passed, with one attempt and short timeouts, so an address that never answers says so within a minute. A
+failure gets a plain sentence naming the field to check (`panel/src/lib/rcloneMessages.ts`), with
+rclone's own message under it; a refused delete is a warning, and a server directory that is not there
+yet passes, since the first write makes it.
 
 ### Remote layout
 
