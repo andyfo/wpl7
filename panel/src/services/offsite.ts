@@ -28,6 +28,13 @@ import {
 import { DEFAULT_COPY_TYPES, type BackupType } from '../../shared/schemas.js';
 import type { BackupCopyDto, BackupDestinationDto, OffsiteOverviewDto, ServerCheck } from '../../shared/types.js';
 import { badRequest, conflict, notFound } from '../lib/errors.js';
+import {
+  explainRcloneFailure,
+  rcloneFailure,
+  refusedDelete,
+  switchedRegion,
+  type FailureContext,
+} from '../lib/rcloneMessages.js';
 import { shellQuote } from '../servers/sshExec.js';
 import type { ServerHandle, ServerRegistry } from '../servers/registry.js';
 import type { JobWorker } from '../jobs/worker.js';
@@ -896,9 +903,12 @@ export class OffsiteService {
 
   /**
    * Can this configuration reach the destination, list it, write to it and delete again?
-   * Four checks in one container so a mistyped endpoint costs one round trip. The delete
-   * check is allowed to fail loudly-but-benignly: an append-only key is a legitimate,
-   * recommended setup, and the answer is information rather than an error.
+   * The steps run in one container, so a mistyped endpoint costs one round trip, and each
+   * runs only once the one before it passed: a write after a failed list would only fail
+   * again, less clearly. A server's directory that is not there yet is no failure, since the
+   * first write makes it. A refused delete is a warning: an append-only key is a legitimate,
+   * recommended setup. rclone makes one attempt here, with short timeouts, so an address
+   * that never answers says so within a minute, not after all its retries.
    */
   async test(input: DestinationInput): Promise<{ ok: boolean; checks: ServerCheck[] }> {
     const problems = destinationProblems(input.provider, input.config, input.secrets);
@@ -927,46 +937,81 @@ export class OffsiteService {
     const remote = rcloneRemoteFor(input.provider, input.config, input.secrets, crypt);
     const probeName = `.ceo-probe-${Math.random().toString(36).slice(2, 10)}`;
     const probePath = remoteJoin(remote.root, probeName);
+    // A bucket has to be there already. A server's directory is made by the first upload.
+    const folderMadeOnWrite = providerByKey(input.provider)?.group !== 'object';
     const script = [
       ...remote.prelude,
       'set -u',
-      `report() { printf '${CHECK_PREFIX} %s %s %s\\n' "$1" "$2" "$3"; }`,
-      'trim() { head -c 300 "$1" | tr "\\n" " "; }',
-      'if rclone lsd "$WPL7_ROOT" >/tmp/out 2>/tmp/err; then report list ok "$(trim /tmp/out)"; else report list fail "$(trim /tmp/err)"; fi',
-      'printf \'wpl7 offsite probe\\n\' > /tmp/probe',
-      'if rclone copyto /tmp/probe "$WPL7_PROBE_PATH" >/tmp/out 2>/tmp/err; then report write ok "wrote $WPL7_PROBE"; else report write fail "$(trim /tmp/err)"; fi',
-      'if rclone deletefile "$WPL7_PROBE_PATH" >/tmp/out 2>/tmp/err; then report delete ok "removed $WPL7_PROBE"; else report delete fail "$(trim /tmp/err)"; fi',
+      PROBE_STEP,
+      "printf 'wpl7 offsite probe\\n' > /tmp/probe",
+      'step list lsd "$WPL7_ROOT"; listed=$?',
+      'if [ $listed -eq 0 ] || { [ $listed -eq 3 ] && [ "$WPL7_FOLDER_MADE_ON_WRITE" = 1 ]; }; then',
+      '  step write copyto /tmp/probe "$WPL7_PROBE_PATH" && step delete deletefile "$WPL7_PROBE_PATH"',
+      'fi',
     ].join('\n');
 
-    const res = await handle.docker.runEphemeral({
-      image: this.config.rcloneImage,
-      entrypoint: ['/bin/sh'],
-      cmd: ['-c', script],
-      env: [...remote.env, `WPL7_ROOT=${remote.root}`, `WPL7_PROBE=${probeName}`, `WPL7_PROBE_PATH=${probePath}`],
-      networks: [],
-      timeoutMs: 5 * 60_000,
-      labels: { 'ceo.role': 'offsite-probe' },
-    });
     const redact = redactorFor([...Object.values(input.secrets), ...(crypt ? [crypt.password, crypt.salt] : [])]);
-    for (const line of redact(res.stdout + '\n' + res.stderr).split('\n')) {
-      const m = new RegExp(`^${CHECK_PREFIX} (\\S+) (ok|fail) ?(.*)$`).exec(line.trim());
+    const res = await handle.docker
+      .runEphemeral({
+        image: this.config.rcloneImage,
+        entrypoint: ['/bin/sh'],
+        cmd: ['-c', script],
+        env: [
+          ...remote.env,
+          `WPL7_ROOT=${remote.root}`,
+          `WPL7_PROBE_PATH=${probePath}`,
+          `WPL7_FOLDER_MADE_ON_WRITE=${folderMadeOnWrite ? 1 : 0}`,
+        ],
+        networks: [],
+        timeoutMs: 5 * 60_000,
+        labels: { 'ceo.role': 'offsite-probe' },
+      })
+      .catch((err: unknown) => (err instanceof Error ? err : new Error(String(err))));
+    if (res instanceof Error) {
+      checks.push({ name: 'probe', ok: false, detail: redact(res.message) });
+      return { ok: false, checks };
+    }
+
+    const steps = new Map<string, ProbeStep>();
+    for (const line of res.stdout.split('\n')) {
+      const m = new RegExp(`^${CHECK_PREFIX} (list|write|delete) (\\d+) (\\d+) (\\S+)$`).exec(line.trim());
       if (!m) continue;
-      checks.push({ name: m[1]!, ok: m[2] === 'ok', detail: (m[3] ?? '').trim() || (m[2] === 'ok' ? 'ok' : 'failed') });
+      const stderr = m[4] === '-' ? '' : Buffer.from(m[4]!, 'base64').toString('utf8');
+      steps.set(m[1]!, { exitCode: Number(m[2]), lines: Number(m[3]), stderr: redact(stderr) });
     }
-    if (checks.length <= 1) {
-      checks.push({
-        name: 'probe',
-        ok: false,
-        detail: redact((res.stderr || res.stdout).trim()).slice(0, 300) || `rclone exited ${res.exitCode}`,
-      });
+    const list = steps.get('list');
+    if (!list) {
+      // The script stopped before rclone ran: a prelude that failed, or no shell at all.
+      const output = redact((res.stderr || res.stdout).trim());
+      checks.push({ name: 'probe', ok: false, detail: (output && rcloneFailure(output)) || `rclone exited ${res.exitCode}` });
+      return { ok: false, checks };
     }
-    const deleteCheck = checks.find((c) => c.name === 'delete');
-    if (deleteCheck && !deleteCheck.ok) {
-      // A key without Delete is the ransomware-resistant setup; say so instead of failing.
-      deleteCheck.ok = true;
-      deleteCheck.detail =
-        `could not delete the probe file - fine if this key is append-only; ` +
-        `set retention to "managed by the provider" so the panel never tries. (${deleteCheck.detail})`;
+    const ctx: FailureContext = { provider: input.provider, config: input.config };
+    checks.push(listCheck(list, folderMadeOnWrite, ctx));
+
+    const write = steps.get('write');
+    if (!write) checks.push(notTried('write'));
+    else if (write.exitCode === 0) checks.push({ name: 'write', ok: true, detail: `Wrote ${probeName}` });
+    else checks.push(failedStep('write', write, ctx));
+
+    const del = steps.get('delete');
+    if (!del) checks.push(notTried('delete'));
+    else if (del.exitCode === 0) checks.push({ name: 'delete', ok: true, detail: `Deleted ${probeName}` });
+    else {
+      const failed = failedStep('delete', del, ctx);
+      const reason = failed.raw ?? failed.detail;
+      // A key that may not delete is the ransomware-resistant setup: say so instead of failing.
+      checks.push(
+        refusedDelete(reason)
+          ? {
+              name: 'delete',
+              ok: true,
+              warn: true,
+              detail: 'This key may not delete. Fine if it is append-only: switch on "Retention is managed by the provider".',
+              raw: reason,
+            }
+          : failed,
+      );
     }
     return { ok: checks.every((c) => c.ok), checks };
   }
@@ -1159,6 +1204,52 @@ export class OffsiteService {
     };
   }
 }
+
+/**
+ * The shell function behind each step of the connection test: rclone with one attempt and short
+ * timeouts, reported as one line with its exit code, how many lines it printed, and its stderr in
+ * base64, so that a long or multi-line message arrives whole.
+ */
+const PROBE_STEP = String.raw`step() {
+  name=$1; cmd=$2; shift 2
+  rclone "$cmd" --retries 1 --low-level-retries 1 --contimeout 10s --timeout 30s "$@" >/tmp/out 2>/tmp/err
+  code=$?
+  if [ -s /tmp/err ]; then said=$(tail -c 16384 /tmp/err | base64 | tr -d '\n'); else said=-; fi
+  printf '${CHECK_PREFIX} %s %s %s %s\n' "$name" "$code" "$(wc -l </tmp/out | tr -d ' ')" "$said"
+  return $code
+}`;
+
+interface ProbeStep {
+  exitCode: number;
+  /** Lines it printed: for `lsd`, the folders there. */
+  lines: number;
+  stderr: string;
+}
+
+/** A step that failed: a plain sentence where there is one, with rclone's reason under it. */
+function failedStep(name: string, step: ProbeStep, ctx: FailureContext): ServerCheck {
+  const reason = rcloneFailure(step.stderr) || `rclone exited ${step.exitCode}`;
+  const plain = explainRcloneFailure(reason, ctx);
+  return plain ? { name, ok: false, detail: plain, raw: reason } : { name, ok: false, detail: reason };
+}
+
+function listCheck(step: ProbeStep, folderMadeOnWrite: boolean, ctx: FailureContext): ServerCheck {
+  // rclone's exit code 3 is "directory not found".
+  if (step.exitCode === 3 && folderMadeOnWrite) return { name: 'list', ok: true, detail: 'Not there yet. The first write makes it.' };
+  if (step.exitCode !== 0) return failedStep('list', step, ctx);
+  const moved = switchedRegion(step.stderr);
+  if (moved) {
+    return {
+      name: 'list',
+      ok: true,
+      warn: true,
+      detail: `The bucket is in ${moved.to}, not ${moved.from}. Set the region to ${moved.to}.`,
+    };
+  }
+  return { name: 'list', ok: true, detail: step.lines === 0 ? 'Empty' : `${step.lines} ${step.lines === 1 ? 'folder' : 'folders'}` };
+}
+
+const notTried = (name: string): ServerCheck => ({ name, ok: false, skipped: true, detail: 'Not tried' });
 
 /**
  * Replace every known credential with a mask, longest first so an overlapping pair cannot

@@ -40,7 +40,7 @@ for a reason; remove one once there is nothing left to watch.
 | [Docker: the firewall backend](#docker-the-firewall-backend) | Medium | 2026-11-03 08:38 UTC | Docker 29.9.2: nftables backend still experimental, iptables the default |
 | [Docker: the build cache and image names, as the nightly clean-up reads them](#docker-the-build-cache-and-image-names-as-the-nightly-clean-up-reads-them) | Medium | 2026-11-28 18:22 UTC | Docker 29.10.1: both prune parameters trim, oldest first; `all` would still remove shared layers first; GC policy and image listing unchanged |
 | [Docker: a CPU cap stays on a running container](#docker-a-cpu-cap-stays-on-a-running-container) | Low | 2026-10-19 16:22 UTC | Open upstream; worked around by a new container |
-| [Docker: a signal counts as stopping a container by hand](#docker-a-signal-counts-as-stopping-a-container-by-hand) | Medium | 2026-11-01 06:30 UTC | Docker 28.1.1: after `docker kill --signal USR1`, a container with `unless-stopped` that exits stays down |
+| [Docker: a signal counts as stopping a container by hand](#docker-a-signal-counts-as-stopping-a-container-by-hand) | Medium | 2026-12-01 08:48 UTC | Unchanged up to Docker 29.10.1: any signal still sets the flag. 29.10.1 fixes `docker-default` denying signals inside a container on Ubuntu hosts that stack its profile, which the reload from inside needs |
 | [Traefik: a router on web beside the HTTPS redirect](#traefik-a-router-on-web-beside-the-https-redirect) | High | 2026-11-24 09:19 UTC | Traefik 3.7.20 and 3.8.0: nothing on entry point redirections, router priorities or the ACME HTTP challenge; engine test not run at this check |
 | [Docker: an image's labels on its container](#docker-an-images-labels-on-its-container) | High | 2026-11-24 09:19 UTC | Docker 29.10.0, Traefik 3.7.20 and 3.8.0: nothing on label inheritance, `exposedByDefault` or the default rule; engine test not run at this check |
 | [Docker: the names in an image archive](#docker-the-names-in-an-image-archive) | Medium | 2026-11-14 20:51 UTC | Docker 28.1.1 and 27.5.1: the classic store reads `manifest.json`, containerd's `index.json`; renamed in both, only the panel's name lands |
@@ -86,6 +86,7 @@ for a reason; remove one once there is nothing left to watch.
 | [MariaDB's keywords and functions, as a trigger's words are read](#mariadbs-keywords-and-functions-as-a-triggers-words-are-read) | Low | 2026-11-24 11:54 UTC | 11.4.13: 699 keywords, 268 functions, as `panel/src/lib/mariadbWords.ts` has them; spatial functions are not among them |
 | [MCP: no way to hand a tool a file](#mcp-no-way-to-hand-a-tool-a-file) | Low | 2026-11-25 18:17 UTC | `io.modelcontextprotocol/files` is a draft extension, last changed 2026-11-09, with no reference implementation and no app known to support it |
 | [CI: the Web FTP scripts' tests, on the site image's Debian](#ci-the-web-ftp-scripts-tests-on-the-site-images-debian) | Low | 2026-11-26 09:05 UTC | WordPress's fpm image and `node:22-trixie` are both Debian 13.8 with GNU coreutils 9.7; `ubuntu-latest` is Ubuntu 26.04, whose `head` is uutils 0.10.0 |
+| [rclone: its words for a failed connection, as the connection test reads them](#rclone-its-words-for-a-failed-connection-as-the-connection-test-reads-them) | Low | 2026-12-01 08:48 UTC | rclone 1.71.2: every message the test explains is worded as expected; `lsd` exits 3 for a missing directory or bucket; the engine test passes |
 | [Vitest: a stopped run and the global setup's teardown](#vitest-a-stopped-run-and-the-global-setups-teardown) | Low | 2026-11-26 13:47 UTC | 5.0.3 and 5.1.2, the latest: Ctrl-C and SIGTERM end `vitest run` with `process.exit()`, which skips the teardown; the `exit` hook deletes the run's temp folder |
 
 ## Traefik: an idle visitor's rate limit refills
@@ -623,10 +624,17 @@ for a reason; remove one once there is nothing left to watch.
 ## Docker: a signal counts as stopping a container by hand
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-01 06:30 UTC. On Docker 28.1.1, a site container with `unless-stopped`
-  stays `exited` after Apache exits if it was sent `docker kill --signal USR1` before, and comes back
-  if the same signal came from `docker exec <c> sh -c 'kill -USR1 1'`. `killWithSignal` in moby's
-  `daemon/kill.go` sets `HasBeenManuallyStopped` for any signal, and only a real start clears it.
+- **Last checked:** 2026-12-01 08:48 UTC. `killWithSignal` in moby's `daemon/kill.go` still sets
+  `HasBeenManuallyStopped` for any signal, and the file has not changed since July 2026. The notes of
+  Docker 29.9.3, 29.10.0 and 29.10.1 say nothing of `unless-stopped` or restart policies. 29.10.1
+  fixes something the reload from inside needs: on Ubuntu hosts where the kernel turns runc's
+  profile change into a stack (`kernel.apparmor_restrict_unprivileged_unconfined=1`, reported on
+  Ubuntu 26.04), `docker-default` denied signals between a container's own processes
+  ([moby/moby#54099](https://github.com/moby/moby/issues/54099)), so `kill -USR1 1` from
+  `docker exec` fails there on older releases. At the check before, on Docker 28.1.1, a site
+  container with `unless-stopped` stayed `exited` after Apache exited if it had been sent
+  `docker kill --signal USR1`, and came back if the same signal came from
+  `docker exec <c> sh -c 'kill -USR1 1'`. Only a real start clears the flag.
 - **The problem:** a signal meant as "reload" also turns the restart policy off, so a container that
   exits, or a server that reboots, leaves it down. Nothing shows until that happens.
 - **What we do about it:** `APACHE_RELOAD_COMMAND` in `panel/src/services/security.ts` signals Apache
@@ -1955,6 +1963,31 @@ for a reason; remove one once there is nothing left to watch.
 - **When it changes:** when the WordPress image moves to another Debian release, move the job to the
   node image of that release (`node:22-<codename>`), in the same pull request as the site image if
   it can be.
+
+## rclone: its words for a failed connection, as the connection test reads them
+
+- **Priority:** Low
+- **Last checked:** 2026-12-01 08:48 UTC. rclone 1.71.2, in the image `rclone/rclone:1.71`. Run
+  against its own S3, SFTP, FTP and WebDAV servers, and against AWS S3 with no valid key, it words
+  every failure as `panel/src/lib/rcloneMessages.ts` reads it. `lsd` exits 3 for a directory or a
+  bucket that is not there. A bucket found in another region is logged as
+  `Switched region to "<to>" from "<from>"`, and the command goes on there. With
+  `RCLONE_CONFIG=/dev/null` it keeps its configuration in memory and no longer says
+  `Config file "/config/rclone/rclone.conf" not found`. The engine test passes.
+- **The problem:** a backup destination's **Test connection** puts rclone's errors in plain words,
+  and its exit codes decide which step runs next. rclone does not promise either.
+- **What we do about it:** `rcloneFailure` and `explainRcloneFailure` match rclone's words. A
+  message they do not know is shown as rclone wrote it, without the log's noise. A server's
+  directory that is not there passes on exit code 3, and a bucket that is not there fails on it.
+  `panel/test/engine/offsiteProbe.test.ts` runs the probe against rclone's own servers and checks
+  what each failure says.
+- **Check:** when the rclone image in `panel/src/config.ts` moves, run
+  `WPL7_ENGINE_TESTS=1 npx vitest run test/engine/offsiteProbe.test.ts` in `panel/`. For the words
+  only AWS gives (a region that does not exist, a refused call, a switched region), read the new
+  release's changelog for the S3 backend.
+- **When it changes:** a reworded message goes into `rcloneMessages.ts` and
+  `panel/test/unit/rcloneMessages.test.ts`, with the words as rclone prints them. Until then the
+  test shows rclone's own message for that failure.
 
 ## Vitest: a stopped run and the global setup's teardown
 

@@ -1311,6 +1311,10 @@ export interface ServerCheck {
    * unlike `ok: false` it does not count against the server as a whole.
    */
   warn?: boolean;
+  /** Not run, because a check before it failed. Comes with `ok: false`. */
+  skipped?: boolean;
+  /** The tool's own message, shown small under `detail` when `detail` puts it in plain words. */
+  raw?: string;
 }
 
 export interface ServerDto {
