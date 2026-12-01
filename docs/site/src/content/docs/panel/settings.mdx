@@ -61,6 +61,11 @@ backups. Both are 0 by default, which deletes nothing. A site can set its own on
 tab, and the card lists the sites that do. [Delete old backups](/docs/backups/delete-old/) says
 which backups this takes.
 
+<Since v="0.6.0" /> With a remote destination, a **Remote copies** column sets the same three for
+the [offsite copies](/docs/backups/offsite/#choose-how-long-copies-are-kept). Empty, shown as
+**Same**, keeps them as long as the server keeps the backup. **Keep backups on the server too** is
+on by default. Switched off, a site backup leaves the server once its copies are done.
+
 <Since v="0.3.0-beta.3" /> **Back up before updates** decides whether an update backs a site up
 first: **Always**, **Ask each time** or **Never**. It is **Ask each time** by default. A site can
 set its own on its **Backups** tab, and the card lists the sites that do. See

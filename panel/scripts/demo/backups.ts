@@ -101,7 +101,6 @@ export function seedBackups(world: TestWorld): void {
       enabled: 1,
       copyTypes: JSON.stringify(['scheduled', 'manual', 'final', 'panel']),
       copyFromTs: ago(40 * DAY),
-      retentionScheduled: 30,
       retentionMode: 'panel',
       encryption: 'crypt',
       cryptPassword: 'demo-crypt-password',

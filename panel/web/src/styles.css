@@ -732,6 +732,8 @@
 @layer components {
   .field-input {
     @apply w-full rounded-lg border border-neutral-300 bg-surface px-3 py-2 text-sm text-neutral-900 focus:border-neutral-500 focus:outline-none;
+    /* A field that cannot be changed looks it, as a stored secret's box beside it does. */
+    @apply disabled:cursor-not-allowed disabled:border-neutral-200 disabled:bg-neutral-50 disabled:text-neutral-500;
   }
 }
 .panel-card {

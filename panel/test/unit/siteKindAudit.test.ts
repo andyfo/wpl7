@@ -69,7 +69,7 @@ const SITE_QUERY_REVIEW: Record<string, Record<string, Verdict>> = {
   'services/alerts.ts': { vulnerabilities: both('alerts are for every site') },
   'services/backup.ts': {
     expire: both("reads each site's own keep period: the backups of either kind are deleted by age"),
-    daysFor: both("one site's own keep period, as expire reaches its backups"),
+    keepDaysOf: both("one site's own keep period, as expire and the remote retention reach its backups"),
   },
   'services/blocklist.ts': { block: NAMES, toDto: NAMES },
   'services/connections.ts': {
@@ -118,7 +118,12 @@ const SITE_QUERY_REVIEW: Record<string, Record<string, Verdict>> = {
     tickUptime: both('external sites are probed directly (checkExternal)'),
     recheck: both('an external site is probed directly (isExternal)'),
   },
-  'services/offsite.ts': { reconcileDestination: both('backups of either kind'), fetchBackup: both('backups of either kind') },
+  'services/offsite.ts': {
+    reconcileDestination: both('backups of either kind'),
+    fetchBackup: both('backups of either kind'),
+    retention: both("the sites' own keep periods, the shortest the remote copies may follow"),
+    takes: both("a backup's site's offsite switch, as the reconciler reads it"),
+  },
   'services/quarantine.ts': { prune: both('quarantined files, which only hosted sites have') },
   'services/security.ts': {
     plan: hosted("s.status === 'running'"),
@@ -228,7 +233,7 @@ const SITE_APP_REVIEW: Record<string, Record<string, AppVerdict>> = {
   'services/siteCaches.ts': { sweepSiteRuntime: apps('a PHP site has runtime files too: the pass-through, its pool, mail-from') },
   'services/reminders.ts': { siteRows: apps('domain and PHP reminders are for PHP sites too') },
   'services/alerts.ts': { vulnerabilities: apps('the WordPress inventory, which has no rows for a PHP site') },
-  'services/backup.ts': { expire: EITHER_BACKUP, daysFor: EITHER_BACKUP },
+  'services/backup.ts': { expire: EITHER_BACKUP, keepDaysOf: EITHER_BACKUP },
   'services/blocklist.ts': { block: APP_NAMES, toDto: APP_NAMES },
   'services/connections.ts': {
     enroll: EXTERNAL_ONLY,
@@ -266,7 +271,7 @@ const SITE_APP_REVIEW: Record<string, Record<string, AppVerdict>> = {
     followUp: SCANNED,
   },
   'services/monitor.ts': { activeSites: apps('a PHP site has an uptime check too'), tickUptime: ANY_SITE, recheck: ANY_SITE },
-  'services/offsite.ts': { reconcileDestination: EITHER_BACKUP, fetchBackup: EITHER_BACKUP },
+  'services/offsite.ts': { reconcileDestination: EITHER_BACKUP, fetchBackup: EITHER_BACKUP, retention: EITHER_BACKUP, takes: EITHER_BACKUP },
   'services/quarantine.ts': { prune: ANY_SITE },
   'services/security.ts': {
     plan: apps('effectivePolicy takes the app, and leaves WordPress\'s rules out for a PHP site'),
@@ -394,8 +399,8 @@ const SITE_IMAGE_REVIEW: Record<string, Record<string, ImageVerdict>> = {
     vulnerabilities: images('the WordPress inventory, which has no rows for a container app'),
   },
   'services/backup.ts': {
-    daysFor: images('backups of every app'),
     expire: images('backups of every app'),
+    keepDaysOf: images('backups of every app'),
   },
   'services/blocklist.ts': {
     block: images('reads names and ids only'),
@@ -464,6 +469,8 @@ const SITE_IMAGE_REVIEW: Record<string, Record<string, ImageVerdict>> = {
   'services/offsite.ts': {
     fetchBackup: images('backups of every app'),
     reconcileDestination: images('backups of every app: an app\'s go offsite too'),
+    retention: images('backups of every app'),
+    takes: images('backups of every app: an app\'s go offsite too'),
   },
   'services/phpReleases.ts': {
     readSitePhp: siteImage('isContainerApp('),

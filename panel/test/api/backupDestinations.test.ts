@@ -119,10 +119,10 @@ describe('backup destinations API', () => {
       method: 'PATCH',
       url: `/api/backup-destinations/${created.id}`,
       headers,
-      payload: { config: { bucket: 'other' }, retentionScheduled: 90 },
+      payload: { config: { bucket: 'other' }, bwlimit: '2M' },
     });
     expect(patched.statusCode).toBe(200);
-    expect(patched.json()).toMatchObject({ retentionScheduled: 90, secretsSet: ['secretAccessKey'] });
+    expect(patched.json()).toMatchObject({ bwlimit: '2M', secretsSet: ['secretAccessKey'] });
     expect(patched.json().config.bucket).toBe('other');
     expect(world.offsite.secretsOf(world.offsite.byId(created.id)).secretAccessKey).toBe('sekrit');
 
@@ -134,6 +134,38 @@ describe('backup destinations API', () => {
       payload: { secrets: { secretAccessKey: '' } },
     });
     expect(cleared.statusCode).toBe(400);
+  });
+
+  it('refuses a count of its own: the remote copies are kept as Settings says', async () => {
+    const { app, headers } = await authedApp();
+    const created = await app.inject({ method: 'POST', url: '/api/backup-destinations', headers, payload: { ...S3, retentionScheduled: 365 } });
+    expect(created.statusCode).toBe(400);
+    expect(created.json().error.message).toMatch(/remoteBackupRetention/);
+
+    const made = (await app.inject({ method: 'POST', url: '/api/backup-destinations', headers, payload: S3 })).json();
+    expect(made).not.toHaveProperty('retentionScheduled');
+    const patched = await app.inject({ method: 'PATCH', url: `/api/backup-destinations/${made.id}`, headers, payload: { retentionScheduled: 90 } });
+    expect(patched.statusCode).toBe(400);
+  });
+
+  it('refuses to move a destination once it holds backups there, and says so in its DTO', async () => {
+    const { app, world, headers } = await authedApp();
+    const created = (await app.inject({ method: 'POST', url: '/api/backup-destinations', headers, payload: S3 })).json();
+    expect(created.locationFixed).toBe(false);
+    // Before anything is written, it moves.
+    const early = await app.inject({ method: 'PATCH', url: `/api/backup-destinations/${created.id}`, headers, payload: { config: { bucket: 'first' } } });
+    expect(early.statusCode, early.body).toBe(200);
+    // A copy written there.
+    const site = world.db.insert(backups).values({ siteSlug: 'alpha', type: 'manual', status: 'complete', path: '/srv/backups/alpha/20260928-120000', createdAt: Date.now() }).returning().get();
+    world.db.insert(backupCopies).values({ backupId: site.id, destinationId: created.id, status: 'complete', remotePath: 'first/x', completedAt: Date.now(), createdAt: Date.now() }).run();
+    const moved = await app.inject({ method: 'PATCH', url: `/api/backup-destinations/${created.id}`, headers, payload: { config: { bucket: 'second' } } });
+    expect(moved.statusCode).toBe(409);
+    expect(moved.json().error.message).toMatch(/where it keeps them cannot change \(Bucket\)/);
+    const listed = (await app.inject({ method: 'GET', url: '/api/backup-destinations', headers })).json();
+    expect(listed.items[0].locationFixed).toBe(true);
+    // Its credentials still change.
+    const rotated = await app.inject({ method: 'PATCH', url: `/api/backup-destinations/${created.id}`, headers, payload: { secrets: { secretAccessKey: 'new' } } });
+    expect(rotated.statusCode, rotated.body).toBe(200);
   });
 
   it('refuses to change the provider of an existing destination', async () => {

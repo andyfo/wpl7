@@ -308,12 +308,13 @@ export class StorageService {
     this.log.info(`Server "${row.name}": backups now stored in ${root}`);
   }
 
-  /** Per-server locations for the Settings hint and the Storage page. */
+  /** Per-server locations for the Settings hint and the Storage page, with the backups on each disk. */
   roots(): { serverId: number; serverName: string; root: string; isDefault: boolean; backups: number }[] {
     const counts = new Map<number, number>(
       this.db
         .select({ serverId: backups.serverId, n: sql<number>`count(*)` })
         .from(backups)
+        .where(eq(backups.filesPresent, 1))
         .groupBy(backups.serverId)
         .all()
         .map((r) => [r.serverId, Number(r.n)] as const),

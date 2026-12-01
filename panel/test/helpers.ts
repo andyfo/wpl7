@@ -646,10 +646,28 @@ export class FakeDocker implements DockerPort {
       fs.cpSync(from('/delta'), from('/var/www/html'), { recursive: true, force: true, preserveTimestamps: true });
       return { stdout: '', stderr: '', exitCode: 0 };
     }
+    // Before `ephemeral`, which tests set to answer the transfers and the checks.
+    if (/\bexec rclone lsf\b/.test(opts.cmd.join(' '))) return this.rcloneListing(opts);
+    if (/\bexec rclone hashsum\b/.test(opts.cmd.join(' '))) return this.rcloneHashsum(opts);
     if (this.ephemeral) return this.ephemeral(opts);
     if (opts.labels?.['wpl7.migration']) return this.migrationResult;
     return this.execQueue.shift() ?? this.execDefault;
   }
+  /**
+   * What an offsite destination's listing answers (OffsiteService.somethingAt): nothing at the path,
+   * unless a test says otherwise. Not from execQueue, whose answers are scripted for the transfers.
+   */
+  rcloneListing: (opts: EphemeralOpts) => RunResult = () => ({ stdout: '', stderr: '', exitCode: 0 });
+  /**
+   * What checking a copy against its own sha256sums answers (OffsiteService.remoteFetchable): every
+   * file listed there and matching, unless a test says otherwise. Whether the copy has a manifest.json
+   * and a sha256sums at all is the listing's to say.
+   */
+  rcloneHashsum: (opts: EphemeralOpts) => RunResult = () => ({
+    stdout: '= db.sql.gz\n= files.tar.gz\n',
+    stderr: 'NOTICE: S3 bucket b: 0 differences found\nNOTICE: S3 bucket b: 2 matching files',
+    exitCode: 0,
+  });
   /**
    * Images Docker no longer has, by id, though containers made from them still run them: what
    * `docker build` leaves on the containerd store when it gives an image's name to a new one.
@@ -1789,7 +1807,7 @@ export async function makeWorld(
   dnsAccount.onChange = () => void traefikDns.kickAll();
   // No settle: the fake relay has logged the test message by the time sendmail returns.
   const mail = new MailService(db, config, servers, settings, log, opts.resolver, dns, 0);
-  const offsite = new OffsiteService(db, config, servers, backup, mail, log);
+  const offsite = new OffsiteService(db, config, servers, backup, mail, log, settings);
   // No host SSH in tests: server 1's own exec port is the panel, which is what a dev-mode
   // (uncontainerized) panel looks like anyway.
   const storage = new StorageService(db, config, servers, backup, log, null);

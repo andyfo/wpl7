@@ -34,10 +34,15 @@ import, and the panel's own. These always stay:
 - Manual backups, and the final backup of a deleted site.
 - The newest backup of each site, deleted sites included, and of the panel.
 - A backup fetched back in the last week.
+- A backup that does not match its remote copy, for a week after the panel finds that.
 
 **Keep last N scheduled backups per site** still applies. A scheduled backup goes as soon as either
-limit says so. A backup with a complete offsite copy only gives up its files on the server, and
-stays listed as **remote only**.
+limit says so.
+
+With a remote destination, the **Remote copies** column beside these sets how long the
+[offsite copies](/docs/backups/offsite/#choose-how-long-copies-are-kept) stay. Left empty, they go
+with the backup. A backup whose copies stay longer gives up only its files on the server, and is
+listed as **remote only**.
 
 ## Keep one site's backups for a different time
 
@@ -50,7 +55,8 @@ stays listed as **remote only**.
 | **Custom** | A number of days for this site. Enter it and choose **Save**. |
 
 **Settings → Backups** lists the sites with their own. Deleting a site removes its setting, so the
-backups it leaves behind follow the panel's.
+backups it leaves behind follow the panel's. The site's remote copies follow its keep period too,
+unless the **Remote copies** column sets one of its own.
 
 ## Delete old backups now
 
@@ -75,8 +81,8 @@ again as it goes: if a site's newest was deleted meanwhile, the next newest stay
 
 ## Limits
 
-- The keep period deletes what is on the servers. Offsite copies follow each destination's own
-  retention, which counts scheduled backups and panel snapshots only.
+- A number in the **Remote copies** column applies to every site's copies. A site's own keep period
+  then applies to its backups on the server only.
 - A site's own keep period cannot keep scheduled backups past **Keep last N scheduled backups per
   site**.
 - One deletion takes at most 5,000 backups. **Delete old backups** asks for fewer when more match.

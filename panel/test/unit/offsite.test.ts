@@ -1,11 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import {
   backupCopies,
   backupDestinations,
   backups,
+  jobLogs,
   jobs,
   sites,
   type BackupDestinationRow,
@@ -14,7 +15,9 @@ import {
 } from '../../src/db/schema.js';
 import { hostExec } from '../../src/lib/exec.js';
 import { JobContext } from '../../src/jobs/context.js';
-import { panelSnapshot } from '../../src/jobs/handlers/offsite.js';
+import { backupOffsite, backupOffsitePurge, panelSnapshot } from '../../src/jobs/handlers/offsite.js';
+import type { RemoteRetention } from '../../src/services/offsite.js';
+import { runHousekeeping } from '../../src/services/housekeeping.js';
 import type { EphemeralOpts, RunResult } from '../../src/services/docker.js';
 import { sitePaths } from '../../src/services/siteSpec.js';
 import { makeWorld, type TestWorld } from '../helpers.js';
@@ -54,6 +57,13 @@ const addDestination = (w: TestWorld, patch: Partial<Parameters<TestWorld['offsi
     secrets: { secretAccessKey: 'sekrit' },
     ...patch,
   });
+
+/** A remote retention of the newest `count` per site - the server's own, unless `ofCopies` - and none by age. */
+const keepCopies = (count: number, ofCopies = false): RemoteRetention => ({ count, countIsServers: !ofCopies, daysFor: () => 0, shortestDays: Infinity });
+/** One of every backup's days old, and no count. */
+const keepDays = (days: number): RemoteRetention => ({ count: 0, countIsServers: true, daysFor: () => days, shortestDays: days });
+
+const DAY = 24 * 3600_000;
 
 const copiesOf = (w: TestWorld, backupId: number) =>
   w.db.select().from(backupCopies).where(eq(backupCopies.backupId, backupId)).all();
@@ -158,9 +168,17 @@ describe('uploading', () => {
     const { w, backup } = await uploadWorld();
     await w.offsite.uploadBackup(backup.id);
 
+    // What is at the copy's path already (nothing, here); the files but manifest.json, then
+    // manifest.json where there is none; then the check and the size.
     const calls = rcloneCalls(w);
-    expect(calls.map((c) => /exec rclone (\w+)/.exec(c.argv)?.[1])).toEqual(['copy', 'check', 'size']);
-    const copy = calls[0]!;
+    expect(calls.map((c) => /exec rclone (\w+)/.exec(c.argv)?.[1])).toEqual(['lsf', 'copy', 'copy', 'check', 'size']);
+    expect(calls[0]!.argv).toContain(`lsf DEST:b/panel.example.com/demo/${path.basename(backup.path)}`);
+    expect(calls[1]!.argv).toContain('--exclude /manifest.json');
+    expect(calls[1]!.argv).not.toContain('--ignore-existing');
+    expect(calls[2]!.argv).toContain('--ignore-existing --include /manifest.json');
+    // Nothing was there, and the files stay on the server: rclone's own check is enough.
+    expect(calls[3]!.argv).not.toContain('--download');
+    const copy = calls[1]!;
     expect(copy.opts.image).toBe(w.config.rcloneImage);
     expect(copy.opts.entrypoint).toEqual(['/bin/sh']);
     expect(copy.opts.binds).toEqual([`${backup.path}:/data:ro`]);
@@ -172,8 +190,21 @@ describe('uploading', () => {
     expect(copy.argv).toContain('DEST:b/panel.example.com/demo/');
     expect(copy.argv).toContain('--stats-one-line');
     // Verified, not merely uploaded.
-    expect(calls[1]!.argv).toContain('check /data DEST:');
-    expect(calls[1]!.argv).toContain('--one-way');
+    expect(calls[3]!.argv).toContain('check /data DEST:');
+    expect(calls[3]!.argv).toContain('--one-way');
+  });
+
+  it('completes a verified copy whose size the container runner could not read', async () => {
+    const { w, backup } = await uploadWorld();
+    const runEphemeral = w.docker.runEphemeral.bind(w.docker);
+    w.docker.runEphemeral = async (opts: EphemeralOpts) => {
+      if (opts.cmd.join(' ').includes('exec rclone size ')) throw new Error('(HTTP code 500) server error - request timed out');
+      return runEphemeral(opts);
+    };
+    await w.offsite.uploadBackup(backup.id);
+    const copy = copiesOf(w, backup.id)[0]!;
+    expect(copy.status).toBe('complete');
+    expect(copy.sizeBytes).toBeNull();
   });
 
   it('marks the copy complete and stamps the destination', async () => {
@@ -237,15 +268,16 @@ describe('uploading', () => {
     const backup = await w.core.backup.create(site, 'scheduled', {});
     w.offsite.tick();
 
-    // First destination's three commands succeed, the second's copy fails.
+    // First destination's four commands succeed, the second's copy fails.
     w.docker.execQueue.push(
+      { stdout: '', stderr: '', exitCode: 0 },
       { stdout: '', stderr: '', exitCode: 0 },
       { stdout: '', stderr: '', exitCode: 0 },
       { stdout: '{"bytes":10}', stderr: '', exitCode: 0 },
       { stdout: '', stderr: 'no route to host', exitCode: 1 },
     );
     const result = await w.offsite.uploadBackup(backup.id);
-    expect(result).toEqual({ ok: 1, failed: 1 });
+    expect(result).toMatchObject({ ok: 1, failed: 1 });
     expect(copiesOf(w, backup.id).map((c) => c.status).sort()).toEqual(['complete', 'failed']);
 
     // Both failing is a failed job: this backup is nowhere.
@@ -257,7 +289,7 @@ describe('uploading', () => {
   it('stops gracefully when the backup is deleted mid-flight', async () => {
     const { w, backup } = await uploadWorld();
     w.db.delete(backups).where(eq(backups.id, backup.id)).run();
-    await expect(w.offsite.uploadBackup(backup.id)).resolves.toEqual({ ok: 0, failed: 0 });
+    await expect(w.offsite.uploadBackup(backup.id)).resolves.toMatchObject({ ok: 0, failed: 0 });
   });
 });
 
@@ -354,15 +386,17 @@ describe('retention and deletion', () => {
   it('offsite retention purges the oldest extras, per site', async () => {
     const w = await makeWorld({ exec: hostExec });
     const site = makeSite(w);
-    const dest = addDestination(w, { retentionScheduled: 2 });
+    const dest = addDestination(w);
     const made: BackupRow[] = [];
     for (let i = 0; i < 4; i++) {
       made.push(await w.core.backup.create(site, 'scheduled', {}));
       await new Promise((r) => setTimeout(r, 5));
     }
     for (const b of made) seedCompleteCopy(w, b, dest, b.createdAt);
+    // Past the server's retention: the files went, the copies are what is left.
+    for (const b of made.slice(0, 2)) await w.core.backup.removeLocalFiles(b);
 
-    expect(await w.offsite.applyRetention()).toBe(2);
+    expect(await w.offsite.applyRetention(keepCopies(2))).toBe(2);
     const purges = rcloneCalls(w).filter((c) => c.argv.includes(' purge '));
     expect(purges).toHaveLength(2);
     // The two oldest go; the two newest stay.
@@ -377,12 +411,13 @@ describe('retention and deletion', () => {
   it('never deletes anything at a destination whose provider owns retention', async () => {
     const w = await makeWorld({ exec: hostExec });
     const site = makeSite(w);
-    const dest = addDestination(w, { retentionScheduled: 1, retentionMode: 'external' });
+    const dest = addDestination(w, { retentionMode: 'external' });
     for (let i = 0; i < 3; i++) {
       seedCompleteCopy(w, await w.core.backup.create(site, 'scheduled', {}), dest);
       await new Promise((r) => setTimeout(r, 5));
     }
-    expect(await w.offsite.applyRetention()).toBe(0);
+    for (const b of w.db.select().from(backups).all()) await w.core.backup.removeLocalFiles(b);
+    expect(await w.offsite.applyRetention({ count: 1, countIsServers: false, daysFor: () => 1, shortestDays: 1 }, undefined, Date.now() + 10 * DAY)).toBe(0);
     expect(rcloneCalls(w).filter((c) => c.argv.includes(' purge '))).toHaveLength(0);
     expect(w.db.select().from(backupCopies).all()).toHaveLength(3);
   });
@@ -435,6 +470,1445 @@ describe('retention and deletion', () => {
     await w.offsite.purgeCopies([copy]);
     expect(w.offsite.dropEmptyBackups()).toBe(1);
     expect(w.db.select().from(backups).all()).toHaveLength(0);
+  });
+});
+
+describe('remote retention', () => {
+  /** A copy of `backup` at `dest`, complete unless `patch` says otherwise. */
+  const copyAt = (w: TestWorld, backup: BackupRow, dest: BackupDestinationRow, patch: Partial<typeof backupCopies.$inferInsert> = {}) =>
+    w.db
+      .insert(backupCopies)
+      .values({
+        backupId: backup.id,
+        destinationId: dest.id,
+        status: 'complete',
+        remotePath: `b/panel.example.com/${backup.siteSlug}/${path.basename(backup.path)}`,
+        completedAt: backup.createdAt,
+        createdAt: backup.createdAt,
+        ...patch,
+      })
+      .returning()
+      .get();
+  /** `n` backups of the site, oldest first, the oldest `n` days old, a day apart. */
+  const dailyBackups = async (w: TestWorld, site: SiteRow, n: number, type: 'scheduled' | 'manual' = 'scheduled') => {
+    const made: BackupRow[] = [];
+    for (let i = 0; i < n; i++) {
+      const b = await w.core.backup.create(site, type, {});
+      const createdAt = Date.now() - (n - i) * DAY;
+      w.db.update(backups).set({ createdAt }).where(eq(backups.id, b.id)).run();
+      made.push({ ...b, createdAt });
+    }
+    return made;
+  };
+  /** As the server's retention leaves a backup it took the files of: listed as remote only. */
+  const offServer = async (w: TestWorld, ...made: BackupRow[]) => {
+    for (const b of made) await w.core.backup.removeLocalFiles(b);
+  };
+  const copiedIds = (w: TestWorld) => w.db.select().from(backupCopies).all().map((c) => c.backupId).sort((a, b) => a - b);
+  const rowIds = (w: TestWorld) => w.db.select().from(backups).all().map((r) => r.id).sort((a, b) => a - b);
+
+  it("purges the copies of backups past their site's newest N, only once the files have left the server", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    const dest = addDestination(w);
+    const [b1, b2, b3, b4] = await dailyBackups(w, site, 4);
+    for (const b of [b1!, b2!, b3!, b4!]) copyAt(w, b, dest);
+    await offServer(w, b1!, b2!);
+
+    // b3 is past the newest 1 as well, but still on its server: its copy stays, and is not made again.
+    expect(await w.offsite.applyRetention(keepCopies(1))).toBe(2);
+    expect(copiedIds(w)).toEqual([b3!.id, b4!.id]);
+    // The two remote only ones are gone with their last copy.
+    expect(rowIds(w)).toEqual([b3!.id, b4!.id]);
+    expect(w.offsite.tick().created).toBe(0);
+  });
+
+  it('keeps the newest copy each site has at a destination, a deleted site\'s too', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const old = makeSite(w, 'shop');
+    const dest = addDestination(w);
+    const [o1, o2] = await dailyBackups(w, old, 2);
+    copyAt(w, o1!, dest);
+    copyAt(w, o2!, dest);
+    await offServer(w, o1!, o2!);
+    // The site is deleted, and a new one takes its name and two backups of its own.
+    w.db.delete(sites).where(eq(sites.id, old.id)).run();
+    const site = makeSite(w, 'shop');
+    const [n1, n2] = await dailyBackups(w, site, 2);
+    copyAt(w, n1!, dest);
+    copyAt(w, n2!, dest);
+
+    expect(await w.offsite.applyRetention(keepCopies(2))).toBe(1);
+    expect(copiedIds(w)).toEqual([o2!.id, n1!.id, n2!.id]);
+  });
+
+  it('purges copies past their keep period, but for the newest complete one of each site there', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    const dest = addDestination(w);
+    const [b1, b2, b3] = await dailyBackups(w, site, 3);
+    copyAt(w, b1!, dest);
+    copyAt(w, b2!, dest);
+    copyAt(w, b3!, dest, { status: 'failed', nextAttemptAt: null });
+    await offServer(w, b1!, b2!, b3!);
+
+    expect(await w.offsite.applyRetention(keepDays(0.5))).toBe(1);
+    expect(w.db.select().from(backupCopies).where(eq(backupCopies.status, 'complete')).all().map((c) => c.backupId)).toEqual([b2!.id]);
+  });
+
+  it("keeps manual and final backups' copies, whatever their age", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    const dest = addDestination(w);
+    const [manual] = await dailyBackups(w, site, 1, 'manual');
+    const [, newer] = await dailyBackups(w, site, 2);
+    copyAt(w, manual!, dest);
+    copyAt(w, newer!, dest);
+    await offServer(w, manual!);
+    expect(await w.offsite.applyRetention({ count: 1, countIsServers: true, daysFor: () => 0.5, shortestDays: 0.5 })).toBe(0);
+    expect(copiedIds(w)).toEqual([manual!.id, newer!.id].sort((a, b) => a - b));
+  });
+
+  it("counts a destination's own copies when the count is the remote copies' own, a paused one's included", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    const paused = addDestination(w);
+    const old = await dailyBackups(w, site, 6);
+    // The three oldest reached it and left the server; it was paused before the three newest.
+    for (const b of old.slice(0, 3)) copyAt(w, b, paused);
+    await offServer(w, ...old.slice(0, 3));
+    w.offsite.update(paused.id, { enabled: false });
+
+    // Its newest 3 are those three: as a destination's own count of 3 kept them before.
+    expect(await w.offsite.applyRetention(keepCopies(3, true))).toBe(0);
+    // As on the server, the site's newest 3 backups are the ones it does not have: all but its newest copy go.
+    expect(await w.offsite.applyRetention(keepCopies(3))).toBe(2);
+    expect(copiedIds(w)).toEqual([old[2]!.id]);
+  });
+
+  it('leaves a copy alone once its destination is switched to the provider managing retention', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    const dest = addDestination(w);
+    const [b1, b2] = await dailyBackups(w, site, 2);
+    copyAt(w, b1!, dest);
+    copyAt(w, b2!, dest);
+    await offServer(w, b1!, b2!);
+    // Switched while the run is going, here as the first copy is reached.
+    const policy: RemoteRetention = {
+      count: 0,
+      countIsServers: true,
+      shortestDays: 0.5,
+      daysFor: () => {
+        w.offsite.update(dest.id, { retentionMode: 'external' });
+        return 0.5;
+      },
+    };
+    expect(await w.offsite.applyRetention(policy)).toBe(0);
+    // The panel still knows where both are: Fetch back works.
+    expect(copiedIds(w)).toEqual([b1!.id, b2!.id]);
+    expect(rowIds(w)).toEqual([b1!.id, b2!.id]);
+  });
+
+  it('leaves a copy alone while it is fetched back, or its backup is being deleted', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    const dest = addDestination(w);
+    const [b1, b2, b3] = await dailyBackups(w, site, 3);
+    for (const b of [b1!, b2!, b3!]) copyAt(w, b, dest);
+    await offServer(w, b1!, b2!);
+    w.worker.enqueue('backup.fetch', { backupId: b1!.id, destinationId: dest.id }, undefined, { lane: 'offsite:1' });
+    w.worker.enqueue('backup.delete', { backupIds: [b2!.id] }, undefined, { lane: 'backup-delete' });
+
+    expect(await w.offsite.applyRetention(keepCopies(1))).toBe(0);
+    expect(copiedIds(w)).toEqual([b1!.id, b2!.id, b3!.id]);
+  });
+});
+
+describe('Settings -> Backups, for the remote copies', () => {
+  const log = { info: () => undefined, warn: () => undefined };
+  const copyAt = (w: TestWorld, backup: BackupRow, dest: BackupDestinationRow, status = 'complete') =>
+    w.db
+      .insert(backupCopies)
+      .values({
+        backupId: backup.id,
+        destinationId: dest.id,
+        status,
+        remotePath: `b/panel.example.com/${backup.siteSlug}/${path.basename(backup.path)}`,
+        completedAt: status === 'complete' ? Date.now() : null,
+        createdAt: Date.now(),
+      })
+      .returning()
+      .get();
+  const fourCopied = async (w: TestWorld) => {
+    const site = makeSite(w);
+    const dest = addDestination(w);
+    const made: BackupRow[] = [];
+    for (let i = 0; i < 4; i++) {
+      made.push(await w.core.backup.create(site, 'scheduled', {}));
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    for (const b of made) copyAt(w, b, dest);
+    return { site, dest, made };
+  };
+  const rowOf = (w: TestWorld, id: number) => w.db.select().from(backups).where(eq(backups.id, id)).get();
+  const removeOnce = (w: TestWorld, id: number) => w.offsite.removeLocalOnceCopied(id);
+
+  it('keeps remote copies as on the server when nothing is set: no backup is left remote only', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const { made } = await fourCopied(w);
+    w.deps.settings.update({ backupRetention: 2 });
+
+    await runHousekeeping(w.core, log);
+    expect(w.db.select().from(backups).all().map((r) => [r.id, r.filesPresent])).toEqual([
+      [made[2]!.id, 1],
+      [made[3]!.id, 1],
+    ]);
+    expect(w.db.select().from(backupCopies).all().map((c) => c.backupId).sort((a, b) => a - b)).toEqual([made[2]!.id, made[3]!.id]);
+  });
+
+  it('keeps them for longer when the remote copies have a count of their own', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const { made } = await fourCopied(w);
+    w.deps.settings.update({ backupRetention: 2, remoteBackupRetention: 3 });
+
+    await runHousekeeping(w.core, log);
+    expect(rowOf(w, made[0]!.id)).toBeUndefined();
+    expect(rowOf(w, made[1]!.id)!.filesPresent).toBe(0); // remote only
+    expect(rowOf(w, made[2]!.id)!.filesPresent).toBe(1);
+    expect(w.db.select().from(backupCopies).all()).toHaveLength(3);
+  });
+
+  it('keeps a copy while its backup is on the server, however short the remote values', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const { made } = await fourCopied(w);
+    w.deps.settings.update({ backupRetention: 10, remoteBackupRetention: 1 });
+
+    expect((await runHousekeeping(w.core, log)).offsiteCopiesPurged).toBe(0);
+    expect(w.db.select().from(backupCopies).all()).toHaveLength(4);
+    // And nothing to make again the next minute.
+    expect(w.offsite.tick().created).toBe(0);
+    expect(made.map((b) => rowOf(w, b.id)!.filesPresent)).toEqual([1, 1, 1, 1]);
+  });
+
+  it("follows a site's own keep period, unless the remote copies have one of their own", async () => {
+    for (const remoteBackupKeepDays of [null, 30]) {
+      const w = await makeWorld({ exec: hostExec });
+      const site = makeSite(w);
+      const dest = addDestination(w);
+      const old = await w.core.backup.create(site, 'scheduled', {});
+      w.db.update(backups).set({ createdAt: Date.now() - 10 * DAY }).where(eq(backups.id, old.id)).run();
+      const newest = await w.core.backup.create(site, 'scheduled', {});
+      copyAt(w, old, dest);
+      copyAt(w, newest, dest);
+      w.db.update(sites).set({ backupKeepDays: 7 }).where(eq(sites.id, site.id)).run();
+      w.deps.settings.update({ backupKeepDays: 60, remoteBackupKeepDays });
+
+      await runHousekeeping(w.core, log);
+      // Past the site's 7 days on the server either way; at the destination, gone with it, or kept
+      // for the remote copies' own 30 days.
+      if (remoteBackupKeepDays === null) expect(rowOf(w, old.id)).toBeUndefined();
+      else expect(rowOf(w, old.id)!.filesPresent).toBe(0);
+      expect(rowOf(w, newest.id)!.filesPresent).toBe(1);
+    }
+  });
+
+  it('keeps the files after the upload by default, and removes them once copied with the switch off', async () => {
+    for (const keepLocal of [true, false]) {
+      const w = await makeWorld({ exec: hostExec });
+      const site = makeSite(w);
+      addDestination(w);
+      const backup = await w.core.backup.create(site, 'scheduled', {});
+      if (!keepLocal) w.deps.settings.update({ backupKeepLocal: false });
+      w.offsite.tick();
+      const job = w.db.select().from(jobs).where(eq(jobs.type, 'backup.offsite')).get()!;
+
+      await backupOffsite(new JobContext(job.id, { backupId: backup.id }, w.db) as never, w.core);
+      expect(copiesOf(w, backup.id)[0]!.status).toBe('complete');
+      expect(rowOf(w, backup.id)!.filesPresent).toBe(keepLocal ? 1 : 0);
+      expect(fs.existsSync(backup.path)).toBe(keepLocal);
+    }
+  });
+
+  it('removes them only once every copy is done, and not during a download or after a fetch back', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const site = makeSite(w);
+    const one = addDestination(w);
+    const two = addDestination(w, { name: 'second' });
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    await w.core.backup.create(site, 'scheduled', {}); // a newer one: this is not the site's newest
+    copyAt(w, backup, one);
+    const second = copyAt(w, backup, two, 'pending');
+
+    for (const patch of [{ status: 'pending' }, { status: 'failed', nextAttemptAt: Date.now() + 60_000 }, { status: 'failed', nextAttemptAt: null }]) {
+      w.db.update(backupCopies).set(patch).where(eq(backupCopies.id, second.id)).run();
+      expect(await removeOnce(w, backup.id)).toBe(false);
+    }
+    w.db.update(backupCopies).set({ status: 'complete', nextAttemptAt: null }).where(eq(backupCopies.id, second.id)).run();
+    const reading = w.core.backup.startReading(backup.id);
+    expect(await removeOnce(w, backup.id)).toBe(false);
+    reading();
+    w.db
+      .insert(jobs)
+      .values({ type: 'backup.fetch', payload: JSON.stringify({ backupId: backup.id, destinationId: one.id }), status: 'succeeded', createdAt: Date.now(), finishedAt: Date.now() })
+      .run();
+    expect(await removeOnce(w, backup.id)).toBe(false);
+    expect(fs.existsSync(backup.path)).toBe(true);
+
+    w.db.delete(jobs).where(eq(jobs.type, 'backup.fetch')).run();
+    expect(await removeOnce(w, backup.id)).toBe(true);
+    expect(fs.existsSync(backup.path)).toBe(false);
+  });
+
+  it('waits for a destination that takes the backup and has no copy of it yet', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const site = makeSite(w);
+    const one = addDestination(w);
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    await w.core.backup.create(site, 'scheduled', {});
+    copyAt(w, backup, one);
+    // Added since, to copy every backup there is: its turn comes first.
+    const added = addDestination(w, { name: 'added', backfill: 'all' });
+    expect(await removeOnce(w, backup.id)).toBe(false);
+    // Paused, it takes nothing.
+    w.offsite.update(added.id, { enabled: false });
+    expect(await removeOnce(w, backup.id)).toBe(true);
+  });
+
+  it("keeps the panel's snapshots, and a site's newest when its only copies are where the provider decides", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const dest = addDestination(w, { retentionMode: 'external' });
+    const job = w.worker.enqueue('panel.snapshot', {}, undefined, { serverId: 1 });
+    await panelSnapshot(new JobContext(job.id, {}, w.db) as never, w.core);
+    const snapshot = w.db.select().from(backups).where(eq(backups.type, 'panel')).get()!;
+    w.db.delete(backupCopies).run(); // the snapshot's own kick made a pending one
+    copyAt(w, snapshot, dest);
+    expect(await removeOnce(w, snapshot.id)).toBe(false);
+
+    const site = makeSite(w);
+    const first = await w.core.backup.create(site, 'scheduled', {});
+    copyAt(w, first, dest);
+    expect(await removeOnce(w, first.id)).toBe(false);
+    await w.core.backup.create(site, 'scheduled', {});
+    expect(await removeOnce(w, first.id)).toBe(true);
+  });
+
+  it('queues the ones copied before the switch went off, one at a time per server, in a lane of their own', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const { made } = await fourCopied(w);
+    const waiting = await w.core.backup.create(w.db.select().from(sites).get()!, 'scheduled', {});
+    w.offsite.tick(); // a pending copy for the newest, and its upload
+    w.db.delete(jobs).run();
+    w.deps.settings.update({ backupKeepLocal: false });
+
+    const leavingJobs = () => w.db.select().from(jobs).where(and(eq(jobs.type, 'backup.offsite'), eq(jobs.status, 'queued'))).all().filter((j) => JSON.parse(j.payload).leaveServer);
+    for (let round = 0; round < 4; round++) {
+      w.offsite.tick();
+      w.offsite.tick(); // nothing more while one is queued
+      const queued = leavingJobs();
+      expect(queued).toHaveLength(1);
+      expect(queued[0]!.lane).toBe('offsite-leave:1');
+      await backupOffsite(new JobContext(queued[0]!.id, JSON.parse(queued[0]!.payload), w.db) as never, w.core);
+      w.db.update(jobs).set({ status: 'succeeded' }).where(eq(jobs.id, queued[0]!.id)).run();
+    }
+    expect(made.map((b) => rowOf(w, b.id)!.filesPresent)).toEqual([0, 0, 0, 0]);
+    expect(rowOf(w, waiting.id)!.filesPresent).toBe(1);
+    // One compare each, before its files went.
+    expect(rcloneCalls(w).filter((c) => / check /.test(c.argv))).toHaveLength(4);
+    w.offsite.tick();
+    expect(leavingJobs()).toHaveLength(0);
+  });
+
+  it('keeps the files when the destination whose copy compared is being removed meanwhile', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { dest, made } = await fourCopied(w);
+    const other = addDestination(w, { name: 'other' });
+    copyAt(w, made[0]!, other);
+    // The compare is of the first destination's copy; its removal is asked for while it runs.
+    w.docker.ephemeral = (opts) => {
+      if (opts.cmd.join(' ').includes(' check ')) w.worker.enqueue('backup.offsitePurge', { destinationId: dest.id }, undefined, { lane: 'offsite:1' });
+      return { stdout: '', stderr: '', exitCode: 0 };
+    };
+    expect(await removeOnce(w, made[0]!.id)).toBe(false);
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+  });
+
+  it('removes nothing once the job is canceled, or past its deadline, during the compare', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { made } = await fourCopied(w);
+    const job = w.worker.enqueue('backup.offsite', { backupId: made[0]!.id, leaveServer: true }, undefined, { lane: 'offsite-leave:1' });
+    const ctx = new JobContext(job.id, { backupId: made[0]!.id, leaveServer: true }, w.db);
+    w.docker.ephemeral = (opts) => {
+      if (opts.cmd.join(' ').includes(' check ')) ctx.cancelRequested = true;
+      return { stdout: '', stderr: '', exitCode: 0 };
+    };
+    await expect(backupOffsite(ctx as never, w.core)).rejects.toThrow();
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+  });
+
+  it("reads an encrypted copy back when cryptcheck could not compare an object's hash", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const site = makeSite(w);
+    addDestination(w, { encryption: 'crypt' });
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    w.docker.ephemeral = (opts) =>
+      opts.cmd.join(' ').includes(' cryptcheck ')
+        ? { stdout: '', stderr: 'NOTICE: Encrypted drive: 0 differences found\nNOTICE: Encrypted drive: 1 hashes could not be checked', exitCode: 0 }
+        : { stdout: '', stderr: '', exitCode: 0 };
+    w.offsite.tick();
+    await w.offsite.uploadBackup(backup.id);
+    expect(rcloneCalls(w).some((c) => / check .*--download/.test(c.argv))).toBe(true);
+  });
+
+  /** What rclone check says of a copy with one file missing at the destination. */
+  const missingFile = { stdout: '', stderr: 'ERROR : db.sql.gz: file not in S3 bucket b\nNOTICE: S3 bucket b: 1 files missing\nNOTICE: S3 bucket b: 1 differences found', exitCode: 1 };
+  const ok = { stdout: '', stderr: '', exitCode: 0 };
+  /** What is at the path of a whole copy: what Fetch back needs, all of it there. */
+  const listsWhole = () => ({ stdout: 'db.sql.gz\nfiles.tar.gz\nmanifest.json\nsha256sums\n', stderr: '', exitCode: 0 });
+  /** rclone as it answers a copy whose data differs from the files and whose manifest.json does not. */
+  const dataDiffers = (opts: EphemeralOpts) => {
+    const argv = opts.cmd.join(' ');
+    return argv.includes(' check ') && !argv.includes('/manifest.json') ? missingFile : ok;
+  };
+
+  it('keeps the files of a backup copied earlier whose copy differs, and copies it again in full', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { made } = await fourCopied(w);
+    w.docker.ephemeral = dataDiffers;
+
+    expect(await removeOnce(w, made[0]!.id)).toBe(false);
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+    const copy = copiesOf(w, made[0]!.id)[0]!;
+    expect(copy.status).toBe('failed');
+    expect(copy.nextAttemptAt).toBeGreaterThan(Date.now());
+    expect(copy.error).toMatch(/^Differs from the backup/);
+
+    // Its files still match their checksums: the retry sends every one of them again.
+    w.docker.ephemeral = null;
+    w.db.update(backupCopies).set({ nextAttemptAt: 1 }).where(eq(backupCopies.id, copy.id)).run();
+    await w.offsite.uploadBackup(made[0]!.id);
+    const sends = rcloneCalls(w).filter((c) => /exec rclone copy /.test(c.argv) && !c.argv.includes('--ignore-existing'));
+    expect(sends.at(-1)!.argv).toContain('--ignore-times');
+    expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
+  });
+
+  it('keeps the files through retention while a copy found different waits for its next comparison', async () => {
+    // The server keeps 1. The copy's archive is damaged; sha256sums cannot be read for a moment.
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false, backupRetention: 1 });
+    const { made } = await fourCopied(w);
+    w.docker.ephemeral = dataDiffers;
+    const files = w.servers.handleFor(1).files;
+    const readFile = files.readFile.bind(files);
+    let resets = 1;
+    files.readFile = async (p: string, ...rest: unknown[]) => {
+      if (p.endsWith('sha256sums') && resets-- > 0) throw new Error('read ECONNRESET');
+      return (readFile as (p: string, ...r: unknown[]) => Promise<string>)(p, ...rest);
+    };
+    expect(await removeOnce(w, made[0]!.id)).toBe(false);
+    // No longer a copy retention can lean on: failed, with a retry, its retries afresh.
+    const copy = copiesOf(w, made[0]!.id)[0]!;
+    expect(copy.status).toBe('failed');
+    expect(copy.error).toMatch(/^Differs from the backup/);
+    expect(copy.attempts).toBe(1);
+    expect(copy.nextAttemptAt).toBeGreaterThan(Date.now());
+    expect(w.core.backup.isHeld(rowOf(w, made[0]!.id)!)).toBe(false);
+
+    // Retention runs before the retry: the files stay.
+    w.docker.ephemeral = null;
+    await runHousekeeping(w.core, log);
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+    expect(fs.existsSync(path.join(made[0]!.path, 'files.tar.gz'))).toBe(true);
+
+    // The retry vouches for the files - readable now -, resends every one of them, and the copy is whole.
+    w.db.update(backupCopies).set({ nextAttemptAt: 1 }).where(eq(backupCopies.id, copy.id)).run();
+    await w.offsite.uploadBackup(made[0]!.id);
+    const sends = rcloneCalls(w).filter((c) => /exec rclone copy /.test(c.argv) && !c.argv.includes('--include /manifest.json'));
+    expect(sends.at(-1)!.argv).toContain('--ignore-times');
+    expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
+  });
+
+  it("keeps the files through retention when a copy found different has a manifest.json that cannot be checked", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false, backupRetention: 1 });
+    const { made } = await fourCopied(w);
+    w.docker.ephemeral = (opts) => {
+      const argv = opts.cmd.join(' ');
+      if (!argv.includes(' check ')) return ok;
+      return argv.includes('--include /manifest.json') ? { stdout: '', stderr: 'dial tcp: i/o timeout', exitCode: 1 } : missingFile;
+    };
+    expect(await removeOnce(w, made[0]!.id)).toBe(false);
+    const copy = copiesOf(w, made[0]!.id)[0]!;
+    expect(copy.status).toBe('failed');
+    // Not a confirmed difference in the data: its retry sends only what is not there whole.
+    expect(copy.error).not.toMatch(/^Differs from the backup/);
+    expect(copy.nextAttemptAt).toBeGreaterThan(Date.now());
+    w.docker.ephemeral = null;
+    await runHousekeeping(w.core, log);
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+  });
+
+  it("takes this copy's own differing sha256sums for damage it repairs, not for another backup", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const { made } = await fourCopied(w);
+    // Found different, and marked for a repair: the copy had compared before.
+    w.db
+      .update(backupCopies)
+      .set({ status: 'failed', nextAttemptAt: 1, error: 'Differs from the backup at "bucket": 1 file(s) differ or are missing' })
+      .where(eq(backupCopies.backupId, made[0]!.id))
+      .run();
+    w.docker.rcloneListing = () => ({ stdout: 'files.tar.gz\nmanifest.json\nsha256sums\n', stderr: '', exitCode: 0 });
+    // Its sha256sums there differs from the server's; its manifest.json does not.
+    w.docker.ephemeral = (opts) =>
+      opts.cmd.join(' ').includes(' check ') && opts.cmd.join(' ').includes('--include /sha256sums')
+        ? { stdout: '', stderr: 'NOTICE: S3 bucket b: 1 differences found', exitCode: 1 }
+        : ok;
+    await w.offsite.uploadBackup(made[0]!.id);
+    const copy = copiesOf(w, made[0]!.id)[0]!;
+    expect(copy.status).toBe('complete');
+    expect(copy.error).toBeNull();
+    // Never asked: this copy's sha256sums is put right with the files, which the checksums vouch for.
+    expect(rcloneCalls(w).filter((c) => c.argv.includes('--include /sha256sums'))).toHaveLength(0);
+    expect(rcloneCalls(w).filter((c) => /exec rclone copy /.test(c.argv) && c.argv.includes('--ignore-times'))).toHaveLength(1);
+  });
+
+  it('keeps a copy that had compared complete, and fetchable, when its retry finds the files cannot be vouched for or the manifests differ', async () => {
+    for (const problem of ['damaged files', 'manifests differ'] as const) {
+      const w = await makeWorld({ exec: hostExec });
+      const { made } = await fourCopied(w);
+      w.db
+        .update(backupCopies)
+        .set({ status: 'failed', nextAttemptAt: 1, error: 'Differs from the backup at "bucket": 1 file(s) differ or are missing' })
+        .where(eq(backupCopies.backupId, made[0]!.id))
+        .run();
+      const before = copiesOf(w, made[0]!.id)[0]!;
+      w.docker.rcloneListing = () => ({ stdout: 'files.tar.gz\nmanifest.json\nsha256sums\n', stderr: '', exitCode: 0 });
+      if (problem === 'damaged files') fs.writeFileSync(path.join(made[0]!.path, 'sha256sums'), '');
+      else {
+        w.docker.ephemeral = (opts) =>
+          opts.cmd.join(' ').includes(' check ') && opts.cmd.join(' ').includes('--include /manifest.json')
+            ? { stdout: '', stderr: 'NOTICE: S3 bucket b: 1 differences found', exitCode: 1 }
+            : ok;
+      }
+      const result = await w.offsite.uploadBackup(made[0]!.id).catch((err: unknown) => err);
+      expect(result, problem).toBeInstanceOf(Error);
+      // Nothing written; the copy is as it was when it compared, complete; the files wait for a look.
+      expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv)), problem).toBe(false);
+      const copy = copiesOf(w, made[0]!.id)[0]!;
+      expect(copy.status, problem).toBe('complete');
+      expect(copy.completedAt, problem).toBe(before.completedAt);
+      expect(w.core.backup.isHeld(rowOf(w, made[0]!.id)!), problem).toBe(true);
+    }
+  });
+
+  it('holds the files of a backup whose copy had compared once its repair runs out of retries', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const { made } = await fourCopied(w);
+    w.db
+      .update(backupCopies)
+      .set({ status: 'failed', attempts: 3, nextAttemptAt: 1, error: 'Differs from the backup at "bucket": 1 file(s) differ or are missing' })
+      .where(eq(backupCopies.backupId, made[0]!.id))
+      .run();
+    w.docker.execQueue.push({ stdout: '', stderr: 'AccessDenied', exitCode: 1 });
+    await w.offsite.uploadBackup(made[0]!.id).catch(() => undefined);
+    expect(copiesOf(w, made[0]!.id)[0]!.nextAttemptAt).toBeNull();
+    expect(w.core.backup.isHeld(rowOf(w, made[0]!.id)!)).toBe(true);
+  });
+
+  it('makes no copy of files Fetch back could not use: a backup without its manifest, its sha256sums or a file it lists', async () => {
+    for (const gone of ['manifest.json', 'sha256sums', 'files.tar.gz'] as const) {
+      const w = await makeWorld({ exec: hostExec });
+      w.deps.settings.update({ backupKeepLocal: false });
+      const site = makeSite(w);
+      addDestination(w);
+      const backup = await w.core.backup.create(site, 'scheduled', {});
+      fs.rmSync(path.join(backup.path, gone));
+      w.offsite.tick();
+      const job = w.db.select().from(jobs).where(eq(jobs.type, 'backup.offsite')).get()!;
+      await expect(backupOffsite(new JobContext(job.id, { backupId: backup.id }, w.db) as never, w.core), gone).rejects.toThrow(/every destination/);
+      // Nothing written to an empty destination, no copy to lean on, and what is left stays for a look.
+      expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv)), gone).toBe(false);
+      const copy = copiesOf(w, backup.id)[0]!;
+      expect(copy.status, gone).toBe('failed');
+      expect(copy.nextAttemptAt, gone).toBeNull();
+      expect(copy.error, gone).toMatch(/incomplete or damaged .* none was made/);
+      expect(rowOf(w, backup.id)!.filesPresent, gone).toBe(1);
+      expect(w.core.backup.isHeld(rowOf(w, backup.id)!), gone).toBe(true);
+    }
+  });
+
+  it('checks a repaired copy again later when whether Fetch back could use it cannot be told', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const { made } = await fourCopied(w);
+    w.db
+      .update(backupCopies)
+      .set({ status: 'failed', nextAttemptAt: 1, error: 'Differs from the backup at "bucket": 1 file(s) differ or are missing' })
+      .where(eq(backupCopies.backupId, made[0]!.id))
+      .run();
+    // The files here cannot be vouched for; the copy's own check times out.
+    fs.writeFileSync(path.join(made[0]!.path, 'sha256sums'), '');
+    w.docker.rcloneListing = listsWhole;
+    w.docker.rcloneHashsum = () => ({ stdout: '', stderr: 'dial tcp: i/o timeout', exitCode: 1 });
+    await w.offsite.uploadBackup(made[0]!.id).catch(() => undefined);
+    const copy = copiesOf(w, made[0]!.id)[0]!;
+    expect(copy.status).toBe('failed');
+    expect(copy.nextAttemptAt).toBeGreaterThan(Date.now());
+    expect(copy.error).toMatch(/whether Fetch back could use it could not be checked/);
+    // The check answers next time: the copy passes, and is complete again.
+    w.docker.rcloneHashsum = () => ({ stdout: '= db.sql.gz\n= files.tar.gz\n', stderr: 'NOTICE: x: 2 matching files', exitCode: 0 });
+    w.db.update(backupCopies).set({ nextAttemptAt: 1 }).where(eq(backupCopies.backupId, made[0]!.id)).run();
+    await w.offsite.uploadBackup(made[0]!.id).catch(() => undefined);
+    expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
+  });
+
+  it('keeps failed a copy whose manifest.json is confirmed missing, when its repair cannot run', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { made } = await fourCopied(w);
+    // The comparison finds the copy's manifest.json missing: marked for repair.
+    const noManifest = {
+      stdout: '',
+      stderr: 'ERROR : manifest.json: file not in S3 bucket b\nNOTICE: S3 bucket b: 1 files missing\nNOTICE: S3 bucket b: 1 differences found',
+      exitCode: 1,
+    };
+    w.docker.ephemeral = (opts) => (opts.cmd.join(' ').includes(' check ') ? noManifest : ok);
+    expect(await removeOnce(w, made[0]!.id)).toBe(false);
+    // The repair finds the files here cannot be vouched for: it writes nothing - and the copy, still
+    // without its manifest.json, is no copy Fetch back could use.
+    fs.writeFileSync(path.join(made[0]!.path, 'sha256sums'), '');
+    w.docker.ephemeral = null;
+    w.docker.rcloneListing = () => ({ stdout: 'db.sql.gz\nfiles.tar.gz\nsha256sums\n', stderr: '', exitCode: 0 });
+    w.db.update(backupCopies).set({ nextAttemptAt: 1 }).where(eq(backupCopies.backupId, made[0]!.id)).run();
+    await w.offsite.uploadBackup(made[0]!.id).catch(() => undefined);
+    const copy = copiesOf(w, made[0]!.id)[0]!;
+    expect(copy.status).toBe('failed');
+    expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(false);
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+  });
+
+  it('gives up on a copy that differs from the files and fails its own sha256sums too', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { made } = await fourCopied(w);
+    fs.writeFileSync(path.join(made[0]!.path, 'manifest.json'), '{"damaged": true}');
+    w.docker.ephemeral = (opts) => (opts.cmd.join(' ').includes(' check ') ? missingFile : ok);
+    w.docker.rcloneListing = listsWhole;
+    w.docker.rcloneHashsum = () => ({ stdout: '* files.tar.gz\n', stderr: 'ERROR : files.tar.gz: files differ\nNOTICE: S3 bucket b: 1 differences found', exitCode: 1 });
+    await expect(removeOnce(w, made[0]!.id)).rejects.toThrow(/manifest\.json differs/);
+    const copy = copiesOf(w, made[0]!.id)[0]!;
+    expect(copy.status).toBe('failed');
+    expect(copy.nextAttemptAt).toBeNull();
+    expect(copy.error).toMatch(/could not be fetched back as it is/);
+    expect(w.core.backup.isHeld(rowOf(w, made[0]!.id)!)).toBe(true);
+  });
+
+  it('leaves a copy whose check cannot settle failed, so retention keeps the files until it does', async () => {
+    // The finding: sha256sums missing here (and at the copy); the copy's listing times out.
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false, backupRetention: 1 });
+    const { made } = await fourCopied(w);
+    fs.rmSync(path.join(made[0]!.path, 'sha256sums'));
+    w.docker.rcloneListing = () => ({ stdout: '', stderr: 'dial tcp: i/o timeout', exitCode: 1 });
+    expect(await removeOnce(w, made[0]!.id)).toBe(false);
+    const copy = copiesOf(w, made[0]!.id)[0]!;
+    expect(copy.status).toBe('failed');
+    expect(copy.nextAttemptAt).toBeGreaterThan(Date.now());
+    expect(copy.error).toMatch(/whether Fetch back could use it could not be checked/);
+    await runHousekeeping(w.core, log);
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+  });
+
+  it("keeps a historical copy's check in retention's sight when the container runner gives up on it", async () => {
+    // The finding: the runner throws - its own deadline, a lost connection - instead of answering.
+    for (const fails of ['listing', 'checksums'] as const) {
+      const w = await makeWorld({ exec: hostExec });
+      w.deps.settings.update({ backupKeepLocal: false, backupRetention: 1 });
+      const { made } = await fourCopied(w);
+      fs.rmSync(path.join(made[0]!.path, 'sha256sums'));
+      const runnerGaveUp = () => {
+        throw new Error('(HTTP code 500) server error - request timed out');
+      };
+      if (fails === 'listing') w.docker.rcloneListing = runnerGaveUp;
+      else {
+        w.docker.rcloneListing = listsWhole;
+        w.docker.rcloneHashsum = runnerGaveUp;
+      }
+      expect(await removeOnce(w, made[0]!.id), fails).toBe(false);
+      const copy = copiesOf(w, made[0]!.id)[0]!;
+      expect(copy.status, fails).toBe('failed');
+      expect(copy.nextAttemptAt, fails).toBeGreaterThan(Date.now());
+      await runHousekeeping(w.core, log);
+      expect(rowOf(w, made[0]!.id)!.filesPresent, fails).toBe(1);
+    }
+  });
+
+  it("schedules a repair's check again when the container runner gives up on it", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const { made } = await fourCopied(w);
+    w.db
+      .update(backupCopies)
+      .set({ status: 'failed', nextAttemptAt: 1, error: 'Differs from the backup at "bucket": 1 file(s) differ or are missing' })
+      .where(eq(backupCopies.backupId, made[0]!.id))
+      .run();
+    fs.writeFileSync(path.join(made[0]!.path, 'sha256sums'), '');
+    w.docker.rcloneListing = listsWhole;
+    w.docker.rcloneHashsum = () => {
+      throw new Error('(HTTP code 500) server error - request timed out');
+    };
+    await w.offsite.uploadBackup(made[0]!.id).catch(() => undefined);
+    const copy = copiesOf(w, made[0]!.id)[0]!;
+    expect(copy.status).toBe('failed');
+    expect(copy.nextAttemptAt).toBeGreaterThan(Date.now());
+    // The runner answers next time, the copy passes, and it is complete again.
+    w.docker.rcloneHashsum = () => ({ stdout: '= db.sql.gz\n= files.tar.gz\n', stderr: 'NOTICE: x: 2 matching files', exitCode: 0 });
+    w.db.update(backupCopies).set({ nextAttemptAt: 1 }).where(eq(backupCopies.backupId, made[0]!.id)).run();
+    await w.offsite.uploadBackup(made[0]!.id).catch(() => undefined);
+    expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
+  });
+
+  it('lets incomplete files leave only on a copy that passes Fetch back\'s checks on its own', async () => {
+    for (const copyPasses of [true, false]) {
+      const w = await makeWorld({ exec: hostExec });
+      w.deps.settings.update({ backupKeepLocal: false });
+      const { made } = await fourCopied(w);
+      // The comparison is one-way, from the files here: one missing here compares as nothing.
+      fs.rmSync(path.join(made[0]!.path, 'manifest.json'));
+      w.docker.rcloneListing = copyPasses ? listsWhole : () => ({ stdout: 'db.sql.gz\nfiles.tar.gz\nsha256sums\n', stderr: '', exitCode: 0 });
+      if (copyPasses) {
+        expect(await removeOnce(w, made[0]!.id)).toBe(true);
+        expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(0);
+      } else {
+        await expect(removeOnce(w, made[0]!.id)).rejects.toThrow(/could not be fetched back as it is/);
+        expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+        expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('failed');
+        expect(w.core.backup.isHeld(rowOf(w, made[0]!.id)!)).toBe(true);
+      }
+    }
+  });
+
+  it('changes nothing when the files on the server no longer match their own checksums', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { made } = await fourCopied(w);
+    w.docker.rcloneListing = listsWhole; // the copy passes Fetch back's checks on its own
+    // One byte changed on the server since it was copied; the copy is whole, so they differ.
+    const archive = path.join(made[0]!.path, 'files.tar.gz');
+    const bytes = fs.readFileSync(archive);
+    bytes[0] = bytes[0]! ^ 0xff;
+    fs.writeFileSync(archive, bytes);
+    w.docker.ephemeral = dataDiffers;
+
+    await expect(removeOnce(w, made[0]!.id)).rejects.toThrow(/cannot be vouched for .* its copy differs from them/);
+    expect(w.core.backup.isHeld(rowOf(w, made[0]!.id)!)).toBe(true);
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+    // The copy is left as it was: nothing is sent over it from the damaged files.
+    expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
+    expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(false);
+    // And it waits: the next backup on the server gets its turn.
+    w.docker.ephemeral = null;
+    w.offsite.tick();
+    const queued = w.db.select().from(jobs).where(eq(jobs.type, 'backup.offsite')).all().filter((j) => JSON.parse(j.payload).leaveServer);
+    expect(queued.map((j) => JSON.parse(j.payload).backupId)).toEqual([made[1]!.id]);
+  });
+
+  it('repairs nothing from files that cannot be vouched for, such as an empty sha256sums', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { made } = await fourCopied(w);
+    w.docker.rcloneListing = listsWhole; // the copy passes Fetch back's checks on its own
+    fs.writeFileSync(path.join(made[0]!.path, 'sha256sums'), '');
+    w.docker.ephemeral = dataDiffers;
+
+    await expect(removeOnce(w, made[0]!.id)).rejects.toThrow(/cannot be vouched for/);
+    expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+    expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(false);
+  });
+
+  it('vouches for nothing with a sha256sums that sha256sum --strict would refuse', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { made } = await fourCopied(w);
+    w.docker.rcloneListing = listsWhole; // the copy passes Fetch back's checks on its own
+    // Every file listed and matching, and one line that is not a checksum: Fetch back would refuse it.
+    fs.appendFileSync(path.join(made[0]!.path, 'sha256sums'), 'not a checksum line\n');
+    expect(await w.core.backup.filesVouchedFor(rowOf(w, made[0]!.id)!)).toBe(false);
+    w.docker.ephemeral = dataDiffers;
+    await expect(removeOnce(w, made[0]!.id)).rejects.toThrow(/cannot be vouched for/);
+    expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
+    expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(false);
+    // Whole, the same files are vouched for.
+    expect(await w.core.backup.filesVouchedFor(rowOf(w, made[1]!.id)!)).toBe(true);
+  });
+
+  it('keeps both manifests for the comparison it asks for: local retention honours the hold', async () => {
+    // The server keeps 1, the remote copies 4: past the server's count, a backup's files would go.
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false, backupRetention: 1, remoteBackupRetention: 4 });
+    const { made } = await fourCopied(w);
+    w.docker.rcloneListing = listsWhole; // the copy passes Fetch back's checks on its own
+    fs.writeFileSync(path.join(made[0]!.path, 'manifest.json'), '{"damaged": true}');
+    w.docker.ephemeral = (opts) => (opts.cmd.join(' ').includes(' check ') ? missingFile : ok);
+    await expect(removeOnce(w, made[0]!.id)).rejects.toThrow(/stays on its server for a week/);
+
+    w.docker.ephemeral = null;
+    await runHousekeeping(w.core, log);
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+    expect(fs.existsSync(path.join(made[0]!.path, 'manifest.json'))).toBe(true);
+    expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
+    // A week later the hold is over, and retention goes on as before.
+    w.db.update(backups).set({ heldUntil: Date.now() - 1 }).where(eq(backups.id, made[0]!.id)).run();
+    await runHousekeeping(w.core, log);
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(0);
+  });
+
+  it('says a copy given up on is not retried, beside one that is', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    const good = addDestination(w, { name: 'good' });
+    addDestination(w, { name: 'other', config: { accessKeyId: 'AKIA', region: 'eu-central-1', bucket: 'other', prefix: 'panel.example.com' } });
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    w.offsite.tick();
+    // At "other", the copy's manifest.json differs from the server's: given up on, for a look.
+    w.docker.ephemeral = (opts) => (opts.cmd.join(' ').includes(' check ') && opts.cmd.join(' ').includes('DEST:other/') ? missingFile : ok);
+    const job = w.db.select().from(jobs).where(eq(jobs.type, 'backup.offsite')).get()!;
+    await backupOffsite(new JobContext(job.id, { backupId: backup.id }, w.db) as never, w.core);
+    const lines = w.db.select().from(jobLogs).where(eq(jobLogs.jobId, job.id)).all().map((l) => l.message);
+    expect(lines).toContain('1 destination(s) failed and are not retried: see Backups → Storage, Recent failures.');
+    expect(lines.some((l) => /will be retried/.test(l))).toBe(false);
+    expect(copiesOf(w, backup.id).find((c) => c.destinationId === good.id)!.status).toBe('complete');
+  });
+
+  it('holds a backup whose copy was given up on for a differing manifest, so retention does not take it', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupRetention: 1 });
+    const site = makeSite(w);
+    addDestination(w);
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    w.offsite.tick();
+    w.docker.ephemeral = (opts) => (opts.cmd.join(' ').includes(' check ') ? missingFile : ok);
+    await w.offsite.uploadBackup(backup.id).catch(() => undefined);
+    expect(copiesOf(w, backup.id)[0]!.nextAttemptAt).toBeNull();
+    w.docker.ephemeral = null;
+    await w.core.backup.create(site, 'scheduled', {});
+    // Its copy gave up, so it is no copy: past the count, retention would delete the backup outright.
+    await w.core.backup.prune(1);
+    expect(rowOf(w, backup.id)!.filesPresent).toBe(1);
+  });
+
+  it('leaves a copy whose manifest.json differs as it is, fetchable, and holds the backup for a look', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { made } = await fourCopied(w);
+    w.docker.rcloneListing = listsWhole; // the copy passes Fetch back's checks on its own
+    fs.writeFileSync(path.join(made[0]!.path, 'manifest.json'), '{"damaged": true}');
+    w.docker.ephemeral = (opts) => (opts.cmd.join(' ').includes(' check ') ? missingFile : ok);
+
+    await expect(removeOnce(w, made[0]!.id)).rejects.toThrow(/manifest\.json differs/);
+    // Still complete, so Fetch back offers it; nothing was sent, and the files stay.
+    expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
+    expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(false);
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+    w.docker.ephemeral = null;
+    w.offsite.tick();
+    const queued = w.db.select().from(jobs).where(eq(jobs.type, 'backup.offsite')).all().filter((j) => JSON.parse(j.payload).leaveServer);
+    expect(queued.map((j) => JSON.parse(j.payload).backupId)).not.toContain(made[0]!.id);
+  });
+
+  it('puts a missing manifest.json back, and no retention leans on the copy meanwhile', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false, backupRetention: 1 });
+    const { made } = await fourCopied(w);
+    const noManifest = {
+      stdout: '',
+      stderr: 'ERROR : manifest.json: file not in S3 bucket b\nNOTICE: S3 bucket b: 1 files missing\nNOTICE: S3 bucket b: 1 differences found',
+      exitCode: 1,
+    };
+    w.docker.ephemeral = (opts) => (opts.cmd.join(' ').includes(' check ') ? noManifest : ok);
+
+    expect(await removeOnce(w, made[0]!.id)).toBe(false);
+    const copy = copiesOf(w, made[0]!.id)[0]!;
+    expect(copy.status).toBe('failed');
+    expect(copy.error).toMatch(/manifest\.json is missing/);
+    // Not a difference in the data: the retry resends nothing whole.
+    expect(copy.error).not.toMatch(/^Differs from the backup/);
+    // The server's retention takes no files of a backup whose copy is still to be put right.
+    await w.core.backup.prune(1);
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+
+    w.docker.ephemeral = null;
+    w.db.update(backupCopies).set({ nextAttemptAt: 1 }).where(eq(backupCopies.id, copy.id)).run();
+    await w.offsite.uploadBackup(made[0]!.id);
+    const [main, manifest] = rcloneCalls(w).filter((c) => /exec rclone copy /.test(c.argv)).slice(-2);
+    expect(main!.argv).not.toContain('--ignore-times');
+    expect(manifest!.argv).toContain('--ignore-existing --include /manifest.json');
+    expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
+  });
+
+  it('gives up on a copy whose manifest.json differs right after its upload, without resending the archives', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    addDestination(w);
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    w.offsite.tick();
+    // The destination held this path from before, with another manifest.json, which is not written over.
+    w.docker.ephemeral = (opts) => (opts.cmd.join(' ').includes(' check ') ? missingFile : ok);
+    await w.offsite.uploadBackup(backup.id).catch(() => undefined);
+    const copy = copiesOf(w, backup.id)[0]!;
+    expect(copy.status).toBe('failed');
+    expect(copy.nextAttemptAt).toBeNull();
+    expect(copy.error).toMatch(/manifest\.json differs .* by hand, as Manual recovery/);
+    expect(rcloneCalls(w).filter((c) => /exec rclone copy /.test(c.argv) && c.argv.includes('--ignore-times'))).toHaveLength(0);
+  });
+
+  it("lets a site's newest leave only once a copy the panel keeps has compared", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const site = makeSite(w);
+    const kept = addDestination(w);
+    const lifecycle = addDestination(w, { name: 'lifecycle', retentionMode: 'external' });
+    const newest = await w.core.backup.create(site, 'scheduled', {});
+    copyAt(w, newest, kept);
+    copyAt(w, newest, lifecycle);
+    // The panel's destination cannot be reached; the provider-managed one would compare.
+    w.docker.ephemeral = (opts) =>
+      opts.cmd.join(' ').includes(' check ') && rcloneCalls(w).filter((c) => / check /.test(c.argv)).length === 1
+        ? { stdout: '', stderr: 'dial tcp: i/o timeout', exitCode: 1 }
+        : ok;
+    expect(await removeOnce(w, newest.id)).toBe(false);
+    expect(rcloneCalls(w).filter((c) => / check /.test(c.argv))).toHaveLength(1);
+    expect(rowOf(w, newest.id)!.filesPresent).toBe(1);
+  });
+
+  it("compares by content what was at a copy's path already, and repairs it from the files - a re-added WebDAV destination", async () => {
+    // Keep backups on the server too is on, as by default; the server keeps 1.
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupRetention: 1 });
+    const site = makeSite(w);
+    addDestination(w, {
+      name: 'dav',
+      provider: 'webdav',
+      config: { url: 'https://dav.example.com', vendor: 'other', user: 'backup', path: 'backups' },
+      secrets: { pass: 'sekrit' },
+    });
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    w.offsite.tick();
+    // The destination held this path from before it was added again: an archive of the right size
+    // with one wrong byte. rclone skips it, and its own check compares sizes only - as rclone 1.71
+    // does against a generic WebDAV server.
+    let attempt = 0;
+    w.docker.rcloneListing = () => ({ stdout: 'files.tar.gz\nmanifest.json\nsha256sums\n', stderr: '', exitCode: 0 });
+    w.docker.ephemeral = (opts) => {
+      const argv = opts.cmd.join(' ');
+      // The archive differs; its manifest.json and sha256sums there are this backup's.
+      if (argv.includes(' check ') && argv.includes('--download') && !argv.includes('--include') && attempt === 0) {
+        return { stdout: '', stderr: "NOTICE: webdav root 'x': 1 differences found\nNOTICE: webdav root 'x': 2 matching files", exitCode: 1 };
+      }
+      return ok;
+    };
+    await w.offsite.uploadBackup(backup.id).catch(() => undefined);
+    const copy = copiesOf(w, backup.id)[0]!;
+    // Read back although the files stay on the server: what was there could be anything.
+    expect(rcloneCalls(w).some((c) => c.argv.includes(' check ') && c.argv.includes('--download'))).toBe(true);
+    expect(copy.status).toBe('failed');
+    expect(copy.error).toMatch(/^Differs from the backup/);
+    // Not a copy to lean on: the server's retention keeps the files meanwhile.
+    await w.core.backup.create(site, 'scheduled', {});
+    await w.core.backup.prune(1);
+    expect(w.db.select().from(backups).where(eq(backups.id, backup.id)).get()!.filesPresent).toBe(1);
+
+    // The retry sends every file again, from files the checksums vouch for, and reads the copy back.
+    attempt = 1;
+    w.db.update(backupCopies).set({ nextAttemptAt: 1 }).where(eq(backupCopies.id, copy.id)).run();
+    await w.offsite.uploadBackup(backup.id);
+    const sends = rcloneCalls(w).filter((c) => /exec rclone copy /.test(c.argv) && !c.argv.includes('--include /manifest.json'));
+    expect(sends.at(-1)!.argv).toContain('--ignore-times');
+    expect(copiesOf(w, backup.id)[0]!.status).toBe('complete');
+  });
+
+  it("writes nothing over another backup at a copy's path, and holds this one for a look", async () => {
+    for (const file of ['manifest.json', 'sha256sums'] as const) {
+      const w = await makeWorld({ exec: hostExec });
+      const site = makeSite(w);
+      addDestination(w);
+      const backup = await w.core.backup.create(site, 'scheduled', {});
+      w.offsite.tick();
+      // A destination added again holds a different backup at this path: its manifest.json differs,
+      // or - with none there - its sha256sums does.
+      const there = file === 'manifest.json' ? 'files.tar.gz\nmanifest.json\nsha256sums\n' : 'files.tar.gz\nsha256sums\n';
+      w.docker.rcloneListing = () => ({ stdout: there, stderr: '', exitCode: 0 });
+      w.docker.ephemeral = (opts) => {
+        const argv = opts.cmd.join(' ');
+        return argv.includes(' check ') && argv.includes(`--include /${file}`)
+          ? { stdout: '', stderr: "NOTICE: S3 bucket b: 1 differences found", exitCode: 1 }
+          : ok;
+      };
+      const job = w.db.select().from(jobs).where(eq(jobs.type, 'backup.offsite')).get()!;
+      await expect(backupOffsite(new JobContext(job.id, { backupId: backup.id }, w.db) as never, w.core)).rejects.toThrow(/every destination/);
+      // Not a byte written there.
+      expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(false);
+      const copy = copiesOf(w, backup.id)[0]!;
+      expect(copy.status).toBe('failed');
+      expect(copy.nextAttemptAt).toBeNull();
+      expect(copy.error).toMatch(new RegExp(`Something else is at the path .*: its ${file.replace('.', '\\.')} is not this backup's\\. Nothing was written there`));
+      expect(w.core.backup.isHeld(w.db.select().from(backups).where(eq(backups.id, backup.id)).get()!)).toBe(true);
+    }
+  });
+
+  it("never purges the path of another backup it found there, nor of a copy that never wrote", async () => {
+    // The two ways a path is purged: deleting the backup, and removing the destination with its copies.
+    for (const how of ['delete the backup', 'remove the destination'] as const) {
+      const w = await makeWorld({ exec: hostExec });
+      const site = makeSite(w);
+      const dest = addDestination(w);
+      const other = addDestination(w, { name: 'other', config: { accessKeyId: 'AKIA', region: 'eu-central-1', bucket: 'o', prefix: 'panel.example.com' } });
+      const backup = await w.core.backup.create(site, 'scheduled', {});
+      w.offsite.tick();
+      // At the first destination, another backup is at this one's path; at "other", nothing was tried yet.
+      w.offsite.update(other.id, { enabled: false });
+      w.docker.rcloneListing = (opts) =>
+        opts.cmd.join(' ').includes('DEST:b/') ? { stdout: 'files.tar.gz\nmanifest.json\n', stderr: '', exitCode: 0 } : { stdout: '', stderr: '', exitCode: 0 };
+      w.docker.ephemeral = (opts) =>
+        opts.cmd.join(' ').includes(' check ') && opts.cmd.join(' ').includes('--include /manifest.json')
+          ? { stdout: '', stderr: 'NOTICE: S3 bucket b: 1 differences found', exitCode: 1 }
+          : ok;
+      await w.offsite.uploadBackup(backup.id).catch(() => undefined);
+      const copies = copiesOf(w, backup.id);
+      expect(copies.find((c) => c.destinationId === dest.id)!.error).toMatch(/Something else is at the path/);
+      expect(copies.find((c) => c.destinationId === other.id)!.status).toBe('pending');
+
+      w.docker.ephemeral = null;
+      if (how === 'delete the backup') {
+        // Held for a look, and still deleted by hand.
+        await w.offsite.deleteEverywhere(w.db.select().from(backups).where(eq(backups.id, backup.id)).get()!);
+        expect(w.db.select().from(backups).where(eq(backups.id, backup.id)).get()).toBeUndefined();
+      } else {
+        const job = w.worker.enqueue('backup.offsitePurge', { destinationId: dest.id }, undefined, { lane: 'offsite:1' });
+        await backupOffsitePurge(new JobContext(job.id, { destinationId: dest.id }, w.db) as never, w.core);
+      }
+      // Not a single purge: the other backup's folder stays, and so does the path no copy wrote.
+      expect(rcloneCalls(w).filter((c) => / purge /.test(c.argv)), how).toHaveLength(0);
+    }
+  });
+
+  it("writes nothing and tries again later when the files' checksums cannot be read for a moment", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    addDestination(w);
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    w.offsite.tick();
+    w.docker.rcloneListing = () => ({ stdout: 'files.tar.gz\n', stderr: '', exitCode: 0 });
+    // One connection reset while sha256sums is read, as over SSH.
+    const files = w.servers.handleFor(1).files;
+    const readFile = files.readFile.bind(files);
+    let resets = 1;
+    files.readFile = async (p: string, ...rest: unknown[]) => {
+      if (p.endsWith('sha256sums') && resets-- > 0) throw new Error('read ECONNRESET');
+      return (readFile as (p: string, ...r: unknown[]) => Promise<string>)(p, ...rest);
+    };
+    await w.offsite.uploadBackup(backup.id).catch(() => undefined);
+    const copy = copiesOf(w, backup.id)[0]!;
+    expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(false);
+    expect(copy.error).toMatch(/could not be checked against their checksums/);
+    expect(copy.nextAttemptAt).toBeGreaterThan(Date.now());
+    expect(w.core.backup.isHeld(w.db.select().from(backups).where(eq(backups.id, backup.id)).get()!)).toBe(false);
+    // The read works the next time: the retry goes ahead.
+    w.db.update(backupCopies).set({ nextAttemptAt: 1 }).where(eq(backupCopies.id, copy.id)).run();
+    await w.offsite.uploadBackup(backup.id);
+    expect(copiesOf(w, backup.id)[0]!.status).toBe('complete');
+  });
+
+  it("writes over leftover archives at a copy's path, which no one could fetch back", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    addDestination(w);
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    w.offsite.tick();
+    w.docker.rcloneListing = () => ({ stdout: 'files.tar.gz\n', stderr: '', exitCode: 0 });
+    await w.offsite.uploadBackup(backup.id);
+    // No manifest.json or sha256sums there to compare; the files are vouched for, sent, and read back.
+    expect(rcloneCalls(w).filter((c) => / check /.test(c.argv) && c.argv.includes('--include '))).toHaveLength(0);
+    expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(true);
+    expect(copiesOf(w, backup.id)[0]!.status).toBe('complete');
+  });
+
+  it("writes nothing while what is at a copy's path cannot be checked, and tries again later", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    addDestination(w);
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    w.offsite.tick();
+    w.docker.rcloneListing = () => ({ stdout: 'files.tar.gz\nmanifest.json\n', stderr: '', exitCode: 0 });
+    w.docker.ephemeral = (opts) =>
+      opts.cmd.join(' ').includes(' check ') ? { stdout: '', stderr: 'dial tcp: i/o timeout', exitCode: 1 } : ok;
+    await w.offsite.uploadBackup(backup.id).catch(() => undefined);
+    expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(false);
+    const copy = copiesOf(w, backup.id)[0]!;
+    expect(copy.error).toMatch(/could not be checked, so nothing was written there/);
+    expect(copy.nextAttemptAt).toBeGreaterThan(Date.now());
+  });
+
+  it("sends nothing over what is at a copy's path from files that cannot be vouched for, and holds the backup", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    addDestination(w);
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    fs.writeFileSync(path.join(backup.path, 'sha256sums'), '');
+    w.offsite.tick();
+    w.docker.rcloneListing = () => ({ stdout: 'files.tar.gz\n', stderr: '', exitCode: 0 });
+    await w.offsite.uploadBackup(backup.id).catch(() => undefined);
+    expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(false);
+    expect(copiesOf(w, backup.id)[0]!.error).toMatch(/something is already at its copy's path/);
+    // Damaged files do not heal: no retry is scheduled, the copy waits in Recent failures.
+    expect(copiesOf(w, backup.id)[0]!.nextAttemptAt).toBeNull();
+    expect(w.core.backup.isHeld(w.db.select().from(backups).where(eq(backups.id, backup.id)).get()!)).toBe(true);
+  });
+
+  it("asks the listing what is at a copy's path, and an unreadable listing counts as something there", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    addDestination(w);
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    w.offsite.tick();
+    // rclone's exit code 3: the path does not exist - nothing there, so no read-back is asked for.
+    w.docker.rcloneListing = () => ({ stdout: '', stderr: 'ERROR : error listing: directory not found', exitCode: 3 });
+    await w.offsite.uploadBackup(backup.id);
+    expect(rcloneCalls(w).filter((c) => / check /.test(c.argv)).at(-1)!.argv).not.toContain('--download');
+
+    // Any other failure: it cannot be told, so it is treated as something there - its manifest.json and
+    // sha256sums checked (and found this backup's), the files vouched for, the copy read back.
+    const second = await w.core.backup.create(site, 'scheduled', {});
+    w.offsite.tick();
+    w.docker.rcloneListing = () => ({ stdout: '', stderr: 'dial tcp: i/o timeout', exitCode: 1 });
+    w.docker.ephemeral = (opts) =>
+      opts.cmd.join(' ').includes(' check ') && !opts.cmd.join(' ').includes('--download')
+        ? { stdout: '', stderr: 'NOTICE: 1 hashes could not be checked', exitCode: 0 }
+        : ok;
+    const before = rcloneCalls(w).length;
+    await w.offsite.uploadBackup(second.id);
+    const checks = rcloneCalls(w).slice(before).filter((c) => / check /.test(c.argv));
+    expect(checks.filter((c) => c.argv.includes('--include /manifest.json'))).toHaveLength(1);
+    expect(checks.filter((c) => c.argv.includes('--include /sha256sums'))).toHaveLength(1);
+    expect(checks.at(-1)!.argv).toContain('--download');
+  });
+
+  it('never sends manifest.json over a copy that is there, nor anything from files that cannot be vouched for', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    addDestination(w);
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    w.offsite.tick();
+    // A first attempt that failed: objects may be there now.
+    w.docker.execQueue.push({ stdout: '', stderr: 'connection reset', exitCode: 1 });
+    await w.offsite.uploadBackup(backup.id).catch(() => undefined);
+    w.db.update(backupCopies).set({ nextAttemptAt: 1 }).where(eq(backupCopies.backupId, backup.id)).run();
+    await w.offsite.uploadBackup(backup.id);
+    const [, main, manifest] = rcloneCalls(w).filter((c) => /exec rclone copy /.test(c.argv));
+    expect(main!.argv).toContain('--exclude /manifest.json');
+    expect(manifest!.argv).toContain('--ignore-existing --include /manifest.json');
+
+    // The same retry from a damaged archive sends nothing at all.
+    const archive = path.join(backup.path, 'files.tar.gz');
+    fs.appendFileSync(archive, 'x');
+    w.offsite.requeue(w.db.select().from(backups).where(eq(backups.id, backup.id)).get()!, undefined);
+    w.db.update(backupCopies).set({ status: 'pending', startedAt: Date.now() }).where(eq(backupCopies.backupId, backup.id)).run();
+    const before = rcloneCalls(w).length;
+    await w.offsite.uploadBackup(backup.id).catch(() => undefined);
+    expect(rcloneCalls(w).slice(before).filter((c) => /exec rclone copy /.test(c.argv))).toHaveLength(0);
+    expect(copiesOf(w, backup.id)[0]!.error).toMatch(/cannot be vouched for/);
+  });
+
+  it('compares another copy when the first cannot be reached, and holds back only when none can', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { made } = await fourCopied(w);
+    const other = addDestination(w, { name: 'other' });
+    copyAt(w, made[0]!, other);
+    // The first comparison cannot reach its destination; the other copy is compared next.
+    const timeout = { stdout: '', stderr: 'dial tcp: i/o timeout', exitCode: 1 };
+    w.docker.ephemeral = (opts) =>
+      opts.cmd.join(' ').includes(' check ') && rcloneCalls(w).filter((c) => / check /.test(c.argv)).length === 1
+        ? timeout
+        : { stdout: '', stderr: '', exitCode: 0 };
+    expect(await removeOnce(w, made[0]!.id)).toBe(true);
+    // One comparison per copy: the first destination's, which timed out, then the other's.
+    expect(rcloneCalls(w).filter((c) => / check /.test(c.argv))).toHaveLength(2);
+
+    // Neither answering: kept, and held back so the next backup gets its turn.
+    w.docker.ephemeral = (opts) => (opts.cmd.join(' ').includes(' check ') ? timeout : { stdout: '', stderr: '', exitCode: 0 });
+    copyAt(w, made[1]!, other);
+    expect(await removeOnce(w, made[1]!.id)).toBe(false);
+    w.offsite.tick();
+    const queued = w.db.select().from(jobs).where(eq(jobs.type, 'backup.offsite')).all().filter((j) => JSON.parse(j.payload).leaveServer);
+    expect(queued.map((j) => JSON.parse(j.payload).backupId)).not.toContain(made[1]!.id);
+  });
+
+  it('keeps the mark of a copy that differed through Retry, so the retry still resends in full', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const { dest, made } = await fourCopied(w);
+    const copy = copiesOf(w, made[0]!.id)[0]!;
+    w.db
+      .update(backupCopies)
+      .set({ status: 'failed', nextAttemptAt: null, startedAt: Date.now(), error: `Differs from the backup at "${dest.name}": 1 file(s) differ or are missing` })
+      .where(eq(backupCopies.id, copy.id))
+      .run();
+    expect(w.offsite.requeue(rowOf(w, made[0]!.id)!)).toBe(1);
+    expect(copiesOf(w, made[0]!.id)[0]!.error).toMatch(/^Differs from the backup/);
+    await w.offsite.uploadBackup(made[0]!.id);
+    expect(rcloneCalls(w).filter((c) => /exec rclone copy /.test(c.argv))[0]!.argv).toContain('--ignore-times');
+  });
+
+  it('keeps the files when the destination is edited while its copy is compared', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { dest, made } = await fourCopied(w);
+    w.docker.ephemeral = (opts) => {
+      if (opts.cmd.join(' ').includes(' check ')) w.offsite.update(dest.id, { config: { bucket: 'elsewhere' } });
+      return { stdout: '', stderr: '', exitCode: 0 };
+    };
+    expect(await removeOnce(w, made[0]!.id)).toBe(false);
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+  });
+
+  it('holds back a backup whose files could not be removed, so the next one gets its turn', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { made } = await fourCopied(w);
+    const files = w.servers.handleFor(1).files;
+    const rm = files.rm.bind(files);
+    files.rm = async (p: string) => {
+      if (p === made[0]!.path) throw new Error('Permission denied');
+      return rm(p);
+    };
+    expect(await removeOnce(w, made[0]!.id)).toBe(false);
+    w.offsite.tick();
+    const queued = w.db.select().from(jobs).where(eq(jobs.type, 'backup.offsite')).all().filter((j) => JSON.parse(j.payload).leaveServer);
+    expect(queued.map((j) => JSON.parse(j.payload).backupId)).toEqual([made[1]!.id]);
+  });
+
+  it('uploads nothing from a job queued to leave the server: a copy asked for meanwhile keeps the files', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { made } = await fourCopied(w);
+    const job = w.worker.enqueue('backup.offsite', { backupId: made[0]!.id, leaveServer: true }, undefined, { lane: 'offsite-leave:1' });
+    // Copy now, to a destination added since: a pending copy, and its own upload job in the offsite lane.
+    addDestination(w, { name: 'added' });
+    w.offsite.requeue(rowOf(w, made[0]!.id)!);
+
+    await backupOffsite(new JobContext(job.id, { backupId: made[0]!.id, leaveServer: true }, w.db) as never, w.core);
+    expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(false);
+    expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+  });
+
+  it('keeps the files while the only destination holding them is being removed with its copies', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const { dest, made } = await fourCopied(w);
+    w.worker.enqueue('backup.offsitePurge', { destinationId: dest.id }, undefined, { lane: 'offsite:1' });
+    expect(await removeOnce(w, made[0]!.id)).toBe(false);
+    // Another destination holding it is enough.
+    const other = addDestination(w, { name: 'other' });
+    copyAt(w, made[0]!, other);
+    expect(await removeOnce(w, made[0]!.id)).toBe(true);
+  });
+
+  it('reads a copy back when rclone compared it by size alone, at the bandwidth limit and with an upload\'s time', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupKeepLocal: false });
+    const site = makeSite(w);
+    addDestination(w, { bwlimit: '4M' });
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    // An SFTP account that may run no command, say: rclone finds no checksum and says so.
+    w.docker.ephemeral = (opts) =>
+      opts.cmd.join(' ').includes(' check ') && !opts.cmd.join(' ').includes('--download')
+        ? { stdout: '', stderr: 'NOTICE: S3 bucket b: 0 differences found\nNOTICE: S3 bucket b: 4 hashes could not be checked\nNOTICE: S3 bucket b: 4 matching files', exitCode: 0 }
+        : { stdout: '', stderr: '', exitCode: 0 };
+    w.offsite.tick();
+    await w.offsite.uploadBackup(backup.id);
+
+    const readBack = rcloneCalls(w).find((c) => c.argv.includes('--download'))!;
+    expect(readBack.argv).toContain('--bwlimit 4M');
+    expect(readBack.opts.timeoutMs).toBe(12 * 3600_000);
+    expect(copiesOf(w, backup.id)[0]!.status).toBe('complete');
+  });
+
+  it('reads an upload back where the destination keeps no checksums, once its files are to leave the server', async () => {
+    for (const keepLocal of [true, false]) {
+      const w = await makeWorld({ exec: hostExec });
+      w.deps.settings.update({ backupKeepLocal: keepLocal });
+      const site = makeSite(w);
+      addDestination(w, {
+        provider: 'ftp',
+        config: { host: 'ftp.example.com', port: '21', user: 'backup', tls: 'explicit', path: 'backups' },
+        secrets: { pass: 'sekrit' },
+      });
+      const backup = await w.core.backup.create(site, 'scheduled', {});
+      w.offsite.tick();
+      await w.offsite.uploadBackup(backup.id);
+      const check = rcloneCalls(w).find((c) => / check /.test(c.argv))!;
+      expect(check.argv.includes('--download')).toBe(!keepLocal);
+    }
+  });
+
+  it("moves a destination's copies with it while nothing is written, and refuses to move it after", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    const dest = addDestination(w);
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    w.offsite.tick();
+    // Nothing written yet: the copy follows the destination to its new place.
+    expect(w.offsite.toDto(w.offsite.byId(dest.id)).locationFixed).toBe(false);
+    w.offsite.update(dest.id, { config: { prefix: 'moved.example.com' } });
+    const moved = copiesOf(w, backup.id)[0]!.remotePath;
+    expect(moved).toBe(`b/moved.example.com/demo/${path.basename(backup.path)}`);
+    // An attempt that writes and then fails; then its retry.
+    w.docker.execQueue.push({ stdout: '', stderr: 'AccessDenied', exitCode: 1 });
+    await w.offsite.uploadBackup(backup.id).catch(() => undefined);
+    w.db.update(backupCopies).set({ nextAttemptAt: 1 }).where(eq(backupCopies.backupId, backup.id)).run();
+    await w.offsite.uploadBackup(backup.id);
+    // Every write and the check went to the one path the copy row records.
+    const copies = rcloneCalls(w).filter((c) => /exec rclone copy /.test(c.argv));
+    expect(copies).toHaveLength(3);
+    for (const c of copies) expect(c.argv).toContain(`DEST:${moved}`);
+    // A retry after a failure that found no difference sends only what is not there whole.
+    for (const c of copies) expect(c.argv).not.toContain('--ignore-times');
+    expect(rcloneCalls(w).filter((c) => / check /.test(c.argv)).at(-1)!.argv).toContain(`DEST:${moved}`);
+
+    // Written there now: where it keeps backups is fixed; its credentials and the rest are not.
+    expect(w.offsite.toDto(w.offsite.byId(dest.id)).locationFixed).toBe(true);
+    for (const config of [{ prefix: 'elsewhere.example.com' }, { bucket: 'other-bucket' }]) {
+      expect(() => w.offsite.update(dest.id, { config }), JSON.stringify(config)).toThrow(/holds backups there, or is copying one, so where it keeps them cannot change/);
+    }
+    expect(copiesOf(w, backup.id)[0]!.remotePath).toBe(moved);
+    w.offsite.update(dest.id, { config: { accessKeyId: 'AKIA2', region: 'eu-west-1' }, secrets: { secretAccessKey: 'rotated' }, bwlimit: '2M' });
+    expect(w.offsite.configOf(w.offsite.byId(dest.id)).accessKeyId).toBe('AKIA2');
+  });
+
+  it("holds a destination where it is while an upload checks the files, and writes only where its copy says", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    const dest = addDestination(w);
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    w.offsite.tick();
+    const recorded = copiesOf(w, backup.id)[0]!.remotePath;
+    // The finding: the prefix edited while the first upload checks the files here, before it writes.
+    const check = w.core.backup.fetchableHere.bind(w.core.backup);
+    let refused: unknown = null;
+    w.core.backup.fetchableHere = async (b) => {
+      try {
+        w.offsite.update(dest.id, { config: { prefix: 'moved.example.com' } });
+      } catch (err) {
+        refused = err;
+      }
+      return check(b);
+    };
+    await w.offsite.uploadBackup(backup.id);
+    expect(String(refused)).toMatch(/or is copying one, so where it keeps them cannot change \(Path prefix\)/);
+    // Written, checked and recorded at the one path.
+    const copy = copiesOf(w, backup.id)[0]!;
+    expect(copy.status).toBe('complete');
+    expect(copy.remotePath).toBe(recorded);
+    for (const c of rcloneCalls(w).filter((c) => / (copy|check) /.test(c.argv))) expect(c.argv).toContain(`DEST:${recorded}`);
+  });
+
+  it("writes nothing when the copy's path changed while the upload checked the files, and tries again", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    addDestination(w);
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    w.offsite.tick();
+    // A move the lock did not see - here by hand: the row's path changes during the checks.
+    const check = w.core.backup.fetchableHere.bind(w.core.backup);
+    w.core.backup.fetchableHere = async (b) => {
+      w.db.update(backupCopies).set({ remotePath: 'b/elsewhere/demo/x' }).where(eq(backupCopies.backupId, backup.id)).run();
+      return check(b);
+    };
+    await w.offsite.uploadBackup(backup.id).catch(() => undefined);
+    expect(rcloneCalls(w).some((c) => /exec rclone copy /.test(c.argv))).toBe(false);
+    const copy = copiesOf(w, backup.id)[0]!;
+    expect(copy.error).toMatch(/moved while this copy was checked: nothing was written/);
+    expect(copy.nextAttemptAt).toBeGreaterThan(Date.now());
+    expect(copy.startedAt).toBeNull();
+  });
+
+  it("fixes a custom rclone remote's options once it holds backups there, the ones in its secrets too", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    const dest = addDestination(w, {
+      name: 'custom',
+      provider: 'rclone',
+      config: { type: 'webdav', path: 'backups', vendor: 'other' },
+      secrets: { url: 'https://dav-one.example.com', pass: 'sekrit' },
+    });
+    // Nothing written yet: it moves.
+    w.offsite.update(dest.id, { secrets: { url: 'https://dav-two.example.com' } });
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    w.offsite.tick();
+    await w.offsite.uploadBackup(backup.id);
+    expect(copiesOf(w, backup.id)[0]!.status).toBe('complete');
+    expect(w.offsite.toDto(w.offsite.byId(dest.id)).locationFixed).toBe(true);
+    // The finding: its URL, kept with its secrets, changed after a copy was written.
+    expect(() => w.offsite.update(dest.id, { secrets: { url: 'https://dav-three.example.com' } })).toThrow(/cannot change \(url\)/);
+    expect(() => w.offsite.update(dest.id, { config: { vendor: 'nextcloud' } })).toThrow(/cannot change \(vendor\)/);
+    expect(w.offsite.secretsOf(w.offsite.byId(dest.id)).url).toBe('https://dav-two.example.com');
+  });
+
+  it('fixes the endpoint of an S3-compatible destination once a failed attempt wrote there', async () => {
+    // The finding: an attempt wrote at one endpoint and failed; correcting the endpoint afterwards
+    // would let Delete purge the same path at the new one.
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    const dest = addDestination(w, {
+      name: 'compat',
+      provider: 's3-compatible',
+      config: { vendor: 'minio', endpoint: 's3.one.example.com', accessKeyId: 'AKIA', bucket: 'b', prefix: 'panel.example.com' },
+      secrets: { secretAccessKey: 'sekrit' },
+    });
+    const backup = await w.core.backup.create(site, 'scheduled', {});
+    w.offsite.tick();
+    w.docker.execQueue.push({ stdout: '', stderr: 'connection reset', exitCode: 1 });
+    await w.offsite.uploadBackup(backup.id).catch(() => undefined);
+    expect(copiesOf(w, backup.id)[0]!.startedAt).not.toBeNull();
+    expect(() => w.offsite.update(dest.id, { config: { endpoint: 's3.two.example.com' } })).toThrow(/\(Endpoint\)/);
+    // Its vendor stays a choice; a fixed endpoint is not what a vendor pick fills in.
+    w.offsite.update(dest.id, { config: { vendor: 'minio' } });
+    expect(w.offsite.configOf(w.offsite.byId(dest.id)).endpoint).toBe('s3.one.example.com');
+  });
+
+  it('counts the backups a destination is the only place of', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const { dest, made } = await fourCopied(w);
+    const other = addDestination(w, { name: 'other' });
+    copyAt(w, made[1]!, other);
+    for (const b of made.slice(0, 2)) await w.core.backup.removeLocalFiles(b);
+    expect(w.offsite.toDto(w.offsite.byId(dest.id)).stats.onlyHere).toBe(1);
+  });
+});
+
+describe('downloads and retention', () => {
+  it('leaves a backup alone while a download reads it', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    const dest = addDestination(w);
+    const old = await w.core.backup.create(site, 'scheduled', {});
+    await new Promise((r) => setTimeout(r, 5));
+    await w.core.backup.create(site, 'scheduled', {});
+    w.db
+      .insert(backupCopies)
+      .values({ backupId: old.id, destinationId: dest.id, status: 'complete', remotePath: 'b/x', completedAt: Date.now(), createdAt: Date.now() })
+      .run();
+
+    const done = w.core.backup.startReading(old.id);
+    expect(await w.core.backup.prune(1)).toEqual({ deleted: 0, offsiteOnly: 0 });
+    done();
+    expect(await w.core.backup.prune(1)).toEqual({ deleted: 0, offsiteOnly: 1 });
   });
 });
 
@@ -751,7 +2225,7 @@ describe('encryption', () => {
 
     // `check` cannot compare hashes against a crypt remote - rclone stores none - so it
     // would quietly degrade to a size comparison. `cryptcheck` hashes the encrypted form.
-    expect(/exec rclone (\w+)/.exec(calls[1]!.argv)?.[1]).toBe('cryptcheck');
+    expect(/exec rclone (\w+)/.exec(calls[3]!.argv)?.[1]).toBe('cryptcheck');
   });
 
   it('never puts the passphrase on the command line', async () => {
@@ -819,7 +2293,7 @@ describe('encryption', () => {
     const w = await makeWorld({ exec: hostExec });
     const dest = encrypted(w);
     const before = w.offsite.revealCrypt(dest.id);
-    w.offsite.update(dest.id, { retentionScheduled: 90, cryptPassword: 'try-to-change-me', cryptSalt: 'and-this' });
+    w.offsite.update(dest.id, { bwlimit: '2M', cryptPassword: 'try-to-change-me', cryptSalt: 'and-this' });
     expect(w.offsite.revealCrypt(dest.id)).toEqual(before);
   });
 
