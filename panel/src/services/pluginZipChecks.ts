@@ -294,7 +294,8 @@ export class PluginZipChecks implements CatalogVouchers {
       .from(pluginZipChecks)
       .innerJoin(plugins, eq(plugins.id, pluginZipChecks.pluginId))
       .where(and(eq(pluginZipChecks.status, 'done'), eq(pluginZipChecks.folder, folder)))
-      .orderBy(desc(pluginZipChecks.checkedAt))
+      // Newest check first; of two checked within one millisecond, the zip added later.
+      .orderBy(desc(pluginZipChecks.checkedAt), desc(pluginZipChecks.pluginId))
       .all();
     if (hits.length === 0) return null;
     const vouched: Record<string, string[]> = {};
@@ -334,7 +335,7 @@ export class PluginZipChecks implements CatalogVouchers {
       .from(pluginZipChecks)
       .innerJoin(plugins, eq(plugins.id, pluginZipChecks.pluginId))
       .where(eq(pluginZipChecks.status, 'done'))
-      .orderBy(desc(pluginZipChecks.checkedAt))
+      .orderBy(desc(pluginZipChecks.checkedAt), desc(pluginZipChecks.pluginId))
       .all();
     for (const { check, name } of rows) {
       if (!check.folder) continue;

@@ -136,6 +136,8 @@ describe("a catalog zip's check", () => {
     await w.core.pluginZipChecks.run(log, older.id);
     answer('2.1', { 'premium-pro.php': sha('c'), 'lib/rsa.php': sha('b'), 'lib/new.php': sha('d') });
     await w.core.pluginZipChecks.run(log, newer.id);
+    // A fast machine finishes both checks within one millisecond: the zip added later still comes first.
+    w.db.update(pluginZipChecks).set({ checkedAt: Date.now() }).run();
 
     // 2.1's check found nothing in the library 2.0's flagged: those bytes are vouched for by 2.1's.
     expect(w.core.pluginZipChecks.vouchFor('premium-pro', '2.2')).toMatchObject({
