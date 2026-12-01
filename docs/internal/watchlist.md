@@ -20,17 +20,17 @@ for a reason; remove one once there is nothing left to watch.
 | [RDAP: registry endpoints and bootstrap](#rdap-registry-endpoints-and-bootstrap) | Medium | 2026-11-13 13:08 UTC | .co, .io, .me and .us still absent from IANA; all four supplement endpoints publish `expiration`; RFC 8056 and ICANN's profile unchanged |
 | [Reminders: PHP and OS support dates](#reminders-php-and-os-support-dates) | Medium | 2026-11-13 13:02 UTC | All dates match; PHP 8.6 not out (GA due 2026-11-19); the interim Ubuntu 26.10 is not in the map |
 | [Reminders: Cloudflare token lifetime](#reminders-cloudflare-token-lifetime) | Medium | 2026-11-13 13:15 UTC | Contracts unchanged; neither verify endpoint is documented to take `cfoat_` OAuth tokens, so one would get no date |
-| [Traefik: an idle visitor's rate limit refills](#traefik-an-idle-visitors-rate-limit-refills) | High | 2026-11-24 09:18 UTC | Open upstream, fix #13958 awaiting review; not in v3.7.20 or v3.8.0; worked around. New, #14328: requests arriving at once each get a full bucket, past the bursts of 2 |
+| [Traefik: an idle visitor's rate limit refills](#traefik-an-idle-visitors-rate-limit-refills) | High | 2026-12-01 14:56 UTC | Open upstream; fixes #13958 and #14329 still wait for review on `v3.7`, which lost active support with 3.8.0, so they may ship only in 3.8.x; worked around |
 | [AMWScan: the pinned image and its signatures](#amwscan-the-pinned-image-and-its-signatures) | High | 2026-12-01 14:45 UTC | 0.21.20 is still the latest, pinned; engine test passes |
 | [AMWScan: WPL7's tuning of it](#amwscan-wpl7s-tuning-of-it) | Medium | 2026-12-01 14:45 UTC | 0.21.20 is still the latest; both overrides apply, `@preg_replace` is still dropped, and the probe signature `b694cdd3` is dropped only on a complete `sleep(…);` call alone on an indented line; engine test passes |
-| [SFTPGo: our build and its overwrite patch](#sftpgo-our-build-and-its-overwrite-patch) | High | 2026-11-24 09:19 UTC | 2.7.6 is the latest, no new advisory; patch still needed |
+| [SFTPGo: our build and its overwrite patch](#sftpgo-our-build-and-its-overwrite-patch) | High | 2026-12-01 14:55 UTC | 2.7.6 is the latest, no new advisory; patch still needed. Unreleased on `main`: upstream's own overwrite fix, which leaves out the file's mode, resumes and `scp`, and 74 scanner-reported fixes |
 | [PHP security releases and the site image's floor](#php-security-releases-and-the-site-images-floor) | High | 2026-11-28 19:58 UTC | No release since 2026-11-19: the bases, 0.5.0's and edge's images carry the floors; a notice's "between 14:00 and 14:30 UTC" is read as its date alone; the 30-minute refresh starts only every 7 to 10 hours, every run passing |
-| [phpredis: the pinned 6.3.0](#phpredis-the-pinned-630) | Medium | 2026-11-01 09:08 UTC | 6.3.0 is the latest on PECL and GitHub |
-| [Redis in the site image](#redis-in-the-site-image) | Medium | 2026-11-01 09:08 UTC | Debian's 5:8.0.2-3+deb13u3; three open issues on trixie, none reachable here; `LICENSE.txt` still offers AGPLv3 |
-| [The Redis Object Cache plugin: its constants and `wp redis`](#the-redis-object-cache-plugin-its-constants-and-wp-redis) | Medium | 2026-11-01 09:08 UTC | 3.0.0 is the latest; all seven constants and `status`, `enable`, `disable` are in its code |
-| [The cache plugins' clear hooks](#the-cache-plugins-clear-hooks) | Medium | 2026-11-01 09:08 UTC | Every hook is in the latest releases: WP Rocket 3.24, W3 Total Cache 2.11.0, WP Super Cache 3.1.4, LiteSpeed Cache 7.9.2, Autoptimize 3.1.17, Elementor 4.3.5, WooCommerce 11.2.1 |
+| [phpredis: the pinned 6.3.0](#phpredis-the-pinned-630) | Medium | 2026-12-01 14:58 UTC | 6.3.0 is the latest stable; 6.4.0 is at RC2, the first to build on PHP 8.6, which the panel does not offer yet |
+| [Redis in the site image](#redis-in-the-site-image) | Medium | 2026-12-01 14:58 UTC | Debian's 5:8.0.2-3+deb13u3, unchanged; three issues open on trixie. CVE-2026-82631 needs no module, but only the site's own PHP reaches it, which gains nothing; `LICENSE.txt` still offers AGPLv3 |
+| [The Redis Object Cache plugin: its constants and `wp redis`](#the-redis-object-cache-plugin-its-constants-and-wp-redis) | Medium | 2026-12-01 14:58 UTC | 3.0.2 is the latest; all seven constants and `status`, `enable`, `disable` are in its code; its new drop-in scans clean; engine test not run at this check |
+| [The cache plugins' clear hooks](#the-cache-plugins-clear-hooks) | Medium | 2026-12-01 14:58 UTC | Every hook is in the latest releases: WP Rocket 3.24.3, W3 Total Cache 2.11.1, WP Super Cache 3.1.5, LiteSpeed Cache 7.9.4, Autoptimize 3.1.17, Elementor 4.4.2, WooCommerce 11.3.1 |
 | [WP Rocket: its .htaccess rules, which WP-CLI deactivation leaves](#wp-rocket-its-htaccess-rules-which-wp-cli-deactivation-leaves) | Medium | 2026-11-25 10:47 UTC | 3.24.2: the rules come out only under a web server, and not while another domain's config file is left; markers `# BEGIN WP Rocket` and `# END WP Rocket` |
-| [The built-in cache rules' cookies and parameters](#the-built-in-cache-rules-cookies-and-parameters) | Medium | 2026-11-01 09:08 UTC | Every name is in the latest code or WP Rocket 3.24's lists; `wp_is_mobile()` tests the same words |
+| [The built-in cache rules' cookies and parameters](#the-built-in-cache-rules-cookies-and-parameters) | Medium | 2026-12-01 14:58 UTC | Every name is in the latest code or WP Rocket 3.24.3's lists; WPML's cookie comes from WooCommerce Multilingual's code, not WP Rocket's; `wp_is_mobile()` tests the same words |
 | [Debian's nginx and Apache, as the page cache and PHP sites rely on them](#debians-nginx-and-apache-as-the-page-cache-and-php-sites-rely-on-them) | Low | 2026-11-01 09:08 UTC | nginx 1.26.3-3+deb13u10 and Apache 2.4.69-1~deb13u1 on trixie-security, as tested; engine test not run at this check |
 | [PHP-FPM: `[PATH=]` and `[HOST=]` in a `.user.ini`](#php-fpm-path-and-host-in-a-userini) | Low | 2026-11-01 09:08 UTC | No upstream issue found; `php_ini_parser_cb` unchanged in its handling; not re-run at this check |
 | [PHP-FPM: `ondemand` and requests arriving together](#php-fpm-ondemand-and-requests-arriving-together) | Low | 2026-11-01 12:13 UTC | On PHP 8.4.27, two 4 s requests at once take 8 s on `ondemand` and 4 s on `dynamic` |
@@ -41,8 +41,8 @@ for a reason; remove one once there is nothing left to watch.
 | [Docker: the build cache and image names, as the nightly clean-up reads them](#docker-the-build-cache-and-image-names-as-the-nightly-clean-up-reads-them) | Medium | 2026-11-28 18:22 UTC | Docker 29.10.1: both prune parameters trim, oldest first; `all` would still remove shared layers first; GC policy and image listing unchanged |
 | [Docker: a CPU cap stays on a running container](#docker-a-cpu-cap-stays-on-a-running-container) | Low | 2026-10-19 16:22 UTC | Open upstream; worked around by a new container |
 | [Docker: a signal counts as stopping a container by hand](#docker-a-signal-counts-as-stopping-a-container-by-hand) | Medium | 2026-11-01 06:30 UTC | Docker 28.1.1: after `docker kill --signal USR1`, a container with `unless-stopped` that exits stays down |
-| [Traefik: a router on web beside the HTTPS redirect](#traefik-a-router-on-web-beside-the-https-redirect) | High | 2026-11-24 09:19 UTC | Traefik 3.7.20 and 3.8.0: nothing on entry point redirections, router priorities or the ACME HTTP challenge; engine test not run at this check |
-| [Docker: an image's labels on its container](#docker-an-images-labels-on-its-container) | High | 2026-11-24 09:19 UTC | Docker 29.10.0, Traefik 3.7.20 and 3.8.0: nothing on label inheritance, `exposedByDefault` or the default rule; engine test not run at this check |
+| [Traefik: a router on web beside the HTTPS redirect](#traefik-a-router-on-web-beside-the-https-redirect) | High | 2026-12-01 14:56 UTC | No release since 3.7.20 and 3.8.0; nothing since on entry point redirections, router priorities or the ACME HTTP challenge; engine test not run at this check |
+| [Docker: an image's labels on its container](#docker-an-images-labels-on-its-container) | High | 2026-12-01 14:57 UTC | Docker 29.10.1, and no Traefik release since 3.7.20 and 3.8.0: nothing on label inheritance, `exposedByDefault` or the default rule; engine test not run at this check |
 | [Docker: the names in an image archive](#docker-the-names-in-an-image-archive) | Medium | 2026-11-14 20:51 UTC | Docker 28.1.1 and 27.5.1: the classic store reads `manifest.json`, containerd's `index.json`; renamed in both, only the panel's name lands |
 | [Docker: the registry's distribution answer and pulls with a login](#docker-the-registrys-distribution-answer-and-pulls-with-a-login) | Medium | 2026-11-14 20:51 UTC | Docker 28.1.1 and 27.5.1: a digest without a pull, with the login; platforms for a list only on containerd's store |
 | [Docker: unprivileged ports from 0](#docker-unprivileged-ports-from-0) | Low | 2026-11-14 20:51 UTC | Docker 28.1.1 sets `ip_unprivileged_port_start=0` in a container's namespace |
@@ -75,7 +75,7 @@ for a reason; remove one once there is nothing left to watch.
 | [sodium_compat for PHP 7.0 in CI](#sodium_compat-for-php-70-in-ci) | Low | 2026-10-09 15:55 UTC | 1.24.2 is the newest 1.x and takes PHP 7; 2.x needs 8.1 |
 | [GNU tar: its words for a file that changes while it is read](#gnu-tar-its-words-for-a-file-that-changes-while-it-is-read) | Low | 2026-11-25 10:47 UTC | 1.35 on Ubuntu 24.04 and 26.04: exit 1 and three messages for a file changed, removed or shorter while read; exit 2 for one it cannot read |
 | [The MariaDB image's bash and client, as the database browser and imports rely on them](#the-mariadb-images-bash-and-client-as-the-database-browser-and-imports-rely-on-them) | Medium | 2026-11-19 08:16 UTC | `mariadb:11.4` (11.4.13 on Ubuntu 24.04, rebuilt 2026-11-11) has bash 5.2 with `/dev/tcp`, and its client refuses a dump's commands; the engine test passes |
-| [Adminer: the pinned build and its advisories](#adminer-the-pinned-build-and-its-advisories) | High | 2026-11-24 10:07 UTC | 6.3.1, the latest, pinned as `6.3.1-wpl7.1` on PHP 8.4.28; the panel takes its 303 sign-in; engine test passes |
+| [Adminer: the pinned build and its advisories](#adminer-the-pinned-build-and-its-advisories) | High | 2026-12-01 14:55 UTC | 6.3.1 is still the latest, pinned as `6.3.1-wpl7.1`; no new advisory; its base is still PHP 8.4.28 |
 | [wordpress.org's directory, as the panel's closed flag reads it](#wordpressorgs-directory-as-the-panels-closed-flag-reads-it) | Medium | 2026-11-19 11:43 UTC | The feed still calls `bbpress` and `bbpress-private-replies` closed and misses `captcha`; the directory answers as `wporgListing` reads them |
 | [Google's crawler address lists](#googles-crawler-address-lists) | Medium | 2026-11-03 09:35 UTC | Both answer: 589 prefixes, none wider than a /27 or a /64 |
 | [ssh2: how a channel closes, as the panel's SSH channels rely on it](#ssh2-how-a-channel-closes-as-the-panels-ssh-channels-rely-on-it) | Low | 2026-11-15 10:57 UTC | 1.17.0 is the latest; channels half-open by default, `destroy()` never marks one destroyed, `'close'` waits for `'end'` or an unreadable stream |
@@ -91,30 +91,22 @@ for a reason; remove one once there is nothing left to watch.
 ## Traefik: an idle visitor's rate limit refills
 
 - **Priority:** High
-- **Last checked:** 2026-11-24 09:18 UTC. [traefik#13957](https://github.com/traefik/traefik/issues/13957)
-  is open, with nothing from the Traefik team since 2026-09-28. Its fix,
+- **Last checked:** 2026-12-01 14:56 UTC. No Traefik release since v3.7.20, v3.8.0 and v2.11.64
+  (2026-11-23); `traefik:v3.7` is still 3.7.20.
+  [traefik#13957](https://github.com/traefik/traefik/issues/13957) is open, with nothing from the
+  Traefik team since 2026-09-28. Its fix,
   [traefik#13958](https://github.com/traefik/traefik/pull/13958) (against `v3.7`, milestone 3.7),
-  still waits for review. Two users have commented since the last check. One (2026-11-19) measured
-  a residual on top of it: the in-memory map keeps expiries in whole seconds, so a bucket can still
-  go up to a second early, and suggested a one-line follow-up. v3.7.20, v3.8.0 and v2.11.64 came
-  out on 2026-11-23, none with a rate-limiter item in its notes. `traefik:v3.7` moved to 3.7.20 that
-  evening and does not follow 3.8 (`v3.8` and `latest` do). Nothing under
-  `pkg/middlewares/ratelimiter` has changed on `v3.7`, `v3.8` or `master` since 2026-09-24.
-  3.7.20 fixes three advisories, published on 2026-11-24: memory exhaustion through the Compress
-  middleware's Brotli writer
-  ([GHSA-3rh5-223h-cpwr](https://github.com/traefik/traefik/security/advisories/GHSA-3rh5-223h-cpwr),
-  high), provider credentials in debug logs and support dumps (GHSA-42x2-976f-ph52), and hosts with
-  a trailing dot evading TLS-option conflict detection (GHSA-9657-c2gv-wjpj). None reaches WPL7,
-  which sets up no Compress middleware, no HTTP provider, no Docker provider password and no
-  client-certificate TLS options, and logs at INFO. A server gets them when it next pulls
-  `traefik:v3.7`. New and related:
-  [traefik#14328](https://github.com/traefik/traefik/issues/14328) (2026-11-19, labelled confirmed):
-  in the in-memory backend, requests that arrive at once from a source without a bucket each make a
-  full one, so more than `burst` get through, and again each time an idle bucket has expired
-  (#13957). Its test let up to 16 of 16 simultaneous first requests through at a burst of 5. The
-  bursts of 2 do not cover a guesser who sends requests in parallel after each pause; not measured
-  here. Its fix, [traefik#14329](https://github.com/traefik/traefik/pull/14329) (against `v3.7`, no
-  milestone), waits for review.
+  still waits for review. A user measured a residual on top of it (2026-11-19): expiries are kept in
+  whole seconds, so a bucket can still go up to a second early, which per-minute limits barely feel.
+  [traefik#14328](https://github.com/traefik/traefik/issues/14328) is open, labelled confirmed, no
+  milestone; on 2026-11-23 a maintainer named
+  [traefik#14329](https://github.com/traefik/traefik/pull/14329) (against `v3.7`, no milestone) as
+  its fix, which also waits for review. Nothing under `pkg/middlewares/ratelimiter` has changed on
+  `v3.7`, `v3.8` or `master` since 2026-09-24, and no Traefik advisory has come out since the three
+  of 2026-11-24. New: 3.7's active support ended with 3.8.0. It gets only critical bug and security
+  fixes now, with no end date published (3.6's ended about three months after its active support),
+  and since 2026-11-27 Traefik's bot closes new pull requests against `v3.7`. Both fixes are older
+  and still open there, but they may ship only in 3.8.x, which `traefik:v3.7` does not follow.
 - **The problem:** Traefik drops a visitor's rate-limit bucket after `1 + 1/rate` seconds without
   a request - 2 seconds for limits of one a second or more, 4 for 20 a minute - and starts the
   next request on a full burst. With logins at 20 a minute in bursts of 30, a guesser who paused
@@ -127,9 +119,11 @@ for a reason; remove one once there is nothing left to watch.
   Requests and assets keep their large bursts; `docs/security.md` lists that as a known limit.
 - **Check:** `gh issue view 13957 -R traefik/traefik --comments`, `gh issue view 14328 -R
   traefik/traefik --comments` and its fix, `gh pr view 14329 -R traefik/traefik`, and the release
-  notes of every Traefik release since the last check for rate-limit changes. `traefik:v3.7` follows 3.7.x
-  releases: `setup.sh` pulls it (`compose pull`) whenever it runs, as on an update.
-- **When it changes:** once a release we deploy has the fix, measure it. Use a file-provider
+  notes of every Traefik release since the last check for rate-limit changes, and whether the two
+  fixes move to `v3.8` or `master`. `traefik:v3.7` follows 3.7.x releases: `setup.sh` pulls it
+  (`compose pull`) whenever it runs, as on an update.
+- **When it changes:** once a release we deploy has the fix, measure it. If it ships only in 3.8.x,
+  it reaches servers once `deploy/docker-compose.yml` moves to `traefik:v3.8`. Use a file-provider
   router with `rateLimit` average 20, period 1m, burst 30. Send 40 requests, wait five seconds,
   send 40 more: fixed, the second round gets one or two through, not 30. For #14328's fix, send 40
   at once from an address with no bucket: fixed, 30 get through, not 40. Then offer the user the
@@ -212,20 +206,19 @@ for a reason; remove one once there is nothing left to watch.
 ## SFTPGo: our build and its overwrite patch
 
 - **Priority:** High
-- **Last checked:** 2026-11-24 09:19 UTC. We build v2.7.6 (commit 62ae9ba3) with
+- **Last checked:** 2026-12-01 14:55 UTC. We build v2.7.6 (commit 62ae9ba3) with
   `deploy/sftpgo-image/staged-overwrite.patch`; v2.7.6 (2026-09-19) is still the latest release,
-  and no advisory has been published since the four of that day, which 2.7.6 fixes (one high:
-  stored XSS through directory names in the WebClient). The `2.7.x` branch has not moved since
-  2026-09-26. `main` got 9 commits, 2026-11-19 to 2026-11-21. One (0f4cece8) removes creating
-  symbolic links over every protocol (`symlink_mode` is ignored with a warning) and opens sub-path
-  mounts inside their folder; WPL7 never grants `create_symlinks` (`FULL_ACCESS` in
-  `panel/src/services/ftpConfig.ts`). The others merge directories in recursive copies, refuse a
-  file in a parent path on object storage, add `loaddata-fail-on-error`, and update dependencies.
-  None changes how an upload replaces a file: the FTP, SFTP and SCP handlers on `main` still rename
-  the existing file to the temporary path first, and `BaseTransfer.Close`
-  (`internal/common/transfer.go`) is unchanged since 2026-10-17. The patch's code still applies to
-  `main` (360ca011), with offsets; the one test hunk in `internal/sftpd/sftpd_test.go` still does
-  not. `main` needs Go 1.27, so the builder image moves with the next release.
+  and no advisory has been published since the four of that day. The `2.7.x` branch has not moved
+  since 2026-09-26. `main` got 99 commits, 2026-11-21 to 2026-11-30 (360ca011 to b1d9a566). 74 fix
+  reports from Anthropic's OSS Scanner, several in the SFTP, SCP and FTP code WPL7 uses: writes and
+  reads on a failed transfer, SCP's protocol messages, path lengths, upload sizes. None has an
+  advisory or a release yet, so how severe they are is not known. One, ff463115 (2026-11-28), is
+  upstream's own overwrite fix: with atomic uploads, an overwrite goes to a new temporary file and
+  the old file stays until it is complete. It leaves out what the patch also covers: the new file
+  gets the default mode, not the old file's, and an upload that continues the file - a resume, or
+  an OpenSSH `scp` upload, which upstream counts as one - still moves the old file away first. The
+  patch's FTP, SFTP and SCP hunks no longer apply to `main`. `main` still needs Go 1.27. Engine
+  test not run at this check.
 - **The problem:** SFTPGo is on the internet (FTP and SFTP). Upstream's `upload_mode: 1` renames
   an existing file to a temporary name before an overwrite, so the file is missing for the whole
   transfer - WordPress without its `wp-config.php` shows the installer - and is deleted if the
@@ -239,7 +232,11 @@ for a reason; remove one once there is nothing left to watch.
     `deploy/sftpgo-image/Dockerfile` and `deploy/sftpgo-image/VERSION`, and rebase the patch.
   - Build the image and check that an overwrite over SFTP keeps the old file until the new one is
     complete. Then publish it (the `sftpgo` job in `build-images.yml`).
-  - **Upstream fixes the overwrite itself:** drop the patch.
+  - **A release carries ff463115**, upstream's own overwrite fix: rewrite the patch on top of it,
+    for the old file's mode and for an upload that continues the file, or tell the user what
+    upstream's behaviour would change if the patch went. That release also carries the
+    scanner-reported fixes on `main`: treat it as a security release.
+  - **Upstream fixes the overwrite in full:** drop the patch.
 
 ## PHP security releases and the site image's floor
 
@@ -306,26 +303,36 @@ for a reason; remove one once there is nothing left to watch.
 ## phpredis: the pinned 6.3.0
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-01 09:08 UTC. PECL's `latest.txt` and `stable.txt` and GitHub's latest release all say
-  6.3.0, from 2025-11-06. It builds and loads on the PHP 8.2, 8.4 and 8.5 the site image was tested on.
+- **Last checked:** 2026-12-01 14:58 UTC. PECL's `stable.txt` and GitHub's latest release say 6.3.0,
+  from 2025-11-06. `latest.txt` says 6.4.0RC2, a beta from 2026-11-30, after 6.4.0RC1 on 2026-11-23.
+  6.4.0 is the first to build on PHP 8.6 (out 2026-11-19): 8.6 hands a session handler its save path
+  as a `zend_string`, and 6.3.0's `redis_session.c` takes a `char *`. That was read in the code, not
+  built. The panel offers PHP 8.2 to 8.5. Engine test not run at this check.
 - **The problem:** `deploy/wordpress-image/Dockerfile` pins `pecl install redis-6.3.0`, the client the
   object cache plugin talks to Redis with. A release can carry a fix the image needs, and a new PHP
   branch needs a version that builds on it.
-- **Check:** `curl -s https://pecl.php.net/rest/r/redis/latest.txt`, and
-  `gh release list -R phpredis/phpredis --limit 3` for what changed.
+- **Check:** `curl -s https://pecl.php.net/rest/r/redis/stable.txt` (`latest.txt` shows betas too),
+  and `gh release list -R phpredis/phpredis --limit 3` for what changed.
 - **When it changes:** move the pin in the Dockerfile, and the version on
   `docs/site/src/content/docs/reference/third-party.mdx`. Build the image for the oldest and newest PHP
   on offer and run `WPL7_ENGINE_TESTS=1 npx vitest run test/engine/siteStack.test.ts`: `wp redis status`
-  has to say connected.
+  has to say connected. PHP 8.6 needs 6.4.0 or later: move the pin before 8.6 joins `WP_PHP_VERSIONS`.
 
 ## Redis in the site image
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-01 09:08 UTC. trixie-security has `redis` 5:8.0.2-3+deb13u3, which the image installs.
-  Debian's tracker has three issues open on trixie, no DSA for any. CVE-2026-92925 is in the cluster bus,
-  and cluster mode is off here. CVE-2026-82677 and CVE-2026-82631 are from valkey's reports, marked minor,
-  and Debian's notes say they need a loaded module, and none is loaded here. `LICENSE.txt` on `unstable`
-  still offers RSALv2, SSPLv1 or AGPLv3. Redis's own latest is 8.10.3, and forky has 8.0.6.
+- **Last checked:** 2026-12-01 14:58 UTC. trixie and trixie-security still have `redis`
+  5:8.0.2-3+deb13u3, which the image installs. Debian's tracker has the same three issues open on
+  trixie, no DSA for any. CVE-2026-92925 is in the cluster bus, and cluster mode is off here;
+  bookworm got a fix (DLA-4794-1), trixie none. CVE-2026-82677 and CVE-2026-82631 are from valkey's
+  reports; Debian filed bugs for both on 2026-11-28 (#1155681, #1155680), and sid has no fix. 82677
+  needs a loaded module, and none is loaded here. 82631 needs none, which the last check had wrong:
+  any client of the socket can set it off, through client eviction (`CONFIG SET maxmemory-clients`).
+  That is the first step below, looked at: only the site's own PHP reaches the socket, and Redis runs
+  as www-data like PHP (`setpriv` in `wpl7-start`), so it gives nothing PHP doesn't already have, and
+  Redis's own repo would add a third-party source for nothing. `LICENSE.txt` on `unstable` still
+  offers RSALv2, SSPLv1 or AGPLv3. Redis's own latest is 8.12.0 (2026-11-22), and forky still has
+  8.0.6.
 - **The problem:** the image takes Debian's `redis-server`, with Debian's fixes, and Redis itself no longer
   supports 8.0. That is acceptable because Redis has no port (`port 0`) and a socket only www-data can use,
   so only the site's own PHP reaches it, and a hole in it gives nothing PHP doesn't already have. WPL7 runs
@@ -345,9 +352,12 @@ for a reason; remove one once there is nothing left to watch.
 ## The Redis Object Cache plugin: its constants and `wp redis`
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-01 09:08 UTC. 3.0.0, from 2026-09-18, is the latest on wordpress.org. Its code reads all seven
-  constants, and `includes/cli/class-commands.php` has `status`, `enable` and `disable`. Its drop-in still
-  names itself "Redis Object Cache Drop-In".
+- **Last checked:** 2026-12-01 14:58 UTC. 3.0.2, from 2026-11-26, is the latest on wordpress.org,
+  after 3.0.1. Its code reads all seven constants, `includes/cli/class-commands.php` has `status`,
+  `enable` and `disable`, and `status` still says `Connected` once a ping succeeds. Its drop-in still
+  names itself "Redis Object Cache Drop-In". The drop-in differs from 3.0.0's: `INFO` runs only when
+  needed, it counts the bytes it writes, and it has fixes for shards. On AMWScan 0.21.20 with WPL7's
+  tuning it is clean. The engine test was not run at this check.
 - **The problem:** the `site.objectCache` job (`panel/src/jobs/handlers/caches.ts`) installs whatever
   wordpress.org has when someone switches the object cache on, then runs `wp redis enable` and looks for
   `Status: Connected` in `wp redis status`. `REDIS_CONSTANTS` in `panel/src/services/wpCachePhp.ts` sets
@@ -360,23 +370,24 @@ for a reason; remove one once there is nothing left to watch.
   For a new version, grep its zip for the seven names and read `includes/cli/class-commands.php`.
 - **When it changes:** adapt the constants and the job, and run
   `WPL7_ENGINE_TESTS=1 npx vitest run test/engine/siteStack.test.ts`, which uses the real plugin. Run a
-  malware scan over its new drop-in once: 3.0.0 was clean on AMWScan 0.21.12.
+  malware scan over its new drop-in once: 3.0.0 was clean on AMWScan 0.21.12, 3.0.2 on 0.21.20.
 
 ## The cache plugins' clear hooks
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-01 09:08 UTC. Each is fired in the latest release's own code:
-  - WP Rocket 3.24, `inc/functions/files.php`: `after_rocket_clean_domain`, `after_rocket_clean_cache_dir`,
-    `after_rocket_clean_minify`.
-  - W3 Total Cache 2.11.0, `CacheFlush_Locally.php`: `w3tc_flush_all`, `w3tc_flush_posts`,
+- **Last checked:** 2026-12-01 14:58 UTC. Each is fired in the latest release's own code:
+  - WP Rocket 3.24.3, `inc/functions/files.php`: `after_rocket_clean_domain`,
+    `after_rocket_clean_cache_dir`, `after_rocket_clean_minify`. The file changed since 3.24 only in
+    how pages with a query string are cleared.
+  - W3 Total Cache 2.11.1, `CacheFlush_Locally.php`: `w3tc_flush_all`, `w3tc_flush_posts`,
     `w3tc_flush_after_minify`.
-  - WP Super Cache 3.1.4, `wp-cache-phase2.php`: `wp_cache_cleared`.
-  - LiteSpeed Cache 7.9.2, `src/purge.cls.php`: `litespeed_purged_all`, `litespeed_purged_all_lscache`,
+  - WP Super Cache 3.1.5, `wp-cache-phase2.php` and `inc/cache-files.php`: `wp_cache_cleared`.
+  - LiteSpeed Cache 7.9.4, `src/purge.cls.php`: `litespeed_purged_all`, `litespeed_purged_all_lscache`,
     `litespeed_purged_all_cssjs`.
   - Autoptimize 3.1.17, `classes/autoptimizeCache.php`: `autoptimize_action_cachepurged`, from shutdown at
     priority 11.
-  - Elementor 4.3.5, `core/files/manager.php`: `elementor/core/files/clear_cache`.
-  - WooCommerce 11.2.1, `includes/wc-stock-functions.php` and
+  - Elementor 4.4.2, `core/files/manager.php`: `elementor/core/files/clear_cache`.
+  - WooCommerce 11.3.1, `includes/wc-stock-functions.php` and
     `includes/data-stores/class-wc-product-data-store-cpt.php`: `woocommerce_product_set_stock`,
     `woocommerce_variation_set_stock`, `woocommerce_product_set_stock_status`,
     `woocommerce_variation_set_stock_status`.
@@ -389,7 +400,9 @@ for a reason; remove one once there is nothing left to watch.
   in an empty folder, and a grep for `do_action` with the name. For WP Rocket,
   `gh release list -R wp-media/wp-rocket --limit 3`, then that tag's `inc/functions/files.php`.
 - **When it changes:** add the new action to `$changes` in `WP_CACHE_CODE` and keep the old one while
-  releases that fire it are in use. Update the versions in its comments and here.
+  releases that fire it are in use. Update the versions in its comments and here. Never the comments
+  alone: they are part of `runtimeDigest()` (`siteCaches.ts`), so changing them rewrites every site's
+  `wp-cache.php` and empties every page cache once.
 
 
 ## WP Rocket: its .htaccess rules, which WP-CLI deactivation leaves
@@ -419,23 +432,25 @@ for a reason; remove one once there is nothing left to watch.
 ## The built-in cache rules' cookies and parameters
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-01 09:08 UTC. Read in the latest code:
-  - WooCommerce 11.2.1: `woocommerce_items_in_cart`, `woocommerce_cart_hash`, `wp_woocommerce_session_`,
+- **Last checked:** 2026-12-01 14:58 UTC. Read in the latest code:
+  - WooCommerce 11.3.1: `woocommerce_items_in_cart`, `woocommerce_cart_hash`, `wp_woocommerce_session_`,
     the option `woocommerce_default_customer_address` with `geolocation` and `geolocation_ajax`, and the
     `?v=` of `WC_Cache_Helper::geolocation_ajax_redirect`.
   - Easy Digital Downloads 3.7.3: `edd_items_in_cart`.
-  - Polylang 3.9.1: `pll_language`.
+  - Polylang 3.9.2: `pll_language`.
   - WooCommerce Multilingual 5.6.3: `wcml_client_currency`, `wcml_client_currency_language` and
-    `wcml_client_country`, as WP Rocket 3.24 lists them. They are cookies only when something picks its cookie
-    store through `wcml_user_store_strategy`, as WP Rocket does. By default it keeps them in WooCommerce's
-    session, whose cookie skips the cache.
-  - CURCY 2.2.20: `wmc_current_currency`, `wmc_current_currency_old`.
-  - WOOCS 1.5.6: `woocs_current_currency`.
-  - From WP Rocket 3.24's lists, because the plugins aren't on wordpress.org: Aelia's
-    `aelia_cs_selected_currency`, `aelia_customer_country`, `aelia_customer_state`, `aelia_tax_exempt`, the
-    Currency Converter Widget's `woocommerce_current_currency`, and WPML's `wp-wpml_current_language`.
-  - WordPress 7.1.4: `wp_is_mobile()` tests the hint, then `Mobile`, `Android`, `Silk/`, `Kindle`,
-    `BlackBerry`, `Opera Mini` and `Opera Mobi`, which the phones copy repeats.
+    `wcml_client_country`, as WP Rocket 3.24.3 lists them. They are cookies only when something picks
+    its cookie store through `wcml_user_store_strategy`, as WP Rocket does. By default it keeps them in
+    WooCommerce's session, whose cookie skips the cache. Its code also names WPML's cookie,
+    `wp-wpml_current_language` (`WCML_Switch_Lang_Request::COOKIE_NAME`); WP Rocket's lists have no
+    WPML cookie, which the last checks said they had.
+  - CURCY 2.2.23: `wmc_current_currency`, `wmc_current_currency_old`.
+  - WOOCS 1.5.8: `woocs_current_currency`.
+  - From WP Rocket 3.24.3's lists, because the plugins aren't on wordpress.org: Aelia's
+    `aelia_cs_selected_currency`, `aelia_customer_country`, `aelia_customer_state`,
+    `aelia_tax_exempt`, and the Currency Converter Widget's `woocommerce_current_currency`.
+  - WordPress 7.1.5 and trunk: `wp_is_mobile()` tests the hint, then `Mobile`, `Android`, `Silk/`,
+    `Kindle`, `BlackBerry`, `Opera Mini` and `Opera Mobi`, which the phones copy repeats.
 - **The problem:** `CACHE_RULE_GROUPS` and `HARMLESS_COOKIES` in `panel/shared/cacheRules.ts` are on for
   every site. A visitor with a cookie nothing knows can't store a page, but can get one. So a cart cookie that
   was renamed gives a visitor the page without their cart, and a renamed currency cookie shows them the
@@ -444,8 +459,9 @@ for a reason; remove one once there is nothing left to watch.
   lists, `inc/3rd-party/plugins/ecommerce/` and `inc/functions/i18n.php` at its latest tag. For the phones,
   `wp_is_mobile` in `wp-includes/vars.php`.
 - **When it changes:** add the new name to its group, with its id, and keep the old one while releases that
-  use it are around. `runtimeChangedSinceLastApply` brings a release's new rules to every site at the next
-  boot, and the page cache clears. Anything new gets the same check, in the plugin's own code.
+  use it are around. `sweepSiteRuntime()` with `runtimeDigest()` (`panel/src/services/siteCaches.ts`)
+  brings a release's new rules to every site at the next boot, or within the hour, and the page cache
+  clears. Anything new gets the same check, in the plugin's own code.
 
 ## Debian's nginx and Apache, as the page cache and PHP sites rely on them
 
@@ -672,19 +688,19 @@ for a reason; remove one once there is nothing left to watch.
 ## Traefik: a router on web beside the HTTPS redirect
 
 - **Priority:** High
-- **Last checked:** 2026-11-24 09:19 UTC. v3.7.20 and v3.8.0 came out on 2026-11-23; `traefik:v3.7`
-  is now 3.7.20 and does not follow 3.8. Neither's notes, nor the v3.8.0 migration guide, touch entry
-  point redirections, router priorities or the ACME HTTP challenge. 3.7.20 moves lego to v5.7.0 and
-  keeps the OCSP staple cache alive. 3.8.0 adds `**.` wildcard hosts, which rank below single
-  wildcards and leave the default priority of existing rules unchanged. From v3.7.19 to v3.7.20
-  nothing changed in the internal provider that makes the redirect router, nor in the HTTP
-  challenge's code. The engine test was not run at this check. At the last one, on Traefik 3.7.19
-  with `deploy/docker-compose.yml`'s flags and the redirect at priority 1, a container app's router
-  on `web` answered plain http, and every other request on port 80 still redirected: a WordPress and
-  a PHP site under the panel's labels and protection files, and a host nobody has. The ACME challenge
-  router (`acme-http@internal`, MaxInt) stayed above every app route, and Pebble issued certificates
-  over HTTP-01 for the app's host and the sites'. Without the flag, the redirect beats every router
-  on `web`.
+- **Last checked:** 2026-12-01 14:56 UTC. No Traefik release since v3.7.20 and v3.8.0
+  (2026-11-23); `traefik:v3.7` is still 3.7.20. Since then `v3.7` has had two documentation commits
+  and `v3.8` seven, none about entry point redirections, router priorities or the HTTP challenge:
+  the internal provider that makes the redirect router, the HTTP challenge's code, the entry point
+  options and the HTTP muxer are unchanged on `v3.7`, `v3.8` and `master`. lego v5.8.0 to v5.8.2,
+  waiting on `v3.8` for 3.8.1, change nothing in HTTP-01. 3.7 lost active support with 3.8.0, so a
+  move to `traefik:v3.8` runs this test on 3.8 first. The engine test was not run at this check. At
+  the last one, on Traefik 3.7.19 with `deploy/docker-compose.yml`'s flags and the redirect at
+  priority 1, a container app's router on `web` answered plain http, and every other request on
+  port 80 still redirected: a WordPress and a PHP site under the panel's labels and protection
+  files, and a host nobody has. The ACME challenge router (`acme-http@internal`, MaxInt) stayed
+  above every app route, and Pebble issued certificates over HTTP-01 for the app's host and the
+  sites'. Without the flag, the redirect beats every router on `web`.
 - **The problem:** a container app may answer plain http (a payment provider's webhook, an old client).
   Traefik's entry point redirect is a router of its own; its default priority is the highest there is,
   so a router on `web` never answers. Set to 1, any router there wins over it.
@@ -703,17 +719,20 @@ for a reason; remove one once there is nothing left to watch.
 ## Docker: an image's labels on its container
 
 - **Priority:** High
-- **Last checked:** 2026-11-24 09:19 UTC. Docker Engine 29.10.0 (2026-11-16, API 1.57) is the only
-  Engine release since the last check; neither its notes nor the API changelog say anything about
-  labels. Traefik 3.7.20 and 3.8.0 change nothing in how the Docker provider reads labels:
-  `pkg/config/label` and the provider's label parsing are unchanged, `exposedByDefault` still
-  defaults to true and the default rule is still `` Host(`{{ normalize .Name }}`) ``. 3.7.20 only
-  keeps the provider's password out of logs. The engine test (items 3 and 7) was not run at this
-  check. At the last one, on Docker 28.1.1 with Traefik 3.7.19, an image's `traefik.*` and `wpl7.*`
-  labels landed on a container made without labels: Traefik routed another site's domain to it at
-  once, and `listManaged(['wpl7.role=wordpress'])` counted it as that site's. `traefik.enable=false`
-  on the container won over the image's. A container with `traefik.enable=true` and only a service
-  label got a default router, `Host(<container name>)` with no TLS, on ports 80 and 443.
+- **Last checked:** 2026-12-01 14:57 UTC. Docker Engine 29.10.1 (2026-11-24, still API 1.57) is the
+  only Engine release since the last check; neither its notes nor the API changelog say anything
+  about labels, and nothing about labels has merged on moby's `master` since. Its two advisories, a
+  `docker cp` race that writes through read-only bind mounts (CVE-2026-135124) and unbounded reads
+  of passwd and group files (CVE-2026-135844), are not about labels; the panel never uses Docker's
+  archive API (`siteFiles.ts`). No Traefik release since 3.7.20 and 3.8.0: the Docker provider last
+  changed on 2026-11-17, `exposedByDefault` still defaults to true and the default rule is still
+  `` Host(`{{ normalize .Name }}`) ``; 3.7.20 only keeps the provider's password out of logs. The
+  engine test (items 3 and 7) was not run at this check. At the last one, on Docker 28.1.1 with
+  Traefik 3.7.19, an image's `traefik.*` and `wpl7.*` labels landed on a container made without
+  labels: Traefik routed another site's domain to it at once, and
+  `listManaged(['wpl7.role=wordpress'])` counted it as that site's. `traefik.enable=false` on the
+  container won over the image's. A container with `traefik.enable=true` and only a service label
+  got a default router, `Host(<container name>)` with no TLS, on ports 80 and 443.
 - **The problem:** a container app's image is the user's, built elsewhere. Its labels would claim
   domains in Traefik and pass for a site's container in the panel's sweeps.
 - **What we do about it:** an image with a `traefik.*` or `wpl7.*` label is refused after its pull or
@@ -723,9 +742,11 @@ for a reason; remove one once there is nothing left to watch.
 - **Check:** the Docker Engine and Traefik release notes since the last check for label inheritance,
   `exposedByDefault` and the Docker provider's default rule. To measure: items 3 and 7 of the engine
   test above.
-- **When it changes:** if Traefik stops honouring `traefik.enable=false` over an image's label, the
-  container needs `--providers.docker.exposedbydefault=false` on the stack, with every site's router
-  opted in. If Docker stops passing labels on, nothing has to change.
+- **When it changes:** if Traefik stops honouring `traefik.enable=false` over an image's label, only
+  `labelRefusal` keeps such an image out: the stack already runs with
+  `--providers.docker.exposedbydefault=false`, and sites opt in with `traefik.enable=true`. Tell the
+  user, and make sure the refusal still runs on every pull and load. If Docker stops passing labels
+  on, nothing has to change.
 
 ## Docker: the names in an image archive
 
@@ -1567,8 +1588,11 @@ for a reason; remove one once there is nothing left to watch.
 ## Adminer: the pinned build and its advisories
 
 - **Priority:** High
-- **Last checked:** 2026-11-24 10:07 UTC, moving the pin to 6.3.1 (2026-11-20, the latest). The
-  MySQL English build's SHA-256 matches GitHub's own digest of the file. 6.3.1 fixes two advisories.
+- **Last checked:** 2026-12-01 14:55 UTC. 6.3.1 (2026-11-20) is still the latest release, and
+  no advisory has been published since its two. `main` has 10 commits since, bug fixes only.
+  `php:8.4-cli-alpine` is still PHP 8.4.28, the latest 8.4. Engine test not run at this check.
+- **Pinned at 6.3.1** on 2026-11-24. The MySQL English build's SHA-256 matches GitHub's own
+  digest of the file. 6.3.1 fixes two advisories.
   [GHSA-5xfm-7vgj-3f39](https://github.com/vrana/adminer/security/advisories/GHSA-5xfm-7vgj-3f39)
   (medium, a `file:` URI as a database name) is in the SQLite driver, which the MySQL-only build
   leaves out.
