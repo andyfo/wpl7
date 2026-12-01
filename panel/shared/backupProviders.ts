@@ -340,16 +340,25 @@ export function providerByKey(key: string): ProviderPreset | undefined {
 }
 
 /**
- * The fields of a destination's config whose change moves where its backups are: the ones marked
- * `location`, and every key of a custom rclone remote, which can mean anything. Empty when it stays
- * where it was.
+ * The settings of a destination whose change moves where its backups are: the config fields marked
+ * `location`, and every backend option of a custom rclone remote - its config and its secrets, which
+ * can mean anything (rcloneRemoteFor passes both to rclone). Empty when it stays where it was.
  */
-export function locationChanges(provider: string, before: Record<string, string>, after: Record<string, string>): string[] {
+export function locationChanges(
+  provider: string,
+  before: Record<string, string>,
+  after: Record<string, string>,
+  secretsBefore: Record<string, string> = {},
+  secretsAfter: Record<string, string> = {},
+): string[] {
   const preset = providerByKey(provider);
-  const keys = preset?.freeform
-    ? [...new Set([...Object.keys(before), ...Object.keys(after)])]
-    : (preset?.fields ?? []).filter((f) => f.location).map((f) => f.key);
   const field = (key: string) => preset?.fields.find((f) => f.key === key);
+  if (preset?.freeform) {
+    const was = { ...before, ...secretsBefore };
+    const now = { ...after, ...secretsAfter };
+    return [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((key) => (was[key] ?? '') !== (now[key] ?? ''));
+  }
+  const keys = (preset?.fields ?? []).filter((f) => f.location).map((f) => f.key);
   return keys.filter((key) => (before[key] ?? field(key)?.default ?? '') !== (after[key] ?? field(key)?.default ?? ''));
 }
 

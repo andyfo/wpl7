@@ -138,6 +138,10 @@ const notVouchedMessage = (backupId: number, dest: BackupDestinationRow, remoteP
 const copyWrote = (copy: Pick<BackupCopyRow, 'status' | 'startedAt' | 'completedAt'>): boolean =>
   copy.status === 'complete' || copy.startedAt !== null || copy.completedAt !== null;
 
+/** A copy an upload is to make now: waiting, being made, or failed with its retry due. */
+const outstanding = (c: BackupCopyRow, now: number): boolean =>
+  c.status === 'pending' || c.status === 'uploading' || (c.status === 'failed' && c.nextAttemptAt !== null && c.nextAttemptAt <= now);
+
 /** A copy's error, kept through a reset when it says a comparison found it different: its retry resends in full. */
 const repairMarkerOf = (copy: BackupCopyRow): string | null => (copy.error?.startsWith(CONTENT_DIFFERS) ? copy.error : null);
 
@@ -369,12 +373,12 @@ export class OffsiteService {
     // Where its backups are is fixed once the panel has written there: a copy is only ever where it
     // was written, and a purge or a Fetch back at the new place would reach whatever is there under
     // the same path - another backup, even. Copies that never wrote follow it to the new place.
-    const moved = locationChanges(row.provider, this.configOf(row), config);
+    const moved = locationChanges(row.provider, this.configOf(row), config, this.secretsOf(row), secrets);
     if (moved.length > 0) {
       if (this.holdsWrites(id)) {
         const labels = moved.map((key) => providerByKey(row.provider)?.fields.find((f) => f.key === key)?.label ?? key);
         throw conflict(
-          `"${row.name}" already holds backups, so where it keeps them cannot change (${labels.join(', ')}). ` +
+          `"${row.name}" holds backups there, or is copying one, so where it keeps them cannot change (${labels.join(', ')}). ` +
             `Add a second destination for the new place instead.`,
         );
       }
@@ -605,19 +609,13 @@ export class OffsiteService {
 
   /** Copy rows this backup still owes, newest destination policy applied. */
   private outstandingCopies(backupId: number, destinationId?: number): BackupCopyRow[] {
-    const now = Date.now();
     return this.db
       .select()
       .from(backupCopies)
       .where(eq(backupCopies.backupId, backupId))
       .all()
       .filter((c) => (destinationId === undefined ? true : c.destinationId === destinationId))
-      .filter(
-        (c) =>
-          c.status === 'pending' ||
-          c.status === 'uploading' ||
-          (c.status === 'failed' && c.nextAttemptAt !== null && c.nextAttemptAt <= now),
-      );
+      .filter((c) => outstanding(c, Date.now()));
   }
 
   /**
@@ -678,7 +676,12 @@ export class OffsiteService {
     // The copies compared as strictly as removing the files asks for, with their destination as it was.
     const verified: ComparedCopy[] = [];
 
-    for (const copy of pending) {
+    for (const queued of pending) {
+      // Read again, as each is reached: the destination may have moved a copy that had not written yet
+      // while the ones before it uploaded - its path is the row's to say. Nothing is awaited from here
+      // to uploadOne marking it uploading, which holds the destination where it is (holdsWrites).
+      const copy = this.db.select().from(backupCopies).where(eq(backupCopies.id, queued.id)).get();
+      if (!copy || !outstanding(copy, Date.now())) continue;
       // Re-read per destination: a backup can be deleted while an earlier upload in this
       // same job was still running, and the row is the only thing that knows.
       const backup = this.db.select().from(backups).where(eq(backups.id, backupId)).get();
@@ -701,14 +704,13 @@ export class OffsiteService {
         const message = err instanceof Error ? err.message : String(err);
         ctx.error(`Copy to "${dest.name}" failed: ${message}`);
         if (this.recordFailure(copy, dest, message, err instanceof NeedsLook)) retrying++;
-        else if (
-          err instanceof NeedsLook &&
-          err.untouched &&
-          copy.completedAt !== null &&
-          (await this.remoteFetchable(backup, dest, copy.remotePath, ctx)) === true
-        ) {
-          // It had compared, nothing was written to it, and it passes Fetch back's checks on its own.
-          this.db.update(backupCopies).set({ status: 'complete' }).where(eq(backupCopies.id, copy.id)).run();
+        else if (err instanceof NeedsLook && err.untouched && copy.completedAt !== null) {
+          // It had compared, and nothing was written to it: complete again if it passes Fetch back's
+          // checks on its own; checked again later when that could not be told.
+          const usable = await this.remoteFetchable(backup, dest, copy.remotePath, ctx);
+          if (usable === true) this.db.update(backupCopies).set({ status: 'complete' }).where(eq(backupCopies.id, copy.id)).run();
+          else if (usable === null && this.recordFailure(copy, dest, unsettledMessage(dest, 'whether Fetch back could use it'))) retrying++;
+          else listed++;
         } else listed++;
       }
     }
@@ -774,6 +776,18 @@ export class OffsiteService {
       this.backup.holdForLook(backup.id);
       if (there) throw new NeedsLook(notVouchedMessage(backup.id, dest, copy.remotePath, 'something is already at its copy\'s path'), true);
       throw new NeedsLook(incompleteMessage(backup.id, dest), true);
+    }
+    // Read again before the first write: the checks above take a while, and this write has to go where
+    // the copy row says, at the destination as it was checked.
+    const rowNow = this.db.select().from(backupCopies).where(eq(backupCopies.id, copy.id)).get();
+    const destNow = this.db.select().from(backupDestinations).where(eq(backupDestinations.id, dest.id)).get();
+    if (
+      !rowNow ||
+      !destNow ||
+      rowNow.remotePath !== copy.remotePath ||
+      locationChanges(dest.provider, this.configOf(dest), this.configOf(destNow), this.secretsOf(dest), this.secretsOf(destNow)).length > 0
+    ) {
+      throw new Error(`"${dest.name}" moved while this copy was checked: nothing was written, and it is tried again`);
     }
     // From here on, what is at the path is this copy's to write, and a purge's to remove (purgeCopies).
     this.db.update(backupCopies).set({ startedAt: Date.now() }).where(eq(backupCopies.id, copy.id)).run();
@@ -1077,14 +1091,17 @@ export class OffsiteService {
     return this.db.select().from(backupCopies).where(eq(backupCopies.backupId, backupId)).all();
   }
 
-  /** Whether the panel has written anything at this destination for a copy it still tracks (copyWrote). */
+  /**
+   * Whether the panel has written at this destination for a copy it still tracks (copyWrote), or may be
+   * writing there now: an upload under way, which writes once its checks pass.
+   */
   holdsWrites(destinationId: number): boolean {
     return this.db
       .select()
       .from(backupCopies)
       .where(eq(backupCopies.destinationId, destinationId))
       .all()
-      .some(copyWrote);
+      .some((c) => copyWrote(c) || c.status === 'uploading');
   }
 
   /** Forget a destination's copy rows without touching the objects. */
@@ -1412,8 +1429,9 @@ export class OffsiteService {
         const here = await this.backup.fetchableHere(ready.row);
         const usable = here !== false ? here : await this.remoteFetchable(ready.row, dest, copy.remotePath, log);
         if (usable === null) {
-          this.holdBack(backupId, LEAVE_RETRY_MS);
-          log.warn(`Kept on the server: whether its copy at "${dest.name}" could be fetched back could not be checked. It is tried again later.`);
+          // Not settled - and until it is, no copy retention may lean on: its next upload checks again.
+          log.warn(`Kept on the server: whether its copy at "${dest.name}" could be fetched back could not be checked. It is checked again.`);
+          this.recordFailure({ ...copy, attempts: 0 }, dest, unsettledMessage(dest, 'whether Fetch back could use it'));
           return false;
         }
         if (!usable) {

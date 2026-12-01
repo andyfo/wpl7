@@ -67,10 +67,11 @@ directory** for SFTP, FTP and WebDAV:
 my-backups/panel.example.com/northwind-bakery/20261005-030000/
 ```
 
-Once the destination holds a backup, where it keeps them is fixed: its bucket and **Path prefix**,
-its **Endpoint**, or its **Host**, **Port**, **User**, **URL** and **Remote directory**. A copy is
-only ever where it was written. Credentials and other settings can still change. To use a new place,
-add a second destination.
+Once the destination holds a backup, or while it copies one, where it keeps them is fixed: its
+bucket and **Path prefix**, its **Endpoint**, or its **Host**, **Port**, **User**, **URL** and
+**Remote directory**. For a **Custom rclone remote**, every option is fixed, its secrets included. A
+copy is only ever where it was written. Credentials and other settings can still change. To use a
+new place, add a second destination.
 
 ## Encrypt the copies
 

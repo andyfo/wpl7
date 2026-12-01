@@ -812,7 +812,7 @@ function DestinationModal({
 }
 
 /** Why the fields that say where a destination keeps backups cannot be changed. */
-const LOCATION_FIXED = 'Where it keeps backups is fixed: it holds backups there. Add a second destination for a new place.';
+const LOCATION_FIXED = 'Where it keeps backups is fixed while it holds or copies backups there. Add a second destination for a new place.';
 
 function ProviderFieldInput({
   field,
