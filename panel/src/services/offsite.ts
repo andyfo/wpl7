@@ -847,16 +847,16 @@ export class OffsiteService {
       );
     }
 
-    const size = await this.rclone(handle, dest, ['size', remote.target, '--json'], {
-      timeoutMs: 10 * 60_000,
-      what: `size at ${dest.name}`,
-      tolerateFailure: true,
-    });
     let sizeBytes: number | null = null;
     try {
+      const size = await this.rclone(handle, dest, ['size', remote.target, '--json'], {
+        timeoutMs: 10 * 60_000,
+        what: `size at ${dest.name}`,
+        tolerateFailure: true,
+      });
       sizeBytes = (JSON.parse(size.stdout.trim()) as { bytes?: number }).bytes ?? null;
     } catch {
-      /* rclone size is a nicety; a copy that verified is complete either way */
+      /* rclone size is a nicety - its container failing too: a copy that verified is complete either way */
     }
 
     const now = Date.now();
@@ -1520,11 +1520,16 @@ export class OffsiteService {
    * not exist ("directory not found"), which is nothing. Null when the listing could not say.
    */
   private async listAt(handle: ServerHandle, dest: BackupDestinationRow, target: string): Promise<string[] | null> {
-    const res = await this.rclone(handle, dest, ['lsf', target], {
-      timeoutMs: 10 * 60_000,
-      what: `listing at ${dest.name}`,
-      tolerateFailure: true,
-    });
+    let res: { stdout: string; exitCode: number };
+    try {
+      res = await this.rclone(handle, dest, ['lsf', target], {
+        timeoutMs: 10 * 60_000,
+        what: `listing at ${dest.name}`,
+        tolerateFailure: true,
+      });
+    } catch {
+      return null; // the container did not run to its end: the runner's deadline, or a lost connection
+    }
     if (res.exitCode === 0) return res.stdout.split('\n').map((line) => line.trim()).filter(Boolean);
     return res.exitCode === 3 ? [] : null;
   }
@@ -1544,12 +1549,20 @@ export class OffsiteService {
     if (!names.includes('manifest.json') || !names.includes('sha256sums')) return false;
     log.info(`Reading the copy at "${dest.name}" back to check it against its own sha256sums…`);
     const bwlimit = dest.bwlimit ? ['--bwlimit', dest.bwlimit] : [];
-    const res = await this.rclone(
-      handle,
-      dest,
-      ['hashsum', 'sha256', '--download', '--checkfile', `${remote.target}/sha256sums`, remote.target, '--exclude', '/manifest.json', '--exclude', '/sha256sums', ...bwlimit],
-      { timeoutMs: 12 * 3600_000, what: `check of the copy at ${dest.name}`, tolerateFailure: true },
-    );
+    let res: { stdout: string; stderr: string; exitCode: number };
+    try {
+      res = await this.rclone(
+        handle,
+        dest,
+        ['hashsum', 'sha256', '--download', '--checkfile', `${remote.target}/sha256sums`, remote.target, '--exclude', '/manifest.json', '--exclude', '/sha256sums', ...bwlimit],
+        { timeoutMs: 12 * 3600_000, what: `check of the copy at ${dest.name}`, tolerateFailure: true },
+      );
+    } catch (err) {
+      // The container did not run to its end - the runner's deadline, or a lost connection -: no
+      // answer, which its callers keep in retention's sight as a check still to come.
+      log.warn(`Could not check the copy at "${dest.name}": ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    }
     const output = `${res.stdout}\n${res.stderr}`;
     // rclone reads past a line that sha256sum --strict, as Fetch back runs it, refuses.
     if (/improperly formatted checksum line/.test(output)) return false;

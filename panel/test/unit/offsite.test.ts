@@ -194,6 +194,19 @@ describe('uploading', () => {
     expect(calls[3]!.argv).toContain('--one-way');
   });
 
+  it('completes a verified copy whose size the container runner could not read', async () => {
+    const { w, backup } = await uploadWorld();
+    const runEphemeral = w.docker.runEphemeral.bind(w.docker);
+    w.docker.runEphemeral = async (opts: EphemeralOpts) => {
+      if (opts.cmd.join(' ').includes('exec rclone size ')) throw new Error('(HTTP code 500) server error - request timed out');
+      return runEphemeral(opts);
+    };
+    await w.offsite.uploadBackup(backup.id);
+    const copy = copiesOf(w, backup.id)[0]!;
+    expect(copy.status).toBe('complete');
+    expect(copy.sizeBytes).toBeNull();
+  });
+
   it('marks the copy complete and stamps the destination', async () => {
     const { w, dest, backup } = await uploadWorld();
     await w.offsite.uploadBackup(backup.id);
@@ -1110,6 +1123,54 @@ describe('Settings -> Backups, for the remote copies', () => {
     expect(copy.error).toMatch(/whether Fetch back could use it could not be checked/);
     await runHousekeeping(w.core, log);
     expect(rowOf(w, made[0]!.id)!.filesPresent).toBe(1);
+  });
+
+  it("keeps a historical copy's check in retention's sight when the container runner gives up on it", async () => {
+    // The finding: the runner throws - its own deadline, a lost connection - instead of answering.
+    for (const fails of ['listing', 'checksums'] as const) {
+      const w = await makeWorld({ exec: hostExec });
+      w.deps.settings.update({ backupKeepLocal: false, backupRetention: 1 });
+      const { made } = await fourCopied(w);
+      fs.rmSync(path.join(made[0]!.path, 'sha256sums'));
+      const runnerGaveUp = () => {
+        throw new Error('(HTTP code 500) server error - request timed out');
+      };
+      if (fails === 'listing') w.docker.rcloneListing = runnerGaveUp;
+      else {
+        w.docker.rcloneListing = listsWhole;
+        w.docker.rcloneHashsum = runnerGaveUp;
+      }
+      expect(await removeOnce(w, made[0]!.id), fails).toBe(false);
+      const copy = copiesOf(w, made[0]!.id)[0]!;
+      expect(copy.status, fails).toBe('failed');
+      expect(copy.nextAttemptAt, fails).toBeGreaterThan(Date.now());
+      await runHousekeeping(w.core, log);
+      expect(rowOf(w, made[0]!.id)!.filesPresent, fails).toBe(1);
+    }
+  });
+
+  it("schedules a repair's check again when the container runner gives up on it", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const { made } = await fourCopied(w);
+    w.db
+      .update(backupCopies)
+      .set({ status: 'failed', nextAttemptAt: 1, error: 'Differs from the backup at "bucket": 1 file(s) differ or are missing' })
+      .where(eq(backupCopies.backupId, made[0]!.id))
+      .run();
+    fs.writeFileSync(path.join(made[0]!.path, 'sha256sums'), '');
+    w.docker.rcloneListing = listsWhole;
+    w.docker.rcloneHashsum = () => {
+      throw new Error('(HTTP code 500) server error - request timed out');
+    };
+    await w.offsite.uploadBackup(made[0]!.id).catch(() => undefined);
+    const copy = copiesOf(w, made[0]!.id)[0]!;
+    expect(copy.status).toBe('failed');
+    expect(copy.nextAttemptAt).toBeGreaterThan(Date.now());
+    // The runner answers next time, the copy passes, and it is complete again.
+    w.docker.rcloneHashsum = () => ({ stdout: '= db.sql.gz\n= files.tar.gz\n', stderr: 'NOTICE: x: 2 matching files', exitCode: 0 });
+    w.db.update(backupCopies).set({ nextAttemptAt: 1 }).where(eq(backupCopies.backupId, made[0]!.id)).run();
+    await w.offsite.uploadBackup(made[0]!.id).catch(() => undefined);
+    expect(copiesOf(w, made[0]!.id)[0]!.status).toBe('complete');
   });
 
   it('lets incomplete files leave only on a copy that passes Fetch back\'s checks on its own', async () => {
