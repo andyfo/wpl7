@@ -7,6 +7,10 @@
 # wp-cli is fetched once instead of once per machine. The SFTPGo image (FTP logins) is
 # versioned on its own, and published only when its version is new.
 #
+# Build caches are saved with ignore-error=true: GitHub's cache service sometimes answers a save
+# with a 5xx, and a cache not saved only makes the next build slower. It must not fail a build,
+# and with it the deploy that waits for every image.
+#
 # Called by release.yml (tags) and deploy.yml (edge). Both go through test.yml first.
 name: Build images
 
@@ -79,7 +83,7 @@ jobs:
             GIT_SHA=${{ github.sha }}
           tags: ${{ inputs.panel-tags }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: type=gha,mode=max,ignore-error=true
           # An attestation manifest makes `docker pull` on an older daemon pick the wrong
           # entry; nothing here consumes provenance, so it is off.
           provenance: false
@@ -126,7 +130,7 @@ jobs:
             PHP_TAG=php${{ matrix.php }}
           tags: ${{ steps.tags.outputs.value }}
           cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-to: type=gha,mode=max,ignore-error=true
           provenance: false
 
   # SFTPGo with WPL7's patch (deploy/sftpgo-image). Its tag is deploy/sftpgo-image/VERSION,
@@ -169,7 +173,7 @@ jobs:
           push: true
           tags: ${{ steps.tag.outputs.ref }}
           cache-from: type=gha,scope=sftpgo
-          cache-to: type=gha,mode=max,scope=sftpgo
+          cache-to: type=gha,mode=max,scope=sftpgo,ignore-error=true
           provenance: false
 
   # Adminer for "Open in Adminer" (deploy/adminer-image), published the same way: tagged with
@@ -211,5 +215,5 @@ jobs:
           push: true
           tags: ${{ steps.tag.outputs.ref }}
           cache-from: type=gha,scope=adminer
-          cache-to: type=gha,mode=max,scope=adminer
+          cache-to: type=gha,mode=max,scope=adminer,ignore-error=true
           provenance: false
