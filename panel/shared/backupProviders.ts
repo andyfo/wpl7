@@ -40,6 +40,11 @@ export interface ProviderField {
   options?: { value: string; label: string; /** Config values prefilled when picked. */ preset?: Record<string, string> }[];
   /** Shown in red under the field when it holds this value. */
   warnWhen?: { value: string; message: string };
+  /**
+   * Part of where the backups are: fixed once the panel has written there (locationChanges), as a copy
+   * is only ever where it was written. Credentials, regions and transport settings are not.
+   */
+  location?: boolean;
 }
 
 export interface ProviderPreset {
@@ -67,6 +72,7 @@ const prefixField: ProviderField = {
   key: 'prefix',
   label: 'Path prefix',
   kind: 'text',
+  location: true,
   placeholder: 'panel.example.com',
   hint: 'Everything this panel writes goes under this path, so two panels can share one bucket.',
 };
@@ -75,6 +81,7 @@ const pathField: ProviderField = {
   key: 'path',
   label: 'Remote directory',
   kind: 'text',
+  location: true,
   required: true,
   placeholder: 'backups/panel.example.com',
   hint: 'Relative to the login’s home directory unless it starts with "/".',
@@ -157,7 +164,7 @@ export const BACKUP_PROVIDERS: ProviderPreset[] = [
     fields: [
       ...accessKeyFields,
       { key: 'region', label: 'Region', kind: 'text', rcloneKey: 'REGION', required: true, placeholder: 'eu-central-1' },
-      { key: 'bucket', label: 'Bucket', kind: 'text', required: true },
+      { key: 'bucket', label: 'Bucket', kind: 'text', required: true, location: true },
       prefixField,
     ],
     remoteRoot: (c) => joinPath(c.bucket, c.prefix),
@@ -184,11 +191,12 @@ export const BACKUP_PROVIDERS: ProviderPreset[] = [
         kind: 'text',
         rcloneKey: 'ENDPOINT',
         required: true,
+        location: true,
         placeholder: 's3.eu-central-1.example.com',
       },
       ...accessKeyFields,
       { key: 'region', label: 'Region', kind: 'text', rcloneKey: 'REGION', placeholder: 'auto' },
-      { key: 'bucket', label: 'Bucket', kind: 'text', required: true },
+      { key: 'bucket', label: 'Bucket', kind: 'text', required: true, location: true },
       prefixField,
     ],
     remoteRoot: (c) => joinPath(c.bucket, c.prefix),
@@ -200,9 +208,9 @@ export const BACKUP_PROVIDERS: ProviderPreset[] = [
     blurb: 'Any machine you can log into over SSH.',
     rclone: { type: 'sftp' },
     fields: [
-      { key: 'host', label: 'Host', kind: 'text', rcloneKey: 'HOST', required: true },
-      { key: 'port', label: 'Port', kind: 'number', rcloneKey: 'PORT', default: '22' },
-      { key: 'user', label: 'User', kind: 'text', rcloneKey: 'USER', required: true },
+      { key: 'host', label: 'Host', kind: 'text', rcloneKey: 'HOST', required: true, location: true },
+      { key: 'port', label: 'Port', kind: 'number', rcloneKey: 'PORT', default: '22', location: true },
+      { key: 'user', label: 'User', kind: 'text', rcloneKey: 'USER', required: true, location: true },
       {
         key: 'pass',
         label: 'Password',
@@ -238,9 +246,9 @@ export const BACKUP_PROVIDERS: ProviderPreset[] = [
     blurb: 'Classic FTP hosting. Use TLS.',
     rclone: { type: 'ftp' },
     fields: [
-      { key: 'host', label: 'Host', kind: 'text', rcloneKey: 'HOST', required: true },
-      { key: 'port', label: 'Port', kind: 'number', rcloneKey: 'PORT', default: '21' },
-      { key: 'user', label: 'User', kind: 'text', rcloneKey: 'USER', required: true },
+      { key: 'host', label: 'Host', kind: 'text', rcloneKey: 'HOST', required: true, location: true },
+      { key: 'port', label: 'Port', kind: 'number', rcloneKey: 'PORT', default: '21', location: true },
+      { key: 'user', label: 'User', kind: 'text', rcloneKey: 'USER', required: true, location: true },
       { key: 'pass', label: 'Password', kind: 'password', rcloneKey: 'PASS', required: true, secret: true, obscure: true },
       {
         key: 'tls',
@@ -275,6 +283,7 @@ export const BACKUP_PROVIDERS: ProviderPreset[] = [
         kind: 'text',
         rcloneKey: 'URL',
         required: true,
+        location: true,
         placeholder: 'https://cloud.example.com/remote.php/dav/files/backup',
       },
       {
@@ -289,7 +298,7 @@ export const BACKUP_PROVIDERS: ProviderPreset[] = [
           { value: 'owncloud', label: 'ownCloud' },
         ],
       },
-      { key: 'user', label: 'User', kind: 'text', rcloneKey: 'USER', required: true },
+      { key: 'user', label: 'User', kind: 'text', rcloneKey: 'USER', required: true, location: true },
       {
         key: 'pass',
         label: 'Password',
@@ -328,6 +337,20 @@ export const BACKUP_PROVIDERS: ProviderPreset[] = [
 
 export function providerByKey(key: string): ProviderPreset | undefined {
   return BACKUP_PROVIDERS.find((p) => p.key === key);
+}
+
+/**
+ * The fields of a destination's config whose change moves where its backups are: the ones marked
+ * `location`, and every key of a custom rclone remote, which can mean anything. Empty when it stays
+ * where it was.
+ */
+export function locationChanges(provider: string, before: Record<string, string>, after: Record<string, string>): string[] {
+  const preset = providerByKey(provider);
+  const keys = preset?.freeform
+    ? [...new Set([...Object.keys(before), ...Object.keys(after)])]
+    : (preset?.fields ?? []).filter((f) => f.location).map((f) => f.key);
+  const field = (key: string) => preset?.fields.find((f) => f.key === key);
+  return keys.filter((key) => (before[key] ?? field(key)?.default ?? '') !== (after[key] ?? field(key)?.default ?? ''));
 }
 
 export const providerLabel = (key: string): string => providerByKey(key)?.label ?? key;

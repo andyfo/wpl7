@@ -594,9 +594,11 @@ function DestinationModal({
     }
     setConfig((c) => {
       const next = { ...c, [key]: value };
-      // A vendor pick fills in the endpoint pattern and region for that vendor.
+      // A vendor pick fills in the endpoint pattern and region for that vendor - but not a field that
+      // says where it keeps backups, once it holds some there.
       const option = field.options?.find((o) => o.value === value);
-      if (option?.preset) for (const [k, v] of Object.entries(option.preset)) next[k] = v;
+      const fixed = (k: string) => !!existing?.locationFixed && !!preset.fields.find((f) => f.key === k)?.location;
+      if (option?.preset) for (const [k, v] of Object.entries(option.preset)) if (!fixed(k)) next[k] = v;
       return next;
     });
   };
@@ -660,10 +662,14 @@ function DestinationModal({
             value={field.secret ? (secrets[field.key] ?? '') : (config[field.key] ?? '')}
             stored={!!existing?.secretsSet.includes(field.key)}
             replacing={replacing.has(field.key)}
+            fixed={!!existing?.locationFixed && (!!field.location || !!preset.freeform)}
             onReplace={() => setReplacing((r) => new Set(r).add(field.key))}
             onChange={(v) => setField(field.key, v, field)}
           />
         ))}
+        {existing?.locationFixed && (
+          <p className="text-xs text-neutral-500">{LOCATION_FIXED}</p>
+        )}
 
         <div className="space-y-2 rounded-lg border border-neutral-200 p-3">
           <Toggle
@@ -805,11 +811,15 @@ function DestinationModal({
   );
 }
 
+/** Why the fields that say where a destination keeps backups cannot be changed. */
+const LOCATION_FIXED = 'Where it keeps backups is fixed: it holds backups there. Add a second destination for a new place.';
+
 function ProviderFieldInput({
   field,
   value,
   stored,
   replacing,
+  fixed,
   onReplace,
   onChange,
 }: {
@@ -817,6 +827,8 @@ function ProviderFieldInput({
   value: string;
   stored: boolean;
   replacing: boolean;
+  /** Part of where it keeps backups, which it already holds: shown, not changed. */
+  fixed: boolean;
   onReplace: () => void;
   onChange: (value: string) => void;
 }) {
@@ -841,7 +853,13 @@ function ProviderFieldInput({
   return (
     <Field label={field.label + (field.required ? '' : ' (optional)')} hint={field.hint}>
       {field.kind === 'select' ? (
-        <select className={inputClass} value={value || field.default || ''} onChange={(e) => onChange(e.target.value)}>
+        <select
+          className={inputClass}
+          value={value || field.default || ''}
+          disabled={fixed}
+          title={fixed ? LOCATION_FIXED : undefined}
+          onChange={(e) => onChange(e.target.value)}
+        >
           {field.options?.map((o) => (
             <option key={o.value} value={o.value}>
               {o.label}
@@ -853,6 +871,8 @@ function ProviderFieldInput({
           className={`${inputClass} h-24 font-mono text-xs`}
           value={value}
           placeholder={field.placeholder}
+          disabled={fixed}
+          title={fixed ? LOCATION_FIXED : undefined}
           onChange={(e) => onChange(e.target.value)}
         />
       ) : (
@@ -863,6 +883,8 @@ function ProviderFieldInput({
           placeholder={field.placeholder}
           autoComplete={field.secret ? 'new-password' : 'off'}
           spellCheck={false}
+          disabled={fixed}
+          title={fixed ? LOCATION_FIXED : undefined}
           onChange={(e) => onChange(e.target.value)}
         />
       )}

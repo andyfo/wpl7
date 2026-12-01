@@ -517,6 +517,21 @@ export class BackupService {
     }
   }
 
+  /**
+   * Whether a copy of this backup's files, as they are on its server, is one Fetch back could use: its
+   * manifest.json is there, and filesVouchedFor vouches for the rest - sha256sums there, and every file
+   * it lists there and matching. Copied whole, they make a copy that passes Fetch back's checks
+   * (OffsiteService.fetchBackup). Null when that could not be told, to be asked again later.
+   */
+  async fetchableHere(backup: BackupRow): Promise<boolean | null> {
+    try {
+      if (!(await this.handleForBackup(backup).files.exists(path.join(backup.path, 'manifest.json')))) return false;
+    } catch {
+      return null;
+    }
+    return this.filesVouchedFor(backup);
+  }
+
   /** Import db.sql.gz into the (recreated) site database, on the backup's server. */
   async importDatabase(backup: BackupRow, dbName: string): Promise<void> {
     const h = this.handleForBackup(backup);

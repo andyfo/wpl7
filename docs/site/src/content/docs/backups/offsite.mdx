@@ -67,6 +67,11 @@ directory** for SFTP, FTP and WebDAV:
 my-backups/panel.example.com/northwind-bakery/20261005-030000/
 ```
 
+Once the destination holds a backup, where it keeps them is fixed: its bucket and **Path prefix**,
+its **Endpoint**, or its **Host**, **Port**, **User**, **URL** and **Remote directory**. A copy is
+only ever where it was written. Credentials and other settings can still change. To use a new place,
+add a second destination.
+
 ## Encrypt the copies
 
 With encryption on, rclone encrypts each file and its name on your server. Only the bucket and the
@@ -110,6 +115,10 @@ Pair it with lifecycle rules, Object Lock or a key that cannot delete.
 <Since v="0.6.0" /> Switch off **Keep backups on the server too** in **Settings → Backups** and
 choose **Save settings**. Once every copy of a backup is done, its files leave the server, and it
 is listed as **remote only**. To restore it, choose **Fetch back** first.
+
+A copy counts only if **Fetch back** could use it: its `manifest.json` and `sha256sums` are there,
+and every file `sha256sums` lists is there and matches. No copy is made of a backup whose files on the
+server fall short of that. It stays on the server for a week, and the job says why.
 
 Backups copied before the switch went off follow, one at a time on each server, beside its uploads
 and fetches. Before their files go, one copy is compared with them, or the next one if a destination
@@ -178,7 +187,7 @@ Save an encrypted destination's passphrase first.
   protects the copies from the provider, not from someone who has the panel.
 - A panel snapshot holds every credential the panel has. Copy it only where you would keep them.
 - A **Custom rclone remote** takes its other settings through the API only. A **Provider** cannot be
-  changed after saving.
+  changed after saving, nor where a destination keeps backups once it holds one.
 - Copies are checked after upload, never test-restored.
 - One retention applies to every destination the panel prunes. Two destinations cannot keep copies
   for different times.

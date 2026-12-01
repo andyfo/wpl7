@@ -877,6 +877,8 @@ export interface BackupDestinationDto {
   secretsSet: string[];
   enabled: boolean;
   copyTypes: BackupType[];
+  /** The panel has written here: the fields that say where (ProviderField `location`) can no longer change. */
+  locationFixed: boolean;
   /**
    * 'external' = the provider's own lifecycle rules own deletion; the panel never deletes. 'panel' =
    * copies are kept as the remote retention in Settings -> Backups says, for every destination.

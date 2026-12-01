@@ -2011,21 +2011,30 @@ for a reason; remove one once there is nothing left to watch.
   else, a plain `check` whose summary says "N hashes could not be checked" (`comparedBySizeAlone`:
   an SFTP account that may run no command, a custom remote) is followed by the same read-back.
   Encrypted destinations use `cryptcheck`. Every upload first asks `rclone lsf` what is at the copy's
-  path (`somethingAt`; exit code 3, "directory not found", is nothing): anything there is compared the
+  path (`listAt`; exit code 3, "directory not found", is nothing): anything there is compared the
   same strict way, whatever the switch says, and before anything is written there, the
   `manifest.json` and `sha256sums` already there are read back and compared (`metadataCompares`,
   `check --download --include /<file>`): another backup's stops the upload. A comparison that fails
   with "N differences found" (`differs`) leads to a resend with `--ignore-times`; one naming
-  `manifest.json: file not in` the destination puts it back.
+  `manifest.json: file not in` the destination puts it back. Where a copy has to pass Fetch back's
+  checks on its own (`remoteFetchable`), `rclone hashsum sha256 --download --checkfile
+  <copy>/sha256sums <copy>` reads it back, `manifest.json` and `sha256sums` excluded: rclone 1.71
+  takes a sums file at the destination, and counts a file the list leaves out as a difference
+  ("sum not found"). It answers a listed file missing with "N files missing" and one that differs
+  with "N differences found", both exit 1, and a line `sha256sum --strict` refuses with only a notice,
+  "improperly formatted checksum line", and exit 0: the panel takes that notice as not usable.
 - **Check:** the three pages above, for the rclone release the panel pins and the latest: whether FTP
   gained a checksum, whether WebDAV's list of vendors with hashes changed, and whether the vendors the
   destination form offers (`panel/shared/backupProviders.ts`) are still among them. In
   `fs/operations/check.go` of both releases, the summary line for files compared without a hash:
   still `"%d hashes could not be checked"`, logged at NOTICE; and `"%d differences found"` and
   `"file not in %v"` as they are. rclone's exit code 3 still means "directory not found" (its docs,
-  List of exit codes).
+  List of exit codes). `hashsum --checkfile` with a sums file at the destination, against a copy with
+  a listed file missing, one that differs, and a malformed line: the three answers above.
 - **When it changes:** a destination that gained checksums leaves `checksSizeOnly`, so its copies are
   not read back for nothing. One that lost them, or a new vendor or provider without them, joins it.
   A reworded summary line means changing `comparedBySizeAlone`, or a copy compared by size alone would
-  pass, and `differs` or `manifestCompares`, or a difference would read as a failure to compare. A
-  listing that answers otherwise only costs work: `somethingAt` then says something is there.
+  pass, and `differs` or `metadataCompares`, or a difference would read as a failure to compare. A
+  listing that answers otherwise only costs work: `listAt` then says something is there. If
+  `hashsum` starts refusing a malformed line itself, the notice check can go; if its answers change,
+  `remoteFetchable` reads a damaged copy as one it could not check, and keeps the files on the server.

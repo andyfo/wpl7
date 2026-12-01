@@ -16,6 +16,7 @@ import {
 import type { Config } from '../config.js';
 import {
   destinationProblems,
+  locationChanges,
   providerByKey,
   RCLONE_CRYPT_REMOTE,
   RCLONE_REMOTE,
@@ -111,6 +112,18 @@ const elsewhereMessage = (backupId: number, dest: BackupDestinationRow, remotePa
 const compareByHand = (remote: string): string =>
   `The backup stays on its server for a week, whatever retention says. To compare, download it (Download, Everything) ` +
   `for the server's side, and read ${remote} by hand, as Manual recovery in the docs shows.`;
+
+/** Files on the server a copy of which Fetch back could not use: no copy of them is made. */
+const incompleteMessage = (backupId: number, dest: BackupDestinationRow): string =>
+  `Backup #${backupId}'s files on its server are incomplete or damaged - manifest.json or sha256sums is missing, or a file ` +
+  `it lists is missing or no longer matches -, so a copy of them could not be fetched back: none was made at "${dest.name}". ` +
+  `The backup stays on its server for a week, whatever retention says.`;
+
+/** A copy that differs from the files on the server, and that Fetch back could not use on its own either. */
+const unusableMessage = (backupId: number, dest: BackupDestinationRow, remotePath: string): string =>
+  `Backup #${backupId}'s copy at "${dest.name}" could not be fetched back as it is - a file Fetch back needs is missing or ` +
+  `does not match its sha256sums -, and the files on its server cannot put it right: neither was changed. ` +
+  compareByHand(remotePath);
 
 /** Files on the server that cannot be vouched for, where something is to be sent over a copy, or compared with one. */
 const notVouchedMessage = (backupId: number, dest: BackupDestinationRow, remotePath: string, what: string): string =>
@@ -352,6 +365,25 @@ export class OffsiteService {
         );
       }
       crypt = patch.encryption === 'crypt' ? (adoptCryptKey(patch) ?? generateCryptKey()) : null;
+    }
+    // Where its backups are is fixed once the panel has written there: a copy is only ever where it
+    // was written, and a purge or a Fetch back at the new place would reach whatever is there under
+    // the same path - another backup, even. Copies that never wrote follow it to the new place.
+    const moved = locationChanges(row.provider, this.configOf(row), config);
+    if (moved.length > 0) {
+      if (this.holdsWrites(id)) {
+        const labels = moved.map((key) => providerByKey(row.provider)?.fields.find((f) => f.key === key)?.label ?? key);
+        throw conflict(
+          `"${row.name}" already holds backups, so where it keeps them cannot change (${labels.join(', ')}). ` +
+            `Add a second destination for the new place instead.`,
+        );
+      }
+      for (const copy of this.db.select().from(backupCopies).where(eq(backupCopies.destinationId, id)).all()) {
+        const backup = this.db.select().from(backups).where(eq(backups.id, copy.backupId)).get();
+        if (!backup) continue;
+        const remotePath = remotePathFor(row.provider, config, backup.siteSlug, path.basename(backup.path));
+        this.db.update(backupCopies).set({ remotePath }).where(eq(backupCopies.id, copy.id)).run();
+      }
     }
     return this.db
       .update(backupDestinations)
@@ -669,7 +701,13 @@ export class OffsiteService {
         const message = err instanceof Error ? err.message : String(err);
         ctx.error(`Copy to "${dest.name}" failed: ${message}`);
         if (this.recordFailure(copy, dest, message, err instanceof NeedsLook)) retrying++;
-        else if (err instanceof NeedsLook && err.untouched && copy.completedAt !== null) {
+        else if (
+          err instanceof NeedsLook &&
+          err.untouched &&
+          copy.completedAt !== null &&
+          (await this.remoteFetchable(backup, dest, copy.remotePath, ctx)) === true
+        ) {
+          // It had compared, nothing was written to it, and it passes Fetch back's checks on its own.
           this.db.update(backupCopies).set({ status: 'complete' }).where(eq(backupCopies.id, copy.id)).run();
         } else listed++;
       }
@@ -725,14 +763,17 @@ export class OffsiteService {
         }
         if (verdict === 'unknown') throw new Error(`The ${file} already at "${dest.name}" could not be checked, so nothing was written there`);
       }
-      const vouched = await this.backup.filesVouchedFor(backup);
-      if (vouched === null) {
-        throw new Error(`Backup #${backup.id}'s files on its server could not be checked against their checksums, so nothing was written at "${dest.name}"`);
-      }
-      if (!vouched) {
-        this.backup.holdForLook(backup.id);
-        throw new NeedsLook(notVouchedMessage(backup.id, dest, copy.remotePath, 'something is already at its copy\'s path'), true);
-      }
+    }
+    // A copy is made only of files Fetch back could use: the one-way comparison after the upload says
+    // the copy holds every file there is here, not that a file is not missing on both sides.
+    const vouched = await this.backup.fetchableHere(backup);
+    if (vouched === null) {
+      throw new Error(`Backup #${backup.id}'s files on its server could not be checked against their checksums, so nothing was written at "${dest.name}"`);
+    }
+    if (!vouched) {
+      this.backup.holdForLook(backup.id);
+      if (there) throw new NeedsLook(notVouchedMessage(backup.id, dest, copy.remotePath, 'something is already at its copy\'s path'), true);
+      throw new NeedsLook(incompleteMessage(backup.id, dest), true);
     }
     // From here on, what is at the path is this copy's to write, and a purge's to remove (purgeCopies).
     this.db.update(backupCopies).set({ startedAt: Date.now() }).where(eq(backupCopies.id, copy.id)).run();
@@ -1036,6 +1077,16 @@ export class OffsiteService {
     return this.db.select().from(backupCopies).where(eq(backupCopies.backupId, backupId)).all();
   }
 
+  /** Whether the panel has written anything at this destination for a copy it still tracks (copyWrote). */
+  holdsWrites(destinationId: number): boolean {
+    return this.db
+      .select()
+      .from(backupCopies)
+      .where(eq(backupCopies.destinationId, destinationId))
+      .all()
+      .some(copyWrote);
+  }
+
   /** Forget a destination's copy rows without touching the objects. */
   forgetCopies(destinationId: number): number {
     return this.db.delete(backupCopies).where(eq(backupCopies.destinationId, destinationId)).returning().all().length;
@@ -1309,9 +1360,6 @@ export class OffsiteService {
           log.info(`Comparing the copy at "${dest.name}" with the files before they leave the server…`);
           await this.ensureImage(this.servers.handleFor(ready.row.serverId), log);
           await this.verifyCopy(ready.row, dest, copy.remotePath, log, true);
-          compared.push({ destinationId: dest.id, updatedAt: dest.updatedAt });
-          comparedOne = true;
-          break;
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           if (!(err instanceof CopyDiffers)) {
@@ -1332,6 +1380,7 @@ export class OffsiteService {
           }
           if (manifest === 'differs') {
             this.backup.holdForLook(backupId);
+            await this.keepIfUsable(ready.row, dest, copy, log);
             throw new Error(manifestDiffersMessage(backupId, dest, copy.remotePath, 'neither was changed'));
           }
           if (manifest === 'missing') {
@@ -1355,8 +1404,27 @@ export class OffsiteService {
             return false;
           }
           this.backup.holdForLook(backupId);
+          await this.keepIfUsable(ready.row, dest, copy, log);
           throw new Error(notVouchedMessage(backupId, dest, copy.remotePath, 'its copy differs from them'));
         }
+        // It holds every file there is here, each the same: a copy Fetch back can use when the files
+        // here are whole. When they are not, the copy has to pass Fetch back's checks on its own.
+        const here = await this.backup.fetchableHere(ready.row);
+        const usable = here !== false ? here : await this.remoteFetchable(ready.row, dest, copy.remotePath, log);
+        if (usable === null) {
+          this.holdBack(backupId, LEAVE_RETRY_MS);
+          log.warn(`Kept on the server: whether its copy at "${dest.name}" could be fetched back could not be checked. It is tried again later.`);
+          return false;
+        }
+        if (!usable) {
+          // A copy of incomplete files - made before uploads checked them -, and no file here to mend it.
+          this.backup.holdForLook(backupId);
+          this.recordFailure({ ...copy, attempts: 0 }, dest, unusableMessage(backupId, dest, copy.remotePath), true);
+          throw new Error(unusableMessage(backupId, dest, copy.remotePath));
+        }
+        compared.push({ destinationId: dest.id, updatedAt: dest.updatedAt });
+        comparedOne = true;
+        break;
       }
       if (!comparedOne) {
         this.holdBack(backupId, LEAVE_RETRY_MS);
@@ -1441,6 +1509,48 @@ export class OffsiteService {
     });
     if (res.exitCode === 0) return res.stdout.split('\n').map((line) => line.trim()).filter(Boolean);
     return res.exitCode === 3 ? [] : null;
+  }
+
+  /**
+   * Whether Fetch back could use the copy at `remotePath` as it is there now, checked without fetching
+   * it: its manifest.json and sha256sums are there, and every file sha256sums lists is there and matches
+   * - what fetchBackup checks once it has the files. The files are read back for it, at the
+   * destination's bandwidth limit (`rclone hashsum sha256 --download --checkfile`). Null when that could
+   * not be told.
+   */
+  private async remoteFetchable(backup: BackupRow, dest: BackupDestinationRow, remotePath: string, log: CopyLog): Promise<boolean | null> {
+    const handle = this.servers.handleFor(backup.serverId);
+    const remote = this.remoteFor(dest, backup, remotePath);
+    const names = await this.listAt(handle, dest, remote.target);
+    if (names === null) return null;
+    if (!names.includes('manifest.json') || !names.includes('sha256sums')) return false;
+    log.info(`Reading the copy at "${dest.name}" back to check it against its own sha256sums…`);
+    const bwlimit = dest.bwlimit ? ['--bwlimit', dest.bwlimit] : [];
+    const res = await this.rclone(
+      handle,
+      dest,
+      ['hashsum', 'sha256', '--download', '--checkfile', `${remote.target}/sha256sums`, remote.target, '--exclude', '/manifest.json', '--exclude', '/sha256sums', ...bwlimit],
+      { timeoutMs: 12 * 3600_000, what: `check of the copy at ${dest.name}`, tolerateFailure: true },
+    );
+    const output = `${res.stdout}\n${res.stderr}`;
+    // rclone reads past a line that sha256sum --strict, as Fetch back runs it, refuses.
+    if (/improperly formatted checksum line/.test(output)) return false;
+    if (res.exitCode === 0) return /\b[1-9]\d* matching files\b/.test(output);
+    if (/\b[1-9]\d* (differences found|files missing)\b/.test(output)) return false;
+    return null;
+  }
+
+  /**
+   * A copy found other than the files on the server, which cannot put it right: it stays complete -
+   * Fetch back keeps offering it - only if it passes Fetch back's checks on its own. One that does not
+   * is given up on; one that could not be checked is checked again by its next upload (uploadOne).
+   */
+  private async keepIfUsable(backup: BackupRow, dest: BackupDestinationRow, copy: BackupCopyRow, log: CopyLog): Promise<void> {
+    const usable = await this.remoteFetchable(backup, dest, copy.remotePath, log);
+    if (usable === true) return;
+    const fresh = { ...copy, attempts: 0 };
+    if (usable === false) this.recordFailure(fresh, dest, unusableMessage(backup.id, dest, copy.remotePath), true);
+    else this.recordFailure(fresh, dest, unsettledMessage(dest, 'whether Fetch back could use it'));
   }
 
   /**
@@ -1751,6 +1861,7 @@ export class OffsiteService {
       secretsSet: secretFieldKeys(row.provider).filter((k) => (this.secretsOf(row)[k] ?? '') !== ''),
       enabled: row.enabled === 1,
       copyTypes: this.copyTypesOf(row) as BackupType[],
+      locationFixed: this.holdsWrites(row.id),
       retentionMode: row.retentionMode as 'panel' | 'external',
       bwlimit: row.bwlimit,
       encryption: row.encryption as 'none' | 'crypt',
