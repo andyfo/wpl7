@@ -307,7 +307,7 @@ describe('site.create plugin licenses', () => {
       { stdout: '', stderr: '', exitCode: 0 },
       { stdout: '', stderr: '', exitCode: 0 },
       { stdout: '[]', stderr: '', exitCode: 0 },
-      { stdout: "Plugin 'breakdance' activated.", stderr: '', exitCode: 0 },
+      { stdout: "Plugin 'breakdance' activated.\nSuccess: Installed 1 of 1 plugins.", stderr: '', exitCode: 0 },
       { stdout: JSON.stringify([{ name: 'breakdance', status: 'active', version: '2.7.0', update_version: null }]), stderr: '', exitCode: 0 },
       { stdout: 'License Information:\n  Status: Valid\n  Activation: Active\n', stderr: '', exitCode: 0 },
       { stdout: 'Success: Plugin already updated.', stderr: '', exitCode: 0 },
@@ -338,7 +338,7 @@ describe('site.create plugin licenses', () => {
       { stdout: '', stderr: '', exitCode: 0 },
       { stdout: '', stderr: '', exitCode: 0 },
       { stdout: '[]', stderr: '', exitCode: 0 },
-      { stdout: '', stderr: '', exitCode: 0 },
+      { stdout: "Plugin 'breakdance' activated.\nSuccess: Installed 1 of 1 plugins.", stderr: '', exitCode: 0 },
       { stdout: JSON.stringify([{ name: 'breakdance', status: 'active', version: '2.7.0', update_version: null }]), stderr: '', exitCode: 0 },
       { stdout: 'License Information:\n  Status: Invalid\n  Activation: Inactive\n', stderr: '', exitCode: 0 },
     );

@@ -78,6 +78,9 @@ as `option get siteurl`, and choose **Run**. It runs inside the site's container
 `www-data`, and stops after 55 seconds. A command that changes something empties the site's caches
 when it ends. One that only reads, such as `plugin list`, does not.
 
+Commands run without a memory limit and outside wp-admin, as WP-CLI 2 ran them. A plugin's
+command that needs wp-admin takes `--context=admin`.
+
 ## On a site hosted elsewhere
 
 A [site hosted elsewhere](/docs/sites/external/) has the same tab while it is connected. The panel

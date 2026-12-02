@@ -75,6 +75,10 @@ const PHP = process.env.WPL7_ENGINE_PHP ?? '8.4';
 const IMAGE = process.env.WPL7_ENGINE_SITE_IMAGE ?? `wpl7-wordpress:php${PHP}-engine`;
 const IMAGE_FOLDER = fileURLToPath(new URL('../../../deploy/wordpress-image', import.meta.url));
 
+/** What the image from before stack 2 fetched WP-CLI from, and the release it had then. */
+const STABLE_WP_CLI = 'https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar';
+const OLD_WP_CLI = 'https://github.com/wp-cli/wp-cli/releases/download/v2.12.0/wp-cli-2.12.0.phar';
+
 const SLUG = `enginestack${process.pid}`;
 const SITE = `wp-${SLUG}`;
 const DATABASE = `wpl7-engine-site-db-${process.pid}`;
@@ -3159,6 +3163,12 @@ echo json_encode([
       if ((await dockerCli('image', 'inspect', OLD_IMAGE)).status !== 0) {
         const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'wpl7-old-image-'));
         await must(run('sh', ['-c', 'git -C "$1" archive "$2" deploy/wordpress-image | tar -x -C "$3"', 'sh', REPO, LAST_OLD_IMAGE_COMMIT, folder]), 'the old image’s files');
+        // WP-CLI as servers built this image with it: the stable channel serves 3.x now, whose plugin
+        // commands run in wp-admin, where WooCommerce's welcome redirect ends the next one.
+        const dockerfile = path.join(folder, 'deploy/wordpress-image/Dockerfile');
+        const before = fs.readFileSync(dockerfile, 'utf8');
+        if (!before.includes(STABLE_WP_CLI)) throw new Error(`the old image's Dockerfile no longer fetches ${STABLE_WP_CLI}`);
+        fs.writeFileSync(dockerfile, before.replace(STABLE_WP_CLI, OLD_WP_CLI));
         await dockerService.buildImage(OLD_IMAGE, path.join(folder, 'deploy/wordpress-image'), { PHP_TAG: `php${PHP}` });
         fs.rmSync(folder, { recursive: true, force: true });
       }

@@ -44,10 +44,16 @@ RUN pecl install redis-6.3.0 \
 # official image has.
 RUN docker-php-ext-install pdo_mysql
 
-# wp-cli, pinned via the stable phar channel; runs as www-data through `docker exec -u 33:33`.
-RUN curl -fsSL -o /usr/local/bin/wp https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar \
+# wp-cli, one release checked against its published SHA-512; runs as www-data through
+# `docker exec -u 33:33`. Moving it is a watchlist entry (docs/internal/watchlist.md).
+ARG WP_CLI_VERSION=3.0.1
+ARG WP_CLI_SHA512=1483f4d6e463633adf961044b8dee3d231e74a5b44351cc37705ae42d48314262bd8f026218347211fab8b515d270f678d9665b97359de90c050403c70b6b66d
+RUN curl -fsSL -o /usr/local/bin/wp "https://github.com/wp-cli/wp-cli/releases/download/v${WP_CLI_VERSION}/wp-cli-${WP_CLI_VERSION}.phar" \
+  && echo "${WP_CLI_SHA512}  /usr/local/bin/wp" | sha512sum -c - \
   && chmod +x /usr/local/bin/wp \
   && wp --allow-root --version
+COPY wp-cli-config.yml /etc/wp-cli/config.yml
+COPY wp-cli-memory.php /etc/wp-cli/unlimited-memory.php
 
 COPY msmtprc /etc/msmtprc
 RUN chmod 644 /etc/msmtprc

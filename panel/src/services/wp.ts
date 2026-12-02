@@ -66,6 +66,8 @@ export interface PluginChange {
 
 /** A PHP fatal error as WP-CLI's stderr has it: logged (after a timestamp) or displayed. */
 const PHP_FATAL = /\b(?:Fatal|Parse) error:\s/;
+/** WordPress's fatal error handler, as WP-CLI 3 prints it in place of PHP's own line. */
+const WP_CRITICAL_ERROR = 'Error: There has been a critical error on this website.';
 
 /**
  * What a WP-CLI run that failed said about it, for a log line: PHP's fatal error if there was
@@ -76,7 +78,13 @@ export function wpCliFailure(res: RunResult): string {
   const clip = (text: string) => text.replace(/\s+/g, ' ').slice(0, 300);
   const fatal = lines.find((line) => PHP_FATAL.test(line));
   if (fatal) return clip(fatal.replace(/^\[[^\]]*\]\s*/, ''));
-  const said = lines.filter((line) => /^(?:Error|Warning): /.test(line)).map((line) => line.replace(/\s*Backtrace:$/, ''));
+  // WP-CLI 3 hands a fatal error to WordPress's handler instead, whose message names the error on
+  // the first line after it that has words. Said as PHP would have, as WP-CLI 2 had it.
+  const critical = lines.indexOf(WP_CRITICAL_ERROR);
+  const cause = critical === -1 ? undefined : lines.slice(critical + 1).find((line) => line !== '');
+  if (cause) return clip(`PHP Fatal error: ${cause}`);
+  // WP-CLI 2 ends a warning's line with "Backtrace:", WP-CLI 3 goes on with the backtrace itself.
+  const said = lines.filter((line) => /^(?:Error|Warning): /.test(line)).map((line) => line.replace(/\s*Backtrace:.*$/, ''));
   return said.length > 0 ? clip(said.join(' ')) : `exit code ${res.exitCode}`;
 }
 
@@ -210,14 +218,15 @@ export class WpService {
   }
 
   /**
-   * How a plugin install or activation came out. A run that succeeded is taken at its word; one
-   * that failed is judged by what WordPress has. A plugin can end PHP while it is being activated,
-   * after WordPress has saved it as active, and WP-CLI then exits non-zero for a plugin that is in
-   * place. Breakdance's first activation does: it sends a browser to its onboarding with
-   * exit(wp_redirect(...)), and PHP 8.4 makes exit(true) exit status 1.
+   * How a plugin install or activation came out. A run that WP-CLI saw to its end, its Success line
+   * printed, is taken at its word; any other is judged by what WordPress has. A plugin can end PHP
+   * while it is being activated, and the run then exits as that plugin asks, whether or not
+   * WordPress saved it as active first. Breakdance's first activation sends a browser to its
+   * onboarding with exit(wp_redirect(...)): on WP-CLI 2 the redirect goes through and PHP 8.4
+   * makes exit(true) exit status 1, on WP-CLI 3 the redirect is turned down and it exits 0.
    */
   private async settle(container: string, res: RunResult, name: string | null, activate: boolean): Promise<PluginChange> {
-    if (res.exitCode === 0) return { outcome: 'done', error: null };
+    if (res.exitCode === 0 && /^Success: /m.test(res.stdout)) return { outcome: 'done', error: null };
     const error = wpCliFailure(res);
     const state = name ? await this.pluginState(container, name).catch(() => null) : null;
     if (state === 'active' || (state === 'inactive' && !activate)) {

@@ -66,7 +66,8 @@ for a reason; remove one once there is nothing left to watch.
 | [WPL7 Connect's floor: WordPress 5.2 and PHP 7.0](#wpl7-connects-floor-wordpress-52-and-php-70) | Medium | 2026-11-08 17:27 UTC | PHP 7.0 on 0.54% of sites, WordPress before 5.2 on 3.0%; CI installs 7.0; Docker test not run at this check |
 | [WordPress's upgrader, as WPL7 Connect drives it](#wordpresss-upgrader-as-wpl7-connect-drives-it) | Medium | 2026-11-08 17:30 UTC | 7.1.4 is the latest; it unpacks into a randomly named folder, which WPL7 Connect does not use; Docker test not run at this check |
 | [WordPress's shutdown, as WPL7 Connect answers an activation that ended PHP](#wordpresss-shutdown-as-wpl7-connect-answers-an-activation-that-ended-php) | Medium | 2026-11-20 09:48 UTC | WordPress 7.1.4 and 7.1.5: output is flushed at `shutdown` priority 1, and the fatal error handler stays out of an activation; the Docker test passes |
-| [WP-CLI: a plugin's status after a failed install or activation](#wp-cli-a-plugins-status-after-a-failed-install-or-activation) | Low | 2026-11-20 09:58 UTC | WP-CLI 2.12.0: `--skip-plugins` lets go of `active_plugins` at `plugins_loaded`, so the listing has each plugin's real status; an activation that fails during `install --activate` is only a warning |
+| [WP-CLI: the pinned release, and the defaults the site image keeps](#wp-cli-the-pinned-release-and-the-defaults-the-site-image-keeps) | Medium | 2026-12-02 09:46 UTC | 3.0.1, the latest, pinned with its SHA-512; `/etc/wp-cli/config.yml` keeps 2.x's `cli` context and unlimited memory; the panel reads 3.0's crash and redirect output |
+| [WP-CLI: a plugin's status after a failed install or activation](#wp-cli-a-plugins-status-after-a-failed-install-or-activation) | Low | 2026-12-02 09:46 UTC | WP-CLI 3.0.1: `--skip-plugins` still lets go of `active_plugins` at `plugins_loaded`; an activation a redirect cuts short now exits 0 with no Success line, so `settle()` asks WordPress |
 | [WordPress 7.2: sudo mode and Application Passwords](#wordpress-72-sudo-mode-and-application-passwords) | Medium | 2026-11-08 17:30 UTC | Beta 4 is out: no sudo mode; Application Passwords only gain an email on creation; beta tests not run at this check |
 | [WP Godmode's `godmode` command on WPL7 Connect](#wp-godmodes-godmode-command-on-wpl7-connect) | Medium | 2026-11-08 17:31 UTC | Not released: 1.3.2, the latest, registers no command with WPL7 Connect |
 | [WordPress's answer to a fatal error](#wordpresss-answer-to-a-fatal-error) | Low | 2026-10-09 15:55 UTC | 500, as relied on |
@@ -1329,10 +1330,61 @@ for a reason; remove one once there is nothing left to watch.
   (`answer_if_php_ends()` in `class-wpl7-connect-server.php`), raise the plugin's version, and run
   `WPL7_CONNECT_E2E=1 npx vitest run test/e2e/connect` in `panel`.
 
+## WP-CLI: the pinned release, and the defaults the site image keeps
+
+- **Priority:** Medium
+- **Last checked:** 2026-12-02 09:46 UTC. 3.0.0 came out on 2026-12-01 and 3.0.1 the same day; the
+  image fetched the stable phar channel, so the next build of any site image would have taken it
+  untested. 3.0.1 is pinned, checked by SHA-512. Tested on the site image with PHP 8.4.28, 2.12.0
+  beside it on the same site: unknown and mistyped commands answer as before (exit 1, the same
+  words; 3.0's "Did you mean" asks only on a terminal or with `WP_CLI_AUTOCORRECT` set); `wp --info`
+  and `wp help` run on PHP 8.2.36 and 8.5.13 with no notices. What changed, and what is done about it:
+  - `context` is `auto`: `wp plugin` and `wp theme` run in wp-admin (`wp-admin/admin.php` is
+    evaluated at `wp_loaded`, `admin_init` fires, as the first administrator). A plugin that
+    redirects there on its welcome-page transient ended the next `wp plugin list --format=json`
+    with exit 0 and no output. With the real WooCommerce, a `wp plugin install wordfence
+    --activate` within 30 s of installing it exited 0 and installed nothing, as a new site's
+    plugins are installed one after another. Kept at `cli` by `/etc/wp-cli/config.yml`
+    (`deploy/wordpress-image/wp-cli-config.yml`), which WP-CLI 3 reads first; a site's own
+    `wp-cli.yml` or `--context=` still wins.
+  - `memory_limit` is no longer lifted: commands got the site's `uploads.ini` limit (256M), and a
+    300 MB `wp eval` failed. The same config requires `unlimited-memory.php`, as 2.x ran.
+  - A crash prints WordPress's "There has been a critical error on this website." with the error
+    on a later line, and no line of PHP's own: `wpCliFailure()` reads it.
+  - A redirect is turned down (the handler returns false, and warns only outside wp-admin), so
+    `exit(wp_redirect(...))` exits 0, not 1, and the run prints no Success line: `settle()` takes
+    exit 0 at its word only with one.
+  - `wp plugin list` now asks api.wordpress.org for updates on every run (one POST, about 0.2 s);
+    the panel's state check keeps `--skip-update-check`.
+  - The image from before stack 2, which `test/engine/siteStack.test.ts` and `site-stack.yml` build
+    from git history (028ea18), fetches the stable channel too, and got 3.0.1: its WooCommerce
+    redirect broke the move test's set-up. Both now build it with 2.12.0, as servers built it.
+- **The problem:** every hosted site runs WP-CLI from its image, for the panel's jobs, the console,
+  schedules, recipes and WP Godmode. A new release changes what they get the next time an image is
+  built, without anyone choosing it.
+- **What we do about it:** `WP_CLI_VERSION` and `WP_CLI_SHA512` in `deploy/wordpress-image/Dockerfile`,
+  the two files beside it for `/etc/wp-cli/`, and the panel's reading of WP-CLI's output in
+  `panel/src/services/wp.ts` (`wpCliFailure()`, `settle()`).
+- **Check:** `gh release list -R wp-cli/wp-cli --limit 5`, and the notes of every release since
+  the last check, for `context`, memory, how errors, warnings and redirects are printed, argument
+  parsing, and security fixes. `gh api repos/wp-cli/wp-cli/security-advisories`.
+- **When it changes:** take the release's `.phar` and `.phar.sha512` from GitHub, build the site
+  image with them as `WP_CLI_VERSION` and `WP_CLI_SHA512`, and on a site of it, with a 2.x or the
+  pinned phar beside it in `/tmp`: a plugin whose activation sets a transient its `admin_init`
+  redirects on, then `wp plugin list --format=json`; a 300 MB `wp eval`; a plugin whose activation
+  crashes, and one whose activation hook calls `exit(wp_redirect(...))`, through `wpCliFailure()`
+  and `settle()` (`test/unit/wpPluginChange.test.ts` has 3.0.1's words); unknown and mistyped
+  commands. Then `WPL7_ENGINE_TESTS=1 npx vitest run test/engine/siteStack.test.ts` and move the pin.
+
 ## WP-CLI: a plugin's status after a failed install or activation
 
 - **Priority:** Low
-- **Last checked:** 2026-11-20 09:58 UTC. In WP-CLI 2.12.0, `Runner::setup_skip_plugins_filters()`
+- **Last checked:** 2026-12-02 09:46 UTC. WP-CLI 3.0.1: `Runner::setup_skip_plugins_filters()` is
+  2.12.0's but for type casts, so `wp plugin list --skip-plugins` still gives each plugin's real
+  status (checked on a site: an active plugin and a crashed one read `active` and `inactive`).
+  `CommandWithUpgrade::install()` still counts only the installs. New: an activation that a
+  redirect cuts short exits 0 with no Success line (2.12.0: 1), see the entry above.
+  Before: in WP-CLI 2.12.0, `Runner::setup_skip_plugins_filters()`
   filters `active_plugins` while WordPress loads and removes the filters at `plugins_loaded`, so
   `wp plugin list --skip-plugins` gives each plugin's real status. `CommandWithUpgrade::install()`
   counts only the installs, and an activation that fails during `--activate` is a warning.

@@ -236,6 +236,17 @@ export class FakeChecksums {
   };
 }
 
+/**
+ * What WP-CLI prints for a plugin install or activation that ran to its end, for a test that
+ * scripted no answer: WpService.settle() takes such a run at its word only by its Success line.
+ */
+function wpCliSuccess(cmd: string[]): RunResult | null {
+  if (cmd[0] !== 'wp' || cmd[1] !== 'plugin') return null;
+  if (cmd[2] === 'install') return { stdout: 'Success: Installed 1 of 1 plugins.\n', stderr: '', exitCode: 0 };
+  if (cmd[2] === 'activate') return { stdout: 'Success: Activated 1 of 1 plugins.\n', stderr: '', exitCode: 0 };
+  return null;
+}
+
 export class FakeDocker implements DockerPort {
   calls: { method: string; args: unknown[] }[] = [];
   containers = new Map<string, ContainerState>();
@@ -517,12 +528,13 @@ export class FakeDocker implements DockerPort {
       if (this.wooCustomerAddress === null) return { stdout: '', stderr: '', exitCode: 1 };
       return { stdout: isCustomerAddressOption(cmd) ? `${this.wooCustomerAddress}\n` : '', stderr: '', exitCode: 0 };
     }
-    return this.answer(opts);
+    return this.answer(opts, cmd);
   }
 
   /** The next scripted answer - and, like the real exec, every line of it as it "arrives". */
-  private answer(opts: ExecOpts | undefined): RunResult {
-    const result = this.execQueue.shift() ?? this.execDefault;
+  private answer(opts: ExecOpts | undefined, cmd: string[] = []): RunResult {
+    const pristine = this.execDefault.exitCode === 0 && !this.execDefault.stdout && !this.execDefault.stderr;
+    const result = this.execQueue.shift() ?? (pristine ? wpCliSuccess(cmd) : null) ?? this.execDefault;
     if (opts?.onOutput) {
       for (const line of `${result.stdout}\n${result.stderr}`.split('\n')) {
         if (line.trimEnd()) opts.onOutput(line.trimEnd());
