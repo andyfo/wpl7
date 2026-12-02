@@ -19,7 +19,7 @@ const logOf = (ctx: JobContext<unknown>) => ({
 // ---------------------------------------------------------------------------
 // backup.offsite — copy one backup to every destination still waiting for it
 
-/** `leaveServer`: queued for "Keep backups on the server too" off, to remove the files once a copy compares. */
+/** `leaveServer`: queued with none kept on the server (Settings -> Backups, 0), to remove the files once a copy compares. */
 export const backupOffsitePayload = z.object({ backupId: z.number().int(), leaveServer: z.boolean().optional() });
 
 export async function backupOffsite(
@@ -36,8 +36,8 @@ export async function backupOffsite(
   }
   if (retrying > 0) ctx.warn(`${retrying} destination(s) failed and will be retried.`);
   if (listed > 0) ctx.warn(`${listed} destination(s) failed and are not retried: see Backups → Storage, Recent failures.`);
-  // Settings -> Backups, "Keep backups on the server too" off: once every copy is done, the backup
-  // leaves its server, after a copy compares with its files. This job is done with them by now.
+  // Settings -> Backups keeps none on the server (0): once every copy is done, the backup leaves
+  // its server, after a copy compares with its files. This job is done with them by now.
   const leftServer =
     (ok > 0 || ctx.payload.leaveServer === true) &&
     (await s.offsite.removeLocalOnceCopied(ctx.payload.backupId, {
@@ -46,7 +46,7 @@ export async function backupOffsite(
       log: logOf(ctx),
       checkCanceled: () => ctx.checkCanceled(),
     }));
-  if (leftServer) ctx.info('Removed from the server: its remote copies are done, and "Keep backups on the server too" is off.');
+  if (leftServer) ctx.info('Removed from the server: its remote copies are done, and Settings keeps none on the server.');
   ctx.setResult({ backupId: ctx.payload.backupId, copied: ok, failed, ...(leftServer ? { leftServer } : {}) });
 }
 

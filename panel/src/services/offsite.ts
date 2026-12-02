@@ -832,9 +832,10 @@ export class OffsiteService {
     });
 
     // Verify rather than trust the exit code. Strictly where something was there before, or the files
-    // leave the server once copied (backup.keepLocal): a size alone vouches for neither.
+    // leave the server once copied (none kept there, backup.retention 0): a size alone vouches for
+    // neither. The panel's snapshots too, as they leave once a newer one is there.
     ctx.info('Verifying the uploaded copy…');
-    const strict = there || (this.settings.get('backupKeepLocal') === false && backup.type !== 'panel');
+    const strict = there || this.settings.backupsLeaveServer();
     try {
       await this.verifyCopy(backup, dest, copy.remotePath, ctx, strict);
     } catch (err) {
@@ -1135,39 +1136,36 @@ export class OffsiteService {
 
   /**
    * The remote retention Settings -> Backups sets: the remote copies' own values, or the server's
-   * where they are left empty - `backup.retention`, and each backup's own keep period
+   * where they are left empty - its count, and each backup's own keep period
    * (BackupService.keepDaysOf).
    */
   retention(): RemoteRetention {
     const { settings, backup, db } = this;
-    const own = (key: 'remoteBackupRetention' | 'remoteBackupKeepDays' | 'remotePanelBackupKeepDays'): number | null =>
-      settings.get(key) ?? null;
+    const own = (key: 'remoteBackupRetention' | 'remoteBackupKeepDays'): number | null => settings.get(key) ?? null;
     const server = {
       get sites() {
         return settings.get('backupKeepDays') || 0;
       },
-      get panel() {
-        return settings.get('panelBackupKeepDays') || 0;
-      },
     };
     return {
+      // With none kept on the server, the remote count has to be set (PUT /api/settings); were it
+      // left as on the server anyway, it would be 0, which keeps every copy.
       get count() {
-        return own('remoteBackupRetention') ?? (settings.get('backupRetention') || 10);
+        return own('remoteBackupRetention') ?? settings.backupCountOnServer();
       },
       get countIsServers() {
         return own('remoteBackupRetention') === null;
       },
       daysFor(row: BackupRow) {
-        return own(row.type === 'panel' ? 'remotePanelBackupKeepDays' : 'remoteBackupKeepDays') ?? backup.keepDaysOf(row, server);
+        return own('remoteBackupKeepDays') ?? backup.keepDaysOf(row, server);
       },
       get shortestDays() {
-        const siteDays = own('remoteBackupKeepDays');
-        const periods = [
-          ...(siteDays !== null
-            ? [siteDays]
-            : [server.sites, ...db.select({ days: sites.backupKeepDays }).from(sites).where(isNotNull(sites.backupKeepDays)).all().map((r) => r.days ?? 0)]),
-          own('remotePanelBackupKeepDays') ?? server.panel,
-        ].filter((days) => days > 0);
+        const days = own('remoteBackupKeepDays');
+        const periods = (
+          days !== null
+            ? [days]
+            : [server.sites, ...db.select({ days: sites.backupKeepDays }).from(sites).where(isNotNull(sites.backupKeepDays)).all().map((r) => r.days ?? 0)]
+        ).filter((d) => d > 0);
         return periods.length > 0 ? Math.min(...periods) : Infinity;
       },
     };
@@ -1311,7 +1309,7 @@ export class OffsiteService {
   // ------------------------------------------------------------------ leaving the server
 
   /**
-   * "Keep backups on the server too" off (`backup.keepLocal`): whether a backup may leave its server
+   * None kept on the server (Settings -> Backups, 0 there): whether a backup may leave its server
    * now, read as it is asked; the row, and the copies it would rely on, when it may. It may once every
    * destination that takes it holds a complete copy, and one of them is lasting: at a destination not
    * being removed. Not while a copy is still to be made or failed - its files are what a retry
@@ -1319,14 +1317,15 @@ export class OffsiteService {
    * the upload asking), a download streams them, it was fetched back in the last week, or its
    * deletion is on the way.
    *
-   * The panel's own snapshots always stay: they are what it is put back from when its database is
-   * lost (Manual recovery). A site's newest backup also stays when its lasting copies are all at
+   * The panel's newest snapshot stays: it is what the panel is put back from when its database is
+   * lost (Manual recovery). A site's newest backup stays when its lasting copies are all at
    * destinations whose provider deletes on a schedule the panel cannot see.
    */
   private mayLeaveServer(backupId: number, except: readonly number[] = []): { row: BackupRow; lasting: BackupCopyRow[] } | null {
-    if (this.settings.get('backupKeepLocal') !== false) return null;
+    if (!this.settings.backupsLeaveServer()) return null;
     const row = this.db.select().from(backups).where(eq(backups.id, backupId)).get();
-    if (!row || row.status !== 'complete' || row.filesPresent === 0 || row.type === 'panel') return null;
+    if (!row || row.status !== 'complete' || row.filesPresent === 0) return null;
+    if (row.type === 'panel' && this.backup.isNewestOfItsSite(row, this.backup.goingAway())) return null;
     if (this.backup.isHeld(row)) return null; // for a person to compare it with its copy
     const copies = this.copiesOf(row.id);
     if (copies.length === 0 || copies.some((c) => c.status !== 'complete')) return null;
@@ -1477,20 +1476,20 @@ export class OffsiteService {
   }
 
   /**
-   * Queue a job for a backup that may leave its server now and has no copy job: copied before
-   * "Keep backups on the server too" went off, or used by a job when its upload ended. The job
+   * Queue a job for a backup that may leave its server now and has no copy job: copied before the
+   * server's count went to 0, or used by a job when its upload ended. The job
    * compares a copy with the files before removing them (removeLocalOnceCopied), which can be a
    * read-back of hours: in a lane of its own, one at a time on each server, so the uploads and
    * fetches of the server's offsite lane never wait behind them.
    */
   private enqueueLeaving(doomed: ReadonlyMap<number, unknown>): number {
-    if (!this.worker || this.settings.get('backupKeepLocal') !== false) return 0;
+    if (!this.worker || !this.settings.backupsLeaveServer()) return 0;
     const copied = sql`exists (select 1 from ${backupCopies} where ${backupCopies.backupId} = ${backups.id})`;
     const undone = sql`exists (select 1 from ${backupCopies} where ${backupCopies.backupId} = ${backups.id} and ${backupCopies.status} <> 'complete')`;
     const candidates = this.db
       .select({ id: backups.id, serverId: backups.serverId, siteSlug: backups.siteSlug })
       .from(backups)
-      .where(and(eq(backups.status, 'complete'), eq(backups.filesPresent, 1), ne(backups.type, 'panel'), copied, sql`not ${undone}`))
+      .where(and(eq(backups.status, 'complete'), eq(backups.filesPresent, 1), copied, sql`not ${undone}`))
       .orderBy(asc(backups.createdAt), asc(backups.id))
       .all();
     if (candidates.length === 0) return 0;

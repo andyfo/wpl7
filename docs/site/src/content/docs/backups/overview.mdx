@@ -51,24 +51,25 @@ without the panel, as [Manual recovery](/docs/reference/manual-recovery/) shows.
 
 | Kind | Shown as | Taken | Kept |
 |---|---|---|---|
-| **Scheduled** | `scheduled` | By the backup schedule, and by backup or update schedules of your own | The newest 10 per site, within the keep period |
+| **Scheduled** | `scheduled` | By the backup schedule, and by backup or update schedules of your own | The newest 10 per site |
 | **Manual** | `manual` | **Back up now** on the site's **Backups** tab | Until you delete it |
 | **Final, taken on deletion** | `final` | When you delete a site, unless you switch it off | Until you delete it |
 | **Before an update** | `pre_update` | Before an update, as the site's [Back up before updates](/docs/plugins/updates/#choose-whether-updates-back-up-first) says | Until the keep period ends, or you delete it |
 | **Before a restore** | `pre_restore` | Before every restore | Until the keep period ends, or you delete it |
 | **Server move** | `move` | At both ends of a move to another server | Until the keep period ends, or you delete it |
 | **Import** | `import` | Once an [imported site](/docs/sites/import/) is up | Until the keep period ends, or you delete it |
-| **Panel database** | `panel` | After each scheduled run, of the panel's own database | The newest 10, within the panel's keep period |
+| **Panel database** | `panel` | After each scheduled run, of the panel's own database | The newest 10 |
 
-**Keep last N scheduled backups per site** in **Settings → Backups** sets the
-[retention](/docs/reference/glossary/#retention). The nightly housekeeping removes the older ones,
-and their [offsite copies](/docs/backups/offsite/) with them, unless the copies are set to stay
-longer. A backup whose copies stay gives up its files on the server, and is listed as **remote
-only**.
+The row **Scheduled, and the panel's own** in **Settings → Backups** sets their
+[retention](/docs/reference/glossary/#retention), a number. The nightly housekeeping removes the
+older ones, and their [offsite copies](/docs/backups/offsite/) with them, unless the copies are set
+to stay longer. A backup whose copies stay gives up its files on the server, and is listed as
+**remote only**.
 
-<Since v="0.3.0-beta.3" /> The keep period is off until you set it, for every site, for the panel or
-for one site. The nightly housekeeping then deletes the backups older than that, but never a site's
-newest. [Delete old backups](/docs/backups/delete-old/) shows how, and how to delete old ones now.
+<Since v="0.3.0-beta.3" /> The keep period, in days, is for the backups taken before an update or a
+restore, at a move or on import. It is off until you set it, for every site or for one site. The
+nightly housekeeping then deletes the ones older than that, but never a site's newest.
+[Delete old backups](/docs/backups/delete-old/) shows how, and how to delete old ones now.
 
 ## When backups are taken
 
@@ -120,8 +121,8 @@ one transaction. Such a backup is restored by hand, as
   another name.
 - The panel's SSH key is not in the panel's own backup. Keep a copy of `/srv/panel/ssh` somewhere
   else.
-- Only scheduled backups and panel snapshots are kept to a number. Manual and final backups are
-  never deleted by age.
+- Scheduled backups and panel snapshots are kept to a number only, whatever their age. Manual and
+  final backups stay until you delete them.
 
 ## Related
 

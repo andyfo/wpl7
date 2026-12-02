@@ -96,8 +96,9 @@ export interface SiteSummary {
   hasDatabase: boolean;
   external: ExternalSiteSummary | null;
   /**
-   * After how many days this site's backups are deleted, when it says so itself: 0 = never. null =
-   * as `backupKeepDays` in the settings says for every site.
+   * After how many days this site's backups taken before an update or a restore, at a server move
+   * or on import are deleted, when it says so itself: 0 = never. null = as `backupKeepDays` in the
+   * settings says for every site.
    */
   backupKeepDays: number | null;
   /** Whether an update backs this site up first, when it says so itself. null = as `backupBeforeUpdates` in the settings says. */
@@ -1795,12 +1796,13 @@ export interface MetaDto {
   backupCron: string;
   /** The scheduled backup run is paused on the Schedules page: `backupCron` is not running. */
   backupsPaused: boolean;
-  /** After how many days sites' backups are deleted, unless a site sets its own; 0 = never. */
+  /**
+   * After how many days the backups taken before an update or a restore, at a server move or on
+   * import are deleted, unless a site sets its own; 0 = never.
+   */
   backupKeepDays: number;
-  /** How many scheduled backups each site keeps, whatever their age. */
+  /** How many scheduled backups each site keeps on its server, whatever their age. 0 = none: a backup leaves once copied. */
   backupRetention: number;
-  /** false = a site backup leaves its server once its remote copies are done. */
-  backupKeepLocal: boolean;
   /** Whether the remote copies of sites' backups have a count or a keep period of their own (Settings -> Backups). */
   remoteRetentionOwn: boolean;
   /** The kinds of backup the destinations not paused copy, all of them together. */

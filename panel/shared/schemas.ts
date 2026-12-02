@@ -971,6 +971,8 @@ export const MAX_BACKUP_FILTER_SITES = 200;
 export const MAX_BACKUP_KEEP_DAYS = 3650;
 /** The most scheduled backups per site the remote copies can be set to keep. */
 export const MAX_REMOTE_BACKUP_RETENTION = 10_000;
+/** The most scheduled backups a site keeps on its server (Settings -> Backups). */
+export const MAX_BACKUP_RETENTION = 365;
 
 /**
  * Whether an update takes a backup first: always, never, or whoever starts it decides each time.
@@ -1076,7 +1078,7 @@ const destinationPolicy = {
   copyTypes: z.array(z.enum(offsiteCopyTypes)).min(1).max(offsiteCopyTypes.length).optional(),
   /**
    * 'external' = the panel never deletes anything here. Otherwise the remote retention in Settings
-   * (remoteBackupRetention and the two keep periods) says how long copies stay.
+   * (remoteBackupRetention and remoteBackupKeepDays) says how long copies stay.
    */
   retentionMode: z.enum(retentionModes).optional(),
   /** rclone --bwlimit syntax, timetables included. Empty clears it. */
@@ -1802,8 +1804,8 @@ export const backupsEnabledBody = z
 export const backupKeepDaysBody = z
   .object({
     /**
-     * After how many days this site's backups are deleted (services/backup.ts says which kinds).
-     * null = as Settings -> Backups says for every site; 0 = never.
+     * After how many days this site's backups taken before an update or a restore, at a server
+     * move or on import are deleted. null = as Settings -> Backups says for every site; 0 = never.
      */
     days: z.number().int().min(0).max(MAX_BACKUP_KEEP_DAYS).nullable(),
   })
@@ -1927,22 +1929,24 @@ export const UPTIME_TIMEOUT_SECONDS = 15;
 
 export const settingsUpdateBody = z.object({
   backupCron: z.string().min(9).max(100).optional(),
-  backupRetention: z.number().int().min(1).max(365).optional(),
-  /** Sites' backups are deleted after this many days; a site can say otherwise. 0 = never. */
+  /**
+   * Scheduled backups kept on the server per site, and the panel's own: the newest this many. 0 =
+   * none: a backup leaves its server once copied, the panel's newest excepted. 0 takes a remote
+   * destination, and a number in remoteBackupRetention.
+   */
+  backupRetention: z.number().int().min(0).max(MAX_BACKUP_RETENTION).optional(),
+  /**
+   * The backups taken before an update or a restore, at a server move or on import are deleted
+   * after this many days; a site can say otherwise. 0 = never.
+   */
   backupKeepDays: z.number().int().min(0).max(MAX_BACKUP_KEEP_DAYS).optional(),
-  /** The same for the panel's own database backups. 0 = never. */
-  panelBackupKeepDays: z.number().int().min(0).max(MAX_BACKUP_KEEP_DAYS).optional(),
-  /** false = a backup's files leave its server once every remote copy of it is done. */
-  backupKeepLocal: z.boolean().optional(),
   /**
    * The remote copies' retention, at every destination the panel prunes. null = as on the server.
    * Scheduled backups and panel snapshots kept per site, 0 = every one.
    */
   remoteBackupRetention: z.number().int().min(0).max(MAX_REMOTE_BACKUP_RETENTION).nullable().optional(),
-  /** Days a site's remote copies are kept, for every site; 0 = not by age, null = as on the server. */
+  /** Days the copies of the backups backupKeepDays deletes are kept; 0 = not by age, null = as on the server. */
   remoteBackupKeepDays: z.number().int().min(0).max(MAX_BACKUP_KEEP_DAYS).nullable().optional(),
-  /** The same for the panel's own database backups. */
-  remotePanelBackupKeepDays: z.number().int().min(0).max(MAX_BACKUP_KEEP_DAYS).nullable().optional(),
   /** Whether an update backs the site up first; a site can say otherwise. */
   backupBeforeUpdates: z.enum(backupBeforeUpdatesValues).optional(),
   monitorUptimeIntervalSec: z.number().int().min(15).max(3600).optional(),

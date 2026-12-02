@@ -1091,8 +1091,7 @@ function BackupsTab({ slug }: { slug: string }) {
                 onError={setActionError}
               />
               <span className="max-w-xl text-xs text-neutral-500">
-                Manual and final backups, and the newest one, always stay. Scheduled ones stop at the newest{' '}
-                {meta.data?.backupRetention ?? 10} either way.
+                Also the ones taken at a move or an import. The newest backup always stays.
                 {offsiteConfigured && offsite && (
                   <>
                     {' '}
@@ -1485,7 +1484,7 @@ const KIND_WORDS: Partial<Record<BackupType, string>> = {
 
 /**
  * Which of a site's backups the remote destinations copy, and what becomes of them here: they stay,
- * or - Keep backups on the server too off - leave once copied. The other kinds stay either way.
+ * or - Settings keeps none on the server - leave once copied. The other kinds stay either way.
  */
 function CopiedKinds({ meta }: { meta: MetaDto | undefined }) {
   const words = (meta?.offsiteCopyTypes ?? []).flatMap((t) => (KIND_WORDS[t] ? [KIND_WORDS[t]!] : []));
@@ -1497,7 +1496,7 @@ function CopiedKinds({ meta }: { meta: MetaDto | undefined }) {
       remote destinations
     </Link>
   );
-  if (meta?.backupKeepLocal !== false) {
+  if (!meta || meta.backupRetention > 0) {
     return (
       <>
         {kinds} backups are also copied to the {destinations}.

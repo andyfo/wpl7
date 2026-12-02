@@ -37,13 +37,15 @@ export async function runHousekeeping(
 ): Promise<Record<string, number>> {
   const result: Record<string, number> = {};
 
-  const retention = s.settings.get('backupRetention') || 10;
-  const { deleted, offsiteOnly } = await s.backup.prune(retention);
+  // None kept on the server (0): what cannot leave it is kept as its copies would be, by the remote count.
+  const retention = s.settings.backupCountOnServer();
+  const { deleted, offsiteOnly } = await s.backup.prune(retention, s.settings.get('remoteBackupRetention') ?? 0, { checkCanceled });
   result.backupsPruned = deleted;
+  const keeping = retention > 0 ? `keeping ${retention} per site` : 'none kept on the server once copied';
   log.info(
     deleted > 0
-      ? `Backup retention: removed ${deleted} old scheduled backups (keeping ${retention} per site)`
-      : `Backup retention: nothing to remove (keeping ${retention} per site)`,
+      ? `Backup retention: removed ${deleted} old scheduled backups (${keeping})`
+      : `Backup retention: nothing to remove (${keeping})`,
   );
   if (offsiteOnly > 0) {
     log.info(
@@ -53,20 +55,19 @@ export async function runHousekeeping(
   }
   checkCanceled();
 
-  // Then by age: what is older than its keep period, the panel's setting or the site's own.
-  // Getters: a keep period changed while the run is going counts from the next backup on.
+  // Then by age, the kinds the count does not keep: what is older than its keep period, Settings'
+  // or its site's own. A getter: a keep period changed while the run is going counts from the next
+  // backup on.
   const keepDays = {
     get sites() {
       return s.settings.get('backupKeepDays') || 0;
     },
-    get panel() {
-      return s.settings.get('panelBackupKeepDays') || 0;
-    },
   };
-  const aged = await s.backup.expire(keepDays, { checkCanceled });
+  // None kept on the server: a copied backup leaves through the compare, not here.
+  const aged = await s.backup.expire(keepDays, { checkCanceled, uncopiedOnly: s.settings.backupsLeaveServer() });
   result.oldBackupsDeleted = aged.deleted;
   if (aged.deleted > 0) log.info(`Backup age: deleted ${aged.deleted} backup(s) older than their keep period`);
-  else if (keepDays.sites > 0 || keepDays.panel > 0) log.info('Backup age: nothing older than its keep period');
+  else if (keepDays.sites > 0) log.info('Backup age: nothing older than its keep period');
   if (aged.offsiteOnly > 0) {
     log.info(
       `Backup age: ${aged.offsiteOnly} backup(s) past their keep period kept as offsite-only ` +

@@ -51,20 +51,26 @@ set its own on its **Settings** tab. See [Site settings](/docs/sites/settings/#g
 
 ## Backups
 
-**Schedule (cron)** sets when the scheduled backups run, 03:00 by default.
-**Keep last N scheduled backups per site** sets how many stay, 10 by default. The card lists each
+**Schedule (cron)** sets when the scheduled backups run, 03:00 by default. The card lists each
 server's backup location, which [Backup storage](/docs/backups/storage/) changes.
 
-<Since v="0.3.0-beta.3" /> **Delete site backups after (days)** and **Delete panel backups after
-(days)** have the nightly [housekeeping](/docs/reference/glossary/#housekeeping) delete older
-backups. Both are 0 by default, which deletes nothing. A site can set its own on its **Backups**
-tab, and the card lists the sites that do. [Delete old backups](/docs/backups/delete-old/) says
-which backups this takes.
+<Since v="0.6.0" /> Each kind of backup has one row, and is kept one way:
 
-<Since v="0.6.0" /> With a remote destination, a **Remote copies** column sets the same three for
-the [offsite copies](/docs/backups/offsite/#choose-how-long-copies-are-kept). Empty, shown as
-**Same**, keeps them as long as the server keeps the backup. **Keep backups on the server too** is
-on by default. Switched off, a site backup leaves the server once its copies are done.
+| Row | Kept | Default |
+|---|---|---|
+| **Scheduled, and the panel's own** | **Keep the newest, per site** | 10 |
+| **Before an update or a restore, at a move or an import** | **Delete after this many days**. 0 keeps them. | 0 |
+| **Manual and final** | **Until you delete them** | |
+
+The nightly [housekeeping](/docs/reference/glossary/#housekeeping) deletes the older ones. Each
+site's newest backup always stays. A site can set its own number of days on its **Backups** tab,
+and the card lists the sites that do. [Delete old backups](/docs/backups/delete-old/) says more.
+
+<Since v="0.6.0" /> With a remote destination, a **Remote copies** column sets the same for the
+[offsite copies](/docs/backups/offsite/#choose-how-long-copies-are-kept). Empty, shown as
+**Same**, keeps them as long as the server keeps the backup. **On the server** can then be 0: each
+backup leaves the server once its copies are done, and the panel keeps its own newest there. See
+[Keep backups only remotely](/docs/backups/offsite/#keep-backups-only-remotely).
 
 <Since v="0.3.0-beta.3" /> **Back up before updates** decides whether an update backs a site up
 first: **Always**, **Ask each time** or **Never**. It is **Ask each time** by default. A site can

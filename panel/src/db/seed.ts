@@ -73,17 +73,15 @@ export async function seed(db: Db, config: Config): Promise<SeedResult> {
   // Once, like the values below: Settings -> DNS owns the token from then on.
   seedCloudflareToken(s, config.cloudflareTokenSeed);
   s.seedRaw('backup.cron', d.backupCron);
-  s.seedRaw('backup.retention', d.backupRetention);
+  // 0 keeps none on the server, which takes a destination a new panel has not got: below 1 is 10.
+  s.seedRaw('backup.retention', d.backupRetention >= 1 ? d.backupRetention : 10);
   // Never, until the operator says otherwise: an update must not start deleting backups that
   // were kept until somebody deleted them.
   s.seedRaw('backup.keepDays', 0);
-  s.seedRaw('backup.panelKeepDays', 0);
-  // Remote copies are kept as on the server, and the server keeps its own files too. A panel
-  // that had a destination before these existed got the values its copies had (migration 0036).
-  s.seedRaw('backup.keepLocal', true);
+  // Remote copies are kept as on the server. A panel that had a destination before these existed
+  // got the values its copies had (migration 0036).
   s.seedRaw('backup.remoteRetention', null);
   s.seedRaw('backup.remoteKeepDays', null);
-  s.seedRaw('backup.remotePanelKeepDays', null);
   // Whoever starts an update says whether to back up first, until the operator decides for them.
   s.seedRaw('backup.beforeUpdates', 'ask');
   s.seedRaw('monitor.uptimeIntervalSec', 60);
