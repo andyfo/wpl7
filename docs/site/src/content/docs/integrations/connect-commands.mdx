@@ -1,0 +1,248 @@
+---
+title: Register a command with WPL7 Connect
+description: "Make your plugin's command run on sites hosted elsewhere, from the panel, the API and AI apps."
+sidebar:
+  order: 7
+  label: Plugin commands
+since: 0.3.0-beta.3
+sources:
+  - panel/connect-plugin/wpl7-connect/includes/class-wpl7-connect-commands.php
+  - panel/connect-plugin/wpl7-connect/includes/class-wpl7-connect-plugin.php
+  - panel/connect-plugin/wpl7-connect/includes/class-wpl7-connect-server.php
+  - panel/src/services/connectClient.ts
+  - panel/src/services/pluginClient.ts
+  - panel/src/services/siteBackend.ts
+  - panel/src/services/connections.ts
+  - panel/src/routes/wp.ts
+  - panel/src/jobs/handlers/exec.ts
+  - panel/src/mcp/server.ts
+  - panel/shared/schemas.ts
+  - panel/web/src/components/wp/WordPressTab.tsx
+---
+
+This page is for plugin authors. On a site the panel hosts, WPL7 runs WP-CLI, so your plugin's
+WP-CLI command works from the panel as it is. A [site hosted elsewhere](/docs/sites/external/)
+has no WP-CLI the panel can reach. There, the panel runs only the commands that plugins register
+with [WPL7 Connect](/docs/reference/glossary/#wpl7-connect), through the `wpl7_connect_commands`
+filter.
+
+A registered command runs from the site's
+[WP-CLI console](/docs/reference/glossary/#wp-cli-console), from
+[schedules](/docs/reference/glossary/#schedule), from the REST API and from AI apps over
+[MCP](/docs/reference/glossary/#mcp). Callers run it with the same words as on a hosted site.
+
+## Register a command
+
+```php
+add_filter('wpl7_connect_commands', function (array $commands) {
+    $commands['hello'] = array(
+        'summary' => 'Says hello',
+        'help'    => function (array $words) {
+            if ($words !== array('hello')) {
+                return null;
+            }
+            return "NAME\n\n  wp hello\n\n"
+                . "SYNOPSIS\n\n  wp hello [<name>]\n";
+        },
+        'run'     => function (array $args, array $context) {
+            $name = isset($args[1]) ? $args[1] : 'world';
+            return array(
+                'stdout'    => "Hello $name\n",
+                'stderr'    => '',
+                'exit_code' => 0,
+            );
+        },
+    );
+    return $commands;
+});
+```
+
+| Key | Required | What it is |
+|---|---|---|
+| The array key | yes | The command's name: 1 to 40 lowercase letters, digits and dashes, starting with a letter. Use your WP-CLI command's name. Not `help`, which the panel answers itself |
+| `summary` | no | One line for the list of commands. Cut at 200 characters |
+| `help` | no | A function that returns the command's help. See below |
+| `run` | yes | A function that runs the command. See below |
+
+An entry whose name breaks these rules, or whose `run` cannot be called, is ignored without an
+error.
+
+Add the filter in your plugin's main file, or on `plugins_loaded`. A filter added on `init` still
+runs the command, but the panel may leave it out of the list it shows. A command runs after
+WordPress has loaded, so what plugins set up on `init`, such as post types, is there.
+
+No check for WPL7 Connect is needed: without it, nothing applies the filter. WPL7 Connect runs a
+command only for a request the panel signed, so visitors to the site cannot reach it.
+
+## Run the command
+
+`run` gets the command line and a context:
+
+| Parameter | What it holds |
+|---|---|
+| `$args` | The command line as a list of strings, your command's name first: `['hello', 'Ann', '--shout']` |
+| `$context['stdin']` | The text the caller sent as stdin, or `null`. Read it where your WP-CLI command reads `php://stdin` |
+| `$context['deadline']` | The Unix time, as a float, by which `run` must return |
+
+Flags come as the caller typed them, and your command splits them itself. WP-CLI is not loaded,
+so `WP_CLI` is not defined and its classes do not exist.
+
+WPL7 Connect first deals with the WP-CLI global flags below. Any other flag reaches `run` as
+typed.
+
+| Flag | What happens |
+|---|---|
+| `--user=<login, email or ID>` | That user is signed in for the run, and the flag is taken out. Without it, no user is signed in, as under WP-CLI |
+| `--quiet`, `--debug`, `--color`, `--no-color` | Taken out |
+| `--path`, `--url`, `--ssh`, `--http`, `--skip-plugins`, `--skip-themes`, `--skip-packages`, `--require`, `--exec`, `--context`, `--prompt` | The command does not run. The caller gets exit code 1 and an error such as `Error: --path is not available through WPL7 Connect.` |
+
+`run` returns an array with three keys:
+
+| Key | Type | What it is |
+|---|---|---|
+| `stdout` | string | The command's output |
+| `stderr` | string | Its errors and warnings |
+| `exit_code` | integer | `0` when the command worked. Any other code fails a queued [job](/docs/reference/glossary/#job) or a scheduled run |
+
+Text that `run` prints is added to the end of `stdout`. An exception ends the run with exit code 1
+and `Error: <message>` on stderr. A return value that is not that array ends it the same way, with
+`Error: The command returned no result.`
+
+## Write the help
+
+`help` gets the words after `wp help`, your command's name first: `['hello']`, or
+`['notes', 'add']` for `wp help notes add`. Return what `wp help` prints for those words: what the
+command does, its synopsis, its options and an example. Return `null` for words your command does
+not have.
+
+AI apps connected to the panel's [MCP server](/docs/integrations/mcp/) are told to read a
+plugin command's help before they run it. Write it so that the help alone is enough to use the
+command.
+
+`help hello` in the console shows it, as does `GET /api/sites/<slug>/wp/cli/help?command=hello`.
+Without a command, both list every registered command with its summary.
+
+Without `help`, the command still runs. A request for its help is then answered as if the command
+did not exist.
+
+## Answer as your WP-CLI command does
+
+Callers send the same words to every site, hosted or not. Give your command the same name, the
+same arguments and the same output on both, so that a script or an AI app needs one version. A
+command that prints JSON should print the same JSON.
+
+Keep the work in one function that returns its output, and call it from both commands. The
+example's `example_split()` reads `--name=value` as a value, `--name` as true and `--no-name` as
+false, into WP-CLI's `$assoc_args`. Every other argument is positional.
+
+```php
+function example_hello(array $args, array $assoc_args) {
+    $text = 'Hello ' . (isset($args[0]) ? $args[0] : 'world');
+    if (!empty($assoc_args['shout'])) {
+        $text = strtoupper($text);
+    }
+    return $text . "\n";
+}
+
+/** The arguments after the command's name, as $args and $assoc_args. */
+function example_split(array $args) {
+    $positional = array();
+    $assoc = array();
+    foreach (array_slice($args, 1) as $arg) {
+        if (preg_match('/^--no-([^=]+)$/', $arg, $m)) {
+            $assoc[$m[1]] = false;
+        } elseif (preg_match('/^--([^=]+)$/', $arg, $m)) {
+            $assoc[$m[1]] = true;
+        } elseif (preg_match('/^--([^=]+)=(.*)$/s', $arg, $m)) {
+            $assoc[$m[1]] = $m[2];
+        } else {
+            $positional[] = $arg;
+        }
+    }
+    return array($positional, $assoc);
+}
+
+if (defined('WP_CLI') && WP_CLI) {
+    WP_CLI::add_command('hello', function ($args, $assoc_args) {
+        echo example_hello($args, $assoc_args);
+    });
+}
+
+add_filter('wpl7_connect_commands', function (array $commands) {
+    $commands['hello'] = array(
+        'summary' => 'Says hello',
+        // 'help' as in the first example.
+        'run'     => function (array $args, array $context) {
+            list($positional, $assoc) = example_split($args);
+            return array(
+                'stdout'    => example_hello($positional, $assoc),
+                'stderr'    => '',
+                'exit_code' => 0,
+            );
+        },
+    );
+    return $commands;
+});
+```
+
+## Return before the deadline
+
+A command gets one web request. Return by `deadline`: past it, the host may stop PHP or the panel
+may stop waiting, and the caller gets an error instead of your output.
+
+Longer work belongs in the background. Start it, with WP-Cron for example, and return at once. A
+second subcommand can then report how the work is going.
+
+## Try it on a connected site
+
+Install your plugin on a WordPress site, and [connect the site](/docs/sites/external/#connect-a-site)
+to a panel.
+
+1. Open the site's **WordPress** tab, and open **WP-CLI console (advanced)** with **show**.
+2. Type `hello Ann`, without the leading `wp`, and choose **Run**.
+
+The line under the console names the commands the site registered. The panel reads them when the
+site connects and at its hourly check. A new command runs before it is named there.
+
+From the [REST API](/docs/integrations/api/), reading help needs an
+[API key](/docs/reference/glossary/#api-key) at **Read only** or above, and running a command
+needs **Manage**. This reads the help:
+
+```bash
+curl -s "https://panel.example.com/api/sites/<slug>/wp/cli/help?command=hello" \
+  -H "Authorization: Bearer wpl7_..."
+```
+
+This runs the command:
+
+```bash
+curl -sX POST "https://panel.example.com/api/sites/<slug>/wp/cli" \
+  -H "Authorization: Bearer wpl7_..." \
+  -H 'content-type: application/json' \
+  -d '{"args": ["hello", "Ann"]}'
+```
+
+The answer is `{"stdout": "Hello Ann\n", "stderr": "", "exitCode": 0}`. A command the site does
+not have answers with exit code 1 and an error that says so.
+
+## Limits
+
+- On a site hosted elsewhere, only `help` and registered commands run. WP-CLI's other commands,
+  such as `plugin list`, do not.
+- A command must return within 50 seconds, or sooner where the host's PHP time limit is shorter.
+  Queued as a job, it still gets one request and the same deadline.
+- The panel sends at most 50 arguments of up to 500 characters each, and 64 KB of stdin.
+- WPL7 Connect cuts stdout and stderr at 1 MB each.
+- The output reaches the panel when `run` returns, not line by line.
+- Older versions of WPL7 Connect run a command during `init` where the panel posts to
+  `?wpl7-connect=`, which it does when the site's REST API does not answer. What plugins set up on
+  `init` may not exist then. The panel offers every site the update.
+- When two plugins register one name, the filter that runs last wins.
+
+## Related
+
+- [Sites hosted elsewhere](/docs/sites/external/)
+- [Manage WordPress](/docs/sites/wordpress/)
+- [The REST API](/docs/integrations/api/)
+- [AI apps over MCP](/docs/integrations/mcp/)
+- [Your own scheduled jobs](/docs/automations/custom-jobs/)

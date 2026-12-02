@@ -222,6 +222,22 @@ add_filter('wpl7_connect_commands', function (array $commands) {
     );
     return $commands;
 });
+// A post type and a command set up on init, as plugins do: the query transport must wait for them.
+add_action('init', function () {
+    register_post_type('e2e_note', array('public' => true, 'show_in_rest' => true, 'label' => 'Notes'));
+    add_filter('wpl7_connect_commands', function (array $commands) {
+        $commands['e2e-notes'] = array(
+            'summary' => 'Says whether the notes exist',
+            'help' => function (array $words) {
+                return "NAME\\n\\n  wp e2e-notes\\n";
+            },
+            'run' => function (array $args, array $context) {
+                return array('stdout' => (post_type_exists('e2e_note') ? 'notes' : 'no notes') . "\\n", 'stderr' => '', 'exit_code' => 0);
+            },
+        );
+        return $commands;
+    });
+});
 `;
 
 const pluginFile = (slug: string, version: string, body = '') =>
@@ -590,6 +606,35 @@ describe.skipIf(!ENABLED).each(cases)('a site on $wp with $db, through WPL7 Conn
     expect(unknown).toMatchObject({ exitCode: 1 });
     const help = await api('GET', '/api/sites/shop/wp/cli/help');
     expect(help.json().help).toContain('hello');
+  }, 20 * 60_000);
+
+  it('runs commands and REST requests once WordPress has loaded, also through ?wpl7-connect=', async () => {
+    // As on a host that keeps the REST API to itself: what answers there, at /wp-json/ or with plain
+    // permalinks at ?rest_route=, is not the plugin.
+    const transport = w.core.connections.transport!;
+    const viaQuery: string[] = [];
+    w.core.connections.transport = (req) => {
+      if (req.url.pathname.includes('/wp-json/') || req.url.searchParams.has('rest_route')) {
+        return Promise.resolve({ status: 404, headers: { 'content-type': 'text/html' }, body: Buffer.from('<h1>Not here</h1>') });
+      }
+      if (req.url.searchParams.has('wpl7-connect')) viaQuery.push(req.url.searchParams.get('wpl7-connect')!);
+      return transport(req);
+    };
+    try {
+      const run = await api('POST', '/api/sites/shop/wp/cli', { args: ['e2e-notes'] });
+      expect(run.json(), run.body).toEqual({ stdout: 'notes\n', stderr: '', exitCode: 0 });
+      const help = await api('GET', '/api/sites/shop/wp/cli/help?command=e2e-notes');
+      expect(help.json(), help.body).toMatchObject({ help: 'NAME\n\n  wp e2e-notes' });
+      const list = await api('GET', '/api/sites/shop/wp/cli/help');
+      expect(list.json().help).toContain('e2e-notes');
+      const rest = await api('POST', '/api/sites/shop/wp/rest', { method: 'GET', route: 'wp/v2/e2e_note' });
+      expect(rest.json(), rest.body).toMatchObject({ status: 200, body: '[]' });
+      expect(viaQuery).toEqual(expect.arrayContaining(['run', 'help', 'rest']));
+    } finally {
+      w.core.connections.transport = transport;
+      // The tests after this one go the usual way in again.
+      w.db.update(siteConnections).set({ transport: 'rest' }).where(eq(siteConnections.siteId, site().id)).run();
+    }
   }, 20 * 60_000);
 
   it('sends a REST request as the user the auth names', async () => {

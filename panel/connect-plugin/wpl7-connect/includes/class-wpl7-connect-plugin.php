@@ -86,11 +86,22 @@ final class WPL7_Connect_Plugin
      * On init at priority 0: after plugins have loaded, before most of them start work, and before
      * a page cache could hand back a stored page. Only a POST that names an action is the
      * plugin's; everything else, a GET with the same parameter included, is the site's ordinary
-     * page.
+     * page. An action that runs other plugins' code waits for wp_loaded instead, at its earliest
+     * priority (WPL7_Connect_Server::AFTER_LOAD); what plugins print until then is held, and
+     * dropped with the rest when the answer goes out.
      */
     public static function early_init()
     {
         if (isset($_GET['wpl7-connect'], $_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') {
+            $action = is_string($_GET['wpl7-connect']) ? wp_unslash($_GET['wpl7-connect']) : '';
+            if (WPL7_Connect_Server::answers_after_load($action)) {
+                if (!defined('DONOTCACHEPAGE')) {
+                    define('DONOTCACHEPAGE', true);
+                }
+                ob_start();
+                add_action('wp_loaded', ['WPL7_Connect_Server', 'query_transport'], PHP_INT_MIN);
+                return;
+            }
             WPL7_Connect_Server::query_transport();
         }
     }

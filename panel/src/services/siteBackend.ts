@@ -1,4 +1,4 @@
-// @docs plugins/updates, sites/external, sites/wordpress
+// @docs integrations/connect-commands, plugins/updates, sites/external, sites/wordpress
 import crypto from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { plugins, type BackupRow, type SiteConnectionRow, type SiteRow } from '../db/schema.js';
@@ -19,7 +19,7 @@ import { createAdminLoginLink, type AdminLoginLink } from './adminLogin.js';
 import { restTargetOf, sendWpRest, type WpRestResponse } from './wpRest.js';
 import { PluginSourceError } from './pluginClient.js';
 import { clearPluginLeftovers } from './pluginLeftovers.js';
-import { UnknownCommandError, type ConnectClient, type Rescue } from './connectClient.js';
+import { UnknownCommandError, connectGlobalFlags, type ConnectClient, type Rescue } from './connectClient.js';
 import type { WpRestMethod } from '../../shared/schemas.js';
 
 /** A request to a site's REST API: what `/wp/rest` and a `wp.rest` job carry. */
@@ -573,8 +573,25 @@ export class ConnectorBackend implements SiteBackend {
     this.updated.length = 0;
   }
 
-  /** A registered command (section 8); one nobody registered fails the way WP-CLI fails an unknown one. */
+  /**
+   * A registered command (section 8); one nobody registered fails the way WP-CLI fails an unknown
+   * one. `wp help …` is answered as WP-CLI answers it, by the plugin's help action, so the console,
+   * a schedule and the API read help with the same words as on a hosted site. Its global flags are
+   * dealt with first, as the plugin deals with any command's: a refused one is the same error, and
+   * `--user` needs a value. The user named is not looked up: help is the same for everyone. It is
+   * asked once, within the caller's time, as a command is.
+   */
   async run(args: string[], opts: CommandOptions): Promise<RunResult> {
+    const flags = connectGlobalFlags(args);
+    const words = ('error' in flags ? args : flags.args).filter((a) => !a.startsWith('-'));
+    if (words[0] === 'help') {
+      const res =
+        'error' in flags
+          ? { stdout: '', stderr: `Error: ${flags.error}\n`, exitCode: 1 }
+          : await this.help(words.slice(1), { timeoutMs: Math.max(5_000, opts.timeoutMs) });
+      if (opts.onOutput) for (const line of `${res.stdout}${res.stderr}`.split('\n')) if (line) opts.onOutput(line);
+      return res;
+    }
     try {
       const res = await this.client().run(args, { stdin: opts.stdin, timeoutMs: Math.max(5_000, opts.timeoutMs) });
       this.remember();
@@ -586,9 +603,10 @@ export class ConnectorBackend implements SiteBackend {
     }
   }
 
-  async help(words: string[]): Promise<RunResult> {
+  /** With `timeoutMs`, one attempt within it, for a caller with a limit of its own (run above). */
+  async help(words: string[], opts: { timeoutMs?: number } = {}): Promise<RunResult> {
     try {
-      const text = await this.client().help(words);
+      const text = await this.client().help(words, opts.timeoutMs === undefined ? {} : { attempts: 1, timeoutMs: opts.timeoutMs });
       return { stdout: text, stderr: '', exitCode: 0 };
     } catch (err) {
       if (err instanceof UnknownCommandError) return { stdout: '', stderr: notRegistered(words[0] ?? '', this.site.slug), exitCode: 1 };

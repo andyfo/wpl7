@@ -1,4 +1,4 @@
-// @docs sites/import, sites/external
+// @docs integrations/connect-commands, sites/external, sites/import
 import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';

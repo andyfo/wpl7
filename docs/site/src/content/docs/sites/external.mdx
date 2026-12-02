@@ -100,7 +100,9 @@ them as every backup is packed. Each backup after the first copies only what cha
 - Multisite networks and sites on Windows cannot be connected.
 - A backup is restored by hand. See [Restore and download](/docs/backups/restore/#restore-a-site-hosted-elsewhere).
 - A backup is not a copy of one instant: the site keeps changing while it is copied.
-- Only commands that a plugin registered with WPL7 Connect run. WP-CLI's own commands do not.
+- Only `help` and the commands that a plugin
+  [registered with WPL7 Connect](/docs/integrations/connect-commands/) run. WP-CLI's other commands
+  do not.
 - WP Godmode does not register its command yet, so its chats cannot be reached on these sites.
 - A rollback needs a writable `wp-content/mu-plugins`. WordPress core updates are not rolled back.
 - A host where WordPress cannot write its own files needs its FTP details in `wp-config.php` for
@@ -115,3 +117,4 @@ them as every backup is packed. Each backup after the first copies only what cha
 - [Updates and known vulnerabilities](/docs/plugins/updates/)
 - [Restore and download](/docs/backups/restore/)
 - [What leaves your server](/docs/security/privacy/)
+- [Register a command with WPL7 Connect](/docs/integrations/connect-commands/)
