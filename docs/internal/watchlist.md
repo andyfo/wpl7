@@ -40,7 +40,7 @@ for a reason; remove one once there is nothing left to watch.
 | [Docker: the firewall backend](#docker-the-firewall-backend) | Medium | 2026-11-03 08:38 UTC | Docker 29.9.2: nftables backend still experimental, iptables the default |
 | [Docker: the build cache and image names, as the nightly clean-up reads them](#docker-the-build-cache-and-image-names-as-the-nightly-clean-up-reads-them) | Medium | 2026-11-28 18:22 UTC | Docker 29.10.1: both prune parameters trim, oldest first; `all` would still remove shared layers first; GC policy and image listing unchanged |
 | [Docker: a CPU cap stays on a running container](#docker-a-cpu-cap-stays-on-a-running-container) | Low | 2026-10-19 16:22 UTC | Open upstream; worked around by a new container |
-| [Docker: a signal counts as stopping a container by hand](#docker-a-signal-counts-as-stopping-a-container-by-hand) | Medium | 2026-11-01 06:30 UTC | Docker 28.1.1: after `docker kill --signal USR1`, a container with `unless-stopped` that exits stays down |
+| [Docker: a signal counts as stopping a container by hand](#docker-a-signal-counts-as-stopping-a-container-by-hand) | Medium | 2026-12-01 08:48 UTC | Unchanged up to Docker 29.10.1: any signal still sets the flag. 29.10.1 fixes `docker-default` denying signals inside a container on Ubuntu hosts that stack its profile, which the reload from inside needs |
 | [Traefik: a router on web beside the HTTPS redirect](#traefik-a-router-on-web-beside-the-https-redirect) | High | 2026-12-01 14:56 UTC | No release since 3.7.20 and 3.8.0; nothing since on entry point redirections, router priorities or the ACME HTTP challenge; engine test not run at this check |
 | [Docker: an image's labels on its container](#docker-an-images-labels-on-its-container) | High | 2026-12-01 14:57 UTC | Docker 29.10.1, and no Traefik release since 3.7.20 and 3.8.0: nothing on label inheritance, `exposedByDefault` or the default rule; engine test not run at this check |
 | [Docker: the names in an image archive](#docker-the-names-in-an-image-archive) | Medium | 2026-11-14 20:51 UTC | Docker 28.1.1 and 27.5.1: the classic store reads `manifest.json`, containerd's `index.json`; renamed in both, only the panel's name lands |
@@ -86,7 +86,9 @@ for a reason; remove one once there is nothing left to watch.
 | [MariaDB's keywords and functions, as a trigger's words are read](#mariadbs-keywords-and-functions-as-a-triggers-words-are-read) | Low | 2026-11-24 11:54 UTC | 11.4.13: 699 keywords, 268 functions, as `panel/src/lib/mariadbWords.ts` has them; spatial functions are not among them |
 | [MCP: no way to hand a tool a file](#mcp-no-way-to-hand-a-tool-a-file) | Low | 2026-11-25 18:17 UTC | `io.modelcontextprotocol/files` is a draft extension, last changed 2026-11-09, with no reference implementation and no app known to support it |
 | [CI: the Web FTP scripts' tests, on the site image's Debian](#ci-the-web-ftp-scripts-tests-on-the-site-images-debian) | Low | 2026-11-26 09:05 UTC | WordPress's fpm image and `node:22-trixie` are both Debian 13.8 with GNU coreutils 9.7; `ubuntu-latest` is Ubuntu 26.04, whose `head` is uutils 0.10.0 |
+| [rclone: its words for a failed connection, as the connection test reads them](#rclone-its-words-for-a-failed-connection-as-the-connection-test-reads-them) | Low | 2026-12-01 08:48 UTC | rclone 1.71.2: every message the test explains is worded as expected; `lsd` exits 3 for a missing directory or bucket; the engine test passes |
 | [Vitest: a stopped run and the global setup's teardown](#vitest-a-stopped-run-and-the-global-setups-teardown) | Low | 2026-11-26 13:47 UTC | 5.0.3 and 5.1.2, the latest: Ctrl-C and SIGTERM end `vitest run` with `process.exit()`, which skips the teardown; the `exit` hook deletes the run's temp folder |
+| [rclone: which destinations keep checksums, as a backup leaving the server relies on it](#rclone-which-destinations-keep-checksums-as-a-backup-leaving-the-server-relies-on-it) | Medium | 2026-11-29 20:16 UTC | rclone 1.76.0's docs: FTP keeps none; WebDAV keeps SHA1 and MD5 for Fastmail, ownCloud and Nextcloud only. In 1.71.0 and 1.76.0, `check` sums up "%d hashes could not be checked" and exits 0 for them |
 
 ## Traefik: an idle visitor's rate limit refills
 
@@ -650,10 +652,17 @@ for a reason; remove one once there is nothing left to watch.
 ## Docker: a signal counts as stopping a container by hand
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-01 06:30 UTC. On Docker 28.1.1, a site container with `unless-stopped`
-  stays `exited` after Apache exits if it was sent `docker kill --signal USR1` before, and comes back
-  if the same signal came from `docker exec <c> sh -c 'kill -USR1 1'`. `killWithSignal` in moby's
-  `daemon/kill.go` sets `HasBeenManuallyStopped` for any signal, and only a real start clears it.
+- **Last checked:** 2026-12-01 08:48 UTC. `killWithSignal` in moby's `daemon/kill.go` still sets
+  `HasBeenManuallyStopped` for any signal, and the file has not changed since July 2026. The notes of
+  Docker 29.9.3, 29.10.0 and 29.10.1 say nothing of `unless-stopped` or restart policies. 29.10.1
+  fixes something the reload from inside needs: on Ubuntu hosts where the kernel turns runc's
+  profile change into a stack (`kernel.apparmor_restrict_unprivileged_unconfined=1`, reported on
+  Ubuntu 26.04), `docker-default` denied signals between a container's own processes
+  ([moby/moby#54099](https://github.com/moby/moby/issues/54099)), so `kill -USR1 1` from
+  `docker exec` fails there on older releases. At the check before, on Docker 28.1.1, a site
+  container with `unless-stopped` stayed `exited` after Apache exited if it had been sent
+  `docker kill --signal USR1`, and came back if the same signal came from
+  `docker exec <c> sh -c 'kill -USR1 1'`. Only a real start clears the flag.
 - **The problem:** a signal meant as "reload" also turns the restart policy off, so a container that
   exits, or a server that reboots, leaves it down. Nothing shows until that happens.
 - **What we do about it:** `APACHE_RELOAD_COMMAND` in `panel/src/services/security.ts` signals Apache
@@ -1991,6 +2000,31 @@ for a reason; remove one once there is nothing left to watch.
   node image of that release (`node:22-<codename>`), in the same pull request as the site image if
   it can be.
 
+## rclone: its words for a failed connection, as the connection test reads them
+
+- **Priority:** Low
+- **Last checked:** 2026-12-01 08:48 UTC. rclone 1.71.2, in the image `rclone/rclone:1.71`. Run
+  against its own S3, SFTP, FTP and WebDAV servers, and against AWS S3 with no valid key, it words
+  every failure as `panel/src/lib/rcloneMessages.ts` reads it. `lsd` exits 3 for a directory or a
+  bucket that is not there. A bucket found in another region is logged as
+  `Switched region to "<to>" from "<from>"`, and the command goes on there. With
+  `RCLONE_CONFIG=/dev/null` it keeps its configuration in memory and no longer says
+  `Config file "/config/rclone/rclone.conf" not found`. The engine test passes.
+- **The problem:** a backup destination's **Test connection** puts rclone's errors in plain words,
+  and its exit codes decide which step runs next. rclone does not promise either.
+- **What we do about it:** `rcloneFailure` and `explainRcloneFailure` match rclone's words. A
+  message they do not know is shown as rclone wrote it, without the log's noise. A server's
+  directory that is not there passes on exit code 3, and a bucket that is not there fails on it.
+  `panel/test/engine/offsiteProbe.test.ts` runs the probe against rclone's own servers and checks
+  what each failure says.
+- **Check:** when the rclone image in `panel/src/config.ts` moves, run
+  `WPL7_ENGINE_TESTS=1 npx vitest run test/engine/offsiteProbe.test.ts` in `panel/`. For the words
+  only AWS gives (a region that does not exist, a refused call, a switched region), read the new
+  release's changelog for the S3 backend.
+- **When it changes:** a reworded message goes into `rcloneMessages.ts` and
+  `panel/test/unit/rcloneMessages.test.ts`, with the words as rclone prints them. Until then the
+  test shows rclone's own message for that failure.
+
 ## Vitest: a stopped run and the global setup's teardown
 
 - **Priority:** Low
@@ -2017,3 +2051,58 @@ for a reason; remove one once there is nothing left to watch.
 - **When it changes:** if the signal handler runs the teardown, the `exit` hook can go. If the
   workers stop inheriting the global setup's TMPDIR, hand them the folder through Vitest's `env`
   option instead, made when `panel/vitest.config.ts` loads.
+
+## rclone: which destinations keep checksums, as a backup leaving the server relies on it
+
+- **Priority:** Medium
+- **Last checked:** 2026-11-29 20:16 UTC. rclone 1.76.0 is the latest (the panel pins `rclone/rclone:1.71`,
+  `panel/src/config.ts`). In `fs/operations/check.go` of v1.71.0 and v1.76.0, `check` ends with
+  `"%d hashes could not be checked"` (`fs.Logf`) for files it compared without a hash, and returns an
+  error only for differences, missing files among them. An SFTP server that runs no command reports
+  no hash type (`backend/sftp/sftp.go`, v1.76.0). `cryptcheck` refuses to run where the remote under
+  the encryption has no hash: `"%s:%s does not support any hashes"`. Its [FTP page](https://rclone.org/ftp/): "Rclone's FTP backend does not
+  support any checksums but can compare file sizes." Its [WebDAV page](https://rclone.org/webdav/):
+  "when used with Fastmail Files, ownCloud or Nextcloud rclone will support SHA1 and MD5 hashes", and
+  "plain WebDAV does not support hashes". The [overview](https://rclone.org/overview/) lists no hash
+  for FTP.
+- **The problem:** `rclone check` compares sizes only where a destination keeps no checksum, and
+  still succeeds. With **Keep backups on the server too** off (`backup.keepLocal`), that check is the
+  last one before a backup's files leave its server, so a damaged copy of the right size would be
+  found only at Fetch back. Where something is already at a copy's path (an earlier attempt, a
+  destination added again), `rclone copy` skips an object of the right size there too: rclone 1.71
+  against `rclone serve webdav` (vendor `other`) transferred 0 B over an archive with one wrong byte,
+  and `check` said "3 hashes could not be checked" and exited 0, while `check --download` said
+  "1 differences found" and `copy --ignore-times` put it right.
+- **What we do about it:** `checksSizeOnly` in `panel/src/services/offsite.ts` names FTP, and WebDAV
+  unless its server software is Nextcloud or ownCloud. With the switch off, a copy there is compared
+  with `rclone check --download`, which reads it back at the destination's bandwidth limit. Anywhere
+  else, a plain `check` whose summary says "N hashes could not be checked" (`comparedBySizeAlone`:
+  an SFTP account that may run no command, a custom remote) is followed by the same read-back.
+  Encrypted destinations use `cryptcheck`. Every upload first asks `rclone lsf` what is at the copy's
+  path (`listAt`; exit code 3, "directory not found", is nothing): anything there is compared the
+  same strict way, whatever the switch says, and before anything is written there, the
+  `manifest.json` and `sha256sums` already there are read back and compared (`metadataCompares`,
+  `check --download --include /<file>`): another backup's stops the upload. A comparison that fails
+  with "N differences found" (`differs`) leads to a resend with `--ignore-times`; one naming
+  `manifest.json: file not in` the destination puts it back. Where a copy has to pass Fetch back's
+  checks on its own (`remoteFetchable`), `rclone hashsum sha256 --download --checkfile
+  <copy>/sha256sums <copy>` reads it back, `manifest.json` and `sha256sums` excluded: rclone 1.71
+  takes a sums file at the destination, and counts a file the list leaves out as a difference
+  ("sum not found"). It answers a listed file missing with "N files missing" and one that differs
+  with "N differences found", both exit 1, and a line `sha256sum --strict` refuses with only a notice,
+  "improperly formatted checksum line", and exit 0: the panel takes that notice as not usable.
+- **Check:** the three pages above, for the rclone release the panel pins and the latest: whether FTP
+  gained a checksum, whether WebDAV's list of vendors with hashes changed, and whether the vendors the
+  destination form offers (`panel/shared/backupProviders.ts`) are still among them. In
+  `fs/operations/check.go` of both releases, the summary line for files compared without a hash:
+  still `"%d hashes could not be checked"`, logged at NOTICE; and `"%d differences found"` and
+  `"file not in %v"` as they are. rclone's exit code 3 still means "directory not found" (its docs,
+  List of exit codes). `hashsum --checkfile` with a sums file at the destination, against a copy with
+  a listed file missing, one that differs, and a malformed line: the three answers above.
+- **When it changes:** a destination that gained checksums leaves `checksSizeOnly`, so its copies are
+  not read back for nothing. One that lost them, or a new vendor or provider without them, joins it.
+  A reworded summary line means changing `comparedBySizeAlone`, or a copy compared by size alone would
+  pass, and `differs` or `metadataCompares`, or a difference would read as a failure to compare. A
+  listing that answers otherwise only costs work: `listAt` then says something is there. If
+  `hashsum` starts refusing a malformed line itself, the notice check can go; if its answers change,
+  `remoteFetchable` reads a damaged copy as one it could not check, and keeps the files on the server.

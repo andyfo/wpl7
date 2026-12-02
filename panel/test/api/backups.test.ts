@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { backupCopies, backupDestinations, backups, jobs, servers, sites } from '../../src/db/schema.js';
@@ -500,5 +502,92 @@ describe('PUT /api/settings: how long backups are kept', () => {
     for (const payload of [{ backupKeepDays: -1 }, { panelBackupKeepDays: 3651 }, { backupKeepDays: 2.5 }]) {
       expect((await settings(payload)).statusCode, JSON.stringify(payload)).toBe(400);
     }
+  });
+
+  it('keeps remote copies as on the server, and the server its files, until told otherwise', async () => {
+    const ctx = await authedApp();
+    const settings = async (payload: unknown) =>
+      ctx.app.inject({ method: 'PUT', url: '/api/settings', headers: ctx.headers, payload });
+    const before = await ctx.app.inject({ method: 'GET', url: '/api/settings', headers: ctx.headers });
+    expect(before.json().settings).toMatchObject({
+      backupKeepLocal: true,
+      remoteBackupRetention: null,
+      remoteBackupKeepDays: null,
+      remotePanelBackupKeepDays: null,
+    });
+
+    const set = await settings({ backupKeepLocal: false, remoteBackupRetention: 0, remoteBackupKeepDays: 365, remotePanelBackupKeepDays: 90 });
+    expect(set.statusCode, set.body).toBe(200);
+    expect(set.json().settings).toMatchObject({ backupKeepLocal: false, remoteBackupRetention: 0, remoteBackupKeepDays: 365, remotePanelBackupKeepDays: 90 });
+    // null is "as on the server" again.
+    const cleared = await settings({ remoteBackupRetention: null, remoteBackupKeepDays: null });
+    expect(cleared.json().settings).toMatchObject({ remoteBackupRetention: null, remoteBackupKeepDays: null, remotePanelBackupKeepDays: 90 });
+    for (const payload of [{ remoteBackupRetention: -1 }, { remoteBackupRetention: 10_001 }, { remoteBackupKeepDays: 3651 }, { backupKeepLocal: 'no' }]) {
+      expect((await settings(payload)).statusCode, JSON.stringify(payload)).toBe(400);
+    }
+  });
+
+  it("tells a site's Backups tab whether backups leave the server and whether the copies have retention of their own", async () => {
+    const ctx = await authedApp();
+    const meta = async () => (await ctx.app.inject({ method: 'GET', url: '/api/meta', headers: ctx.headers })).json();
+    expect(await meta()).toMatchObject({ backupKeepLocal: true, remoteRetentionOwn: false });
+    await ctx.app.inject({ method: 'PUT', url: '/api/settings', headers: ctx.headers, payload: { backupKeepLocal: false, remoteBackupKeepDays: 365 } });
+    expect(await meta()).toMatchObject({ backupKeepLocal: false, remoteRetentionOwn: true });
+    // The panel's own snapshots are not a site's: their remote keep period says nothing here.
+    await ctx.app.inject({ method: 'PUT', url: '/api/settings', headers: ctx.headers, payload: { remoteBackupKeepDays: null, remotePanelBackupKeepDays: 30 } });
+    expect(await meta()).toMatchObject({ remoteRetentionOwn: false });
+  });
+
+  it('tells it the kinds the destinations copy, and who deletes their copies', async () => {
+    const ctx = await authedApp();
+    const meta = async () => (await ctx.app.inject({ method: 'GET', url: '/api/meta', headers: ctx.headers })).json();
+    expect(await meta()).toMatchObject({ offsiteCopyTypes: [], offsiteRetention: null });
+    const add = (name: string, extra: Record<string, unknown>) =>
+      ctx.world.offsite.create({
+        name,
+        provider: 's3',
+        config: { accessKeyId: 'AKIA', region: 'eu-central-1', bucket: 'b', prefix: name },
+        secrets: { secretAccessKey: 'sekrit' },
+        ...extra,
+      });
+    add('one', { copyTypes: ['scheduled', 'manual'] });
+    expect(await meta()).toMatchObject({ offsiteCopyTypes: ['scheduled', 'manual'], offsiteRetention: 'panel' });
+    const two = add('two', { copyTypes: ['pre_update'], retentionMode: 'external' });
+    expect(await meta()).toMatchObject({ offsiteCopyTypes: ['scheduled', 'manual', 'pre_update'], offsiteRetention: 'mixed' });
+    // A paused one copies nothing now.
+    ctx.world.offsite.update(two.id, { enabled: false });
+    expect((await meta()).offsiteCopyTypes).toEqual(['scheduled', 'manual']);
+  });
+});
+
+describe('GET /api/backups/:id/download while its files are being removed', () => {
+  it('refuses, rather than stream a folder on its way out', async () => {
+    const ctx = await authedApp();
+    addSite(ctx.world, 'alpha');
+    const root = ctx.world.config.paths.backups;
+    const dir = path.join(root, 'alpha', '20260928-120000');
+    fs.mkdirSync(dir, { recursive: true });
+    const row = ctx.world.db
+      .insert(backups)
+      .values({ siteSlug: 'alpha', type: 'manual', status: 'complete', path: dir, rootPath: root, filesPresent: 1, createdAt: Date.now() })
+      .returning()
+      .get();
+    // The removal waits on its server, as an rm over SSH does.
+    const files = ctx.world.servers.handleFor(1).files;
+    const rm = files.rm.bind(files);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    files.rm = async (p: string) => {
+      await gate;
+      return rm(p);
+    };
+    const removal = ctx.world.core.backup.removeLocalFiles(row);
+
+    const res = await ctx.app.inject({ method: 'GET', url: `/api/backups/${row.id}/download`, headers: ctx.headers });
+    expect(res.statusCode, res.body).toBe(409);
+    expect(res.json().error.message).toMatch(/leaving its server/);
+    release();
+    await removal;
+    expect(ctx.world.core.backup.isLosingFiles(row.id)).toBe(false);
   });
 });

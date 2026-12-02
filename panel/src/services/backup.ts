@@ -1,4 +1,4 @@
-// @docs backups/delete, backups/delete-old, backups/overview, backups/restore, help/troubleshooting, reference/manual-recovery, servers/resources
+// @docs backups/delete, backups/delete-old, backups/offsite, backups/overview, backups/restore, help/troubleshooting, reference/manual-recovery, servers/resources
 import path from 'node:path';
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, notInArray, sql } from 'drizzle-orm';
 import type { Db } from '../db/index.js';
@@ -19,6 +19,7 @@ import type { BackupType, SiteApp } from '../../shared/schemas.js';
 import { backupRootProblem } from '../../shared/backupRoot.js';
 import { conflict } from '../lib/errors.js';
 import { safeJoin } from '../lib/slug.js';
+import { shellQuote } from '../servers/sshExec.js';
 import type { ServerHandle, ServerRegistry } from '../servers/registry.js';
 import { sitePaths } from './siteSpec.js';
 import { hasDatabase, isContainerApp } from '../lib/siteKind.js';
@@ -43,8 +44,21 @@ export const EXPIRING_BACKUP_TYPES = ['scheduled', 'pre_update', 'pre_restore', 
 
 const DAY_MS = 24 * 3600_000;
 
+/** A copy not made yet that still will be: waiting, being made, or failed with a retry to come. */
+const copyOnItsWay = (c: BackupCopyRow): boolean =>
+  c.status === 'pending' || c.status === 'uploading' || (c.status === 'failed' && c.nextAttemptAt !== null);
+
+/** The keep periods, in days, that expire() goes by; 0 = never. May be getters. */
+export interface KeepDays {
+  readonly sites: number;
+  readonly panel: number;
+}
+
 /** How long a backup brought back with Fetch back keeps its files, whatever retention says. */
 const FETCHED_STAYS_MS = 7 * DAY_MS;
+
+/** How long a backup that does not match a copy of it keeps its files, for a person to compare the two (holdForLook). */
+export const LOOK_HOLD_MS = 7 * DAY_MS;
 
 /** Job types that read or write a site's backup files while they run. */
 const BACKUP_USING_JOB_TYPES = ['backup.create', 'backup.restore', 'site.move', 'site.delete', 'site.importFinish', 'site.importRefresh'] as const;
@@ -460,6 +474,64 @@ export class BackupService {
     }
   }
 
+  /**
+   * Whether this backup's files on its server can be vouched for: `sha256sums` is well formed line by
+   * line, lists every data file the folder holds - none missing from it, none extra, never an empty
+   * list -, and passes `sha256sum -c --strict`, the check Fetch back runs on it. Stricter than
+   * verifyChecksums, which takes the list as it is: what is sent over a copy has to be. A list that
+   * covers every file and matches them vouches for itself too. manifest.json is in no list, so it is
+   * never sent over a copy (OffsiteService.uploadOne).
+   * False when they definitely cannot be: no sha256sums, a line it refuses, a data file it leaves out
+   * or one that does not match. Null when that could not be told - a read failed, its server did not
+   * answer -, to be asked again later rather than held for a look.
+   */
+  async filesVouchedFor(backup: BackupRow): Promise<boolean | null> {
+    try {
+      const h = this.handleForBackup(backup);
+      const sums = path.join(backup.path, 'sha256sums');
+      if (!(await h.files.exists(sums))) return false;
+      const listed = new Map<string, string>();
+      const lines = (await h.files.readFile(sums)).split('\n');
+      if (lines.at(-1) === '') lines.pop(); // the newline that ends the last line
+      for (const line of lines) {
+        const entry = /^([0-9a-f]{64}) [ *](.+)$/.exec(line);
+        if (!entry) return false; // a line sha256sum --strict would refuse
+        listed.set(entry[2]!, entry[1]!);
+      }
+      if (listed.size === 0) return false;
+      const present: string[] = [];
+      for (const name of await h.files.readdir(backup.path)) {
+        if (name === 'manifest.json' || name === 'sha256sums') continue;
+        if (name !== EXTRA_DB_DIR) present.push(name);
+        else for (const file of await h.files.readdir(path.join(backup.path, EXTRA_DB_DIR))) present.push(`${EXTRA_DB_DIR}/${file}`);
+      }
+      if (present.length !== listed.size || present.some((file) => !listed.has(file))) return false;
+      const check = await h.exec.run('sh', ['-c', `cd ${shellQuote([backup.path])} && exec sha256sum -c --strict sha256sums`], {
+        timeoutMs: 60 * 60_000,
+      });
+      // 1 is sha256sum's own answer: a file that differs or is missing, or a line it refuses. Any
+      // other code is the command not running to the end.
+      return check.exitCode === 0 ? true : check.exitCode === 1 ? false : null;
+    } catch {
+      return null; // a read failed, or its server did not answer: asked again later
+    }
+  }
+
+  /**
+   * Whether a copy of this backup's files, as they are on its server, is one Fetch back could use: its
+   * manifest.json is there, and filesVouchedFor vouches for the rest - sha256sums there, and every file
+   * it lists there and matching. Copied whole, they make a copy that passes Fetch back's checks
+   * (OffsiteService.fetchBackup). Null when that could not be told, to be asked again later.
+   */
+  async fetchableHere(backup: BackupRow): Promise<boolean | null> {
+    try {
+      if (!(await this.handleForBackup(backup).files.exists(path.join(backup.path, 'manifest.json')))) return false;
+    } catch {
+      return null;
+    }
+    return this.filesVouchedFor(backup);
+  }
+
   /** Import db.sql.gz into the (recreated) site database, on the backup's server. */
   async importDatabase(backup: BackupRow, dbName: string): Promise<void> {
     const h = this.handleForBackup(backup);
@@ -597,7 +669,7 @@ export class BackupService {
         ),
       )
       .get();
-    return siteJob ?? this.activeCopyJobFor(row.id);
+    return siteJob ?? this.activeCopyJobFor(row.id, except);
   }
 
   /**
@@ -699,13 +771,19 @@ export class BackupService {
    * An offsite upload or fetch in flight for exactly this backup. Those jobs run in their
    * own lane with no siteId (a slow upload must not block the site), so the site-lane
    * lookup above cannot see them - and deleting a backup rclone is reading would fail the
-   * upload halfway and leave a partial object in the bucket.
+   * upload halfway and leave a partial object in the bucket. `except` as for activeJobFor.
    */
-  private activeCopyJobFor(backupId: number): JobRow | undefined {
+  activeCopyJobFor(backupId: number, except: readonly number[] = []): JobRow | undefined {
     const active = this.db
       .select()
       .from(jobs)
-      .where(and(inArray(jobs.status, ['queued', 'running']), inArray(jobs.type, [...COPY_JOB_TYPES])))
+      .where(
+        and(
+          inArray(jobs.status, ['queued', 'running']),
+          inArray(jobs.type, [...COPY_JOB_TYPES]),
+          except.length > 0 ? notInArray(jobs.id, [...except]) : undefined,
+        ),
+      )
       .all();
     return active.find((job) => {
       try {
@@ -755,28 +833,28 @@ export class BackupService {
     for (const slug of slugs) {
       // Read for each site as it is reached: a deletion queued while the sites before it were
       // pruned counts too. The ones it names are its to remove, and not among the newest N.
-      const away = this.goingAway();
-      const rows = this.db
-        .select()
-        .from(backups)
-        .where(
-          and(
-            eq(backups.siteSlug, slug),
-            inArray(backups.type, [...PRUNED_BACKUP_TYPES]),
-            eq(backups.status, 'complete'),
-          ),
-        )
-        .orderBy(desc(backups.createdAt))
-        .all()
-        // Counted among the ones staying: a backup a deletion job has is not one of the newest N,
-        // or the job would leave the site with fewer than N.
-        .filter((row) => !away.has(row.id));
+      const rows = this.prunedRanking(slug, this.goingAway());
       for (const row of rows.slice(retention)) {
         const done = await this.retire(row);
         if (done) out[done]++;
       }
     }
     return out;
+  }
+
+  /**
+   * A site's complete scheduled backups and panel snapshots, newest first, as the newest-N retention
+   * ranks them, wherever their files are. Not the ones on their way out (`away`): a backup a deletion
+   * job has is not one of the newest N, or the job would leave the site with fewer than N.
+   */
+  prunedRanking(slug: string, away: ReadonlySet<number>): BackupRow[] {
+    return this.db
+      .select()
+      .from(backups)
+      .where(and(eq(backups.siteSlug, slug), inArray(backups.type, [...PRUNED_BACKUP_TYPES]), eq(backups.status, 'complete')))
+      .orderBy(desc(backups.createdAt), desc(backups.id))
+      .all()
+      .filter((row) => !away.has(row.id));
   }
 
   /**
@@ -792,10 +870,10 @@ export class BackupService {
    * ones, and would otherwise lose its last a few weeks later with nobody having asked for that.
    *
    * Like `prune`, this is local retention: a backup with a complete offsite copy only gives up
-   * its files here, and its copies follow their destination's own retention.
+   * its files here, and its copies follow the remote retention (OffsiteService.applyRetention).
    */
   async expire(
-    keep: { readonly sites: number; readonly panel: number },
+    keep: KeepDays,
     opts: { now?: number; checkCanceled?: () => void } = {},
   ): Promise<{ deleted: number; offsiteOnly: number }> {
     const now = opts.now ?? Date.now();
@@ -811,15 +889,10 @@ export class BackupService {
     // Read as each backup is reached, like everything retire() asks: a keep period changed while
     // the run is going - a site set to Never, say - counts from the next backup on. `keep` may
     // be getters for that reason.
-    const daysFor = (row: BackupRow): number => {
-      if (row.type === 'panel') return keep.panel;
-      if (row.siteId === null) return keep.sites;
-      const site = this.db.select({ days: sites.backupKeepDays }).from(sites).where(eq(sites.id, row.siteId)).get();
-      return site?.days ?? keep.sites;
-    };
+    const daysFor = (row: BackupRow): number => this.keepDaysOf(row, keep);
 
-    // Offsite-only ones are left out: there is nothing of them here, and the destination's
-    // retention is what removes them there.
+    // Offsite-only ones are left out: there is nothing of them here, and the remote retention is
+    // what removes them there.
     const rows = this.db
       .select()
       .from(backups)
@@ -841,6 +914,18 @@ export class BackupService {
       if (done) out[done]++;
     }
     return out;
+  }
+
+  /**
+   * This backup's keep period on the server, in days, 0 = never: `keep.panel` for the panel's,
+   * its site's own, or `keep.sites`. A site's own is its own backups', by site id: the ones a
+   * deleted site left behind follow `keep.sites`, also once another site has taken its name.
+   */
+  keepDaysOf(row: BackupRow, keep: KeepDays): number {
+    if (row.type === 'panel') return keep.panel;
+    if (row.siteId === null) return keep.sites;
+    const site = this.db.select({ days: sites.backupKeepDays }).from(sites).where(eq(sites.id, row.siteId)).get();
+    return site?.days ?? keep.sites;
   }
 
   /**
@@ -877,9 +962,11 @@ export class BackupService {
   /**
    * Whether `row` is the newest complete backup of its site, as newestCompleteIds groups them,
    * leaving out the ones `leaveOut` names. A bulk delete asked to keep each site's newest asks this
-   * as it reaches each backup: the newest may have been deleted since it was counted.
+   * as it reaches each backup: the newest may have been deleted since it was counted. With
+   * `copiedTo`, the newest of those with a complete copy at that destination: what the remote
+   * retention leaves there.
    */
-  isNewestOfItsSite(row: BackupRow, leaveOut: ReadonlySet<number>): boolean {
+  isNewestOfItsSite(row: BackupRow, leaveOut: ReadonlySet<number>, copiedTo?: number): boolean {
     if (row.status !== 'complete') return false;
     const newest = this.db
       .select({ id: backups.id })
@@ -890,6 +977,9 @@ export class BackupService {
           row.siteId === null ? isNull(backups.siteId) : eq(backups.siteId, row.siteId),
           eq(backups.status, 'complete'),
           leaveOut.size > 0 ? notInArray(backups.id, [...leaveOut]) : undefined,
+          copiedTo === undefined
+            ? undefined
+            : sql`exists (select 1 from ${backupCopies} where ${backupCopies.backupId} = ${backups.id} and ${backupCopies.destinationId} = ${copiedTo} and ${backupCopies.status} = 'complete')`,
         ),
       )
       .orderBy(desc(backups.createdAt), desc(backups.id))
@@ -899,11 +989,25 @@ export class BackupService {
   }
 
   /**
+   * Keep this backup's files on its server, whatever retention says, for LOOK_HOLD_MS from now: it does
+   * not match a copy of it, and a person is to compare the two (the job that found it says how).
+   * Leaving the server once copied waits as well. Deleting it by hand still works.
+   */
+  holdForLook(backupId: number): void {
+    this.db.update(backups).set({ heldUntil: Date.now() + LOOK_HOLD_MS }).where(eq(backups.id, backupId)).run();
+  }
+
+  /** Whether holdForLook keeps this backup's files on its server now. */
+  isHeld(row: Pick<BackupRow, 'heldUntil'>, now = Date.now()): boolean {
+    return row.heldUntil !== null && row.heldUntil > now;
+  }
+
+  /**
    * Whether this backup was brought back with Fetch back within FETCHED_STAYS_MS. Somebody fetched
    * it on purpose, to restore or download it, and retention would otherwise take its files again
    * the next night - or, with the fetch done halfway through a run, within the minute.
    */
-  private fetchedLately(backupId: number): boolean {
+  fetchedLately(backupId: number): boolean {
     const fetches = this.db
       .select({ payload: jobs.payload })
       .from(jobs)
@@ -928,6 +1032,8 @@ export class BackupService {
     // changes what may be taken.
     const row = this.db.select().from(backups).where(eq(backups.id, listed.id)).get();
     if (!row) return null; // deleted meanwhile
+    // It does not match a copy of it, and a person is to compare the two: both stay as they are.
+    if (this.isHeld(row)) return null;
     const away = this.goingAway();
     if (away.has(row.id)) return null; // its deletion is under way, or queued: it is that one's
     // The newest backup its site has left stays, whatever went meanwhile.
@@ -937,18 +1043,18 @@ export class BackupService {
     if (row.filesPresent === 0 && copied) return null; // offsite-only already
     if (row.filesPresent === 1 && this.fetchedLately(row.id)) return null;
     if (this.activeJobFor(row)) return null; // a restore/move/backup of this site is in flight; next run
+    if (row.filesPresent === 1 && this.isBeingRead(row.id)) return null; // a download is streaming it
     if (this.relocationJobFor(row)) return null; // its files may be on their way to a new location
     // An upload that has not happened yet - or a failed one still to be retried - would lose its
     // source. Skipping costs a night of retention; not skipping costs the offsite copy entirely.
-    const uploading = (c: BackupCopyRow) =>
-      c.status === 'pending' || c.status === 'uploading' || (c.status === 'failed' && c.nextAttemptAt !== null);
-    if (copies.some(uploading)) return null;
+    if (copies.some(copyOnItsWay)) return null;
     try {
       if (copied) {
         await this.removeLocalFiles(row);
-        // Copies that gave up have nothing left to upload from now, and would be alerted about for
-        // good: dropped, as Delete with "Keep the remote copies" drops them.
-        for (const c of copies) if (c.status === 'failed') this.db.delete(backupCopies).where(eq(backupCopies.id, c.id)).run();
+        // Copies that gave up - or that a tick made while the files were removed - have nothing left
+        // to upload from now, and would wait or be alerted about for good: dropped, as Delete with
+        // "Keep the remote copies" drops them.
+        this.dropIncompleteCopies(row.id);
         return 'offsiteOnly';
       }
       await this.whileRemoving(row.id, () => this.deleteBackup(row));
@@ -957,6 +1063,39 @@ export class BackupService {
       // Owning server unreachable - keep the row so the files aren't orphaned silently.
       return null;
     }
+  }
+
+  /** Copy rows of this backup that never completed; how many. Its files are gone: nothing is left to upload. */
+  dropIncompleteCopies(backupId: number): number {
+    return this.db
+      .delete(backupCopies)
+      .where(and(eq(backupCopies.backupId, backupId), ne(backupCopies.status, 'complete')))
+      .returning()
+      .all().length;
+  }
+
+  /** Downloads streaming a backup's files right now, by backup id, with how many of each. */
+  private readonly reading = new Map<number, number>();
+
+  /**
+   * Counts a download of this backup's files until the function it returns is called, so that
+   * retention does not remove them halfway: tar would end the archive early, and the browser would
+   * keep what it got as if it were whole.
+   */
+  startReading(id: number): () => void {
+    this.reading.set(id, (this.reading.get(id) ?? 0) + 1);
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      const left = (this.reading.get(id) ?? 1) - 1;
+      if (left > 0) this.reading.set(id, left);
+      else this.reading.delete(id);
+    };
+  }
+
+  isBeingRead(id: number): boolean {
+    return this.reading.has(id);
   }
 
   /**
@@ -994,6 +1133,27 @@ export class BackupService {
    */
   async removeLocalFiles(row: BackupRow): Promise<void> {
     if (row.filesPresent === 0) return;
+    // Marked before the first await: a download asking meanwhile is refused (isLosingFiles) rather
+    // than streaming a folder on its way out.
+    this.losing.set(row.id, (this.losing.get(row.id) ?? 0) + 1);
+    try {
+      await this.removeFilesNow(row);
+    } finally {
+      const left = (this.losing.get(row.id) ?? 1) - 1;
+      if (left > 0) this.losing.set(row.id, left);
+      else this.losing.delete(row.id);
+    }
+  }
+
+  /** Backups whose files are being removed right now, by id, with how many removals of each. */
+  private readonly losing = new Map<number, number>();
+
+  /** Whether this backup's files are being removed from its server right now. */
+  isLosingFiles(id: number): boolean {
+    return this.losing.has(id);
+  }
+
+  private async removeFilesNow(row: BackupRow): Promise<void> {
     const owner = this.db
       .select({ id: backups.id })
       .from(backups)

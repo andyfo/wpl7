@@ -242,6 +242,12 @@ export const backups = sqliteTable(
     hasDatabase: integer('has_database').notNull().default(1),
     note: text('note'),
     jobId: integer('job_id'),
+    /**
+     * Until when the files stay on the server whatever retention says: the panel found they do not
+     * match a copy of the backup, and a person is to compare the two (BackupService.holdForLook).
+     * NULL = no hold. Deleting the backup by hand still works.
+     */
+    heldUntil: integer('held_until'),
     createdAt: integer('created_at').notNull(),
   },
   (t) => [index('backups_site_created_idx').on(t.siteSlug, t.createdAt)],
@@ -271,11 +277,17 @@ export const backupDestinations = sqliteTable('backup_destinations', {
   copyTypes: text('copy_types').notNull(),
   /** Only backups created at or after this are eligible - how backfill is controlled. */
   copyFromTs: integer('copy_from_ts').notNull(),
-  /** Scheduled backups kept per site at this destination; 0 = keep every one. */
+  /**
+   * No longer read or written: how long copies are kept is set for every destination in Settings ->
+   * Backups (migration 0036 took this count over). Kept for a panel taken back to an older version,
+   * which reads it as the scheduled backups kept per site here, 0 = every one.
+   */
   retentionScheduled: integer('retention_scheduled').notNull().default(30),
   /**
-   * 'panel' = the panel prunes old copies. 'external' = it never deletes anything here,
-   * for buckets with lifecycle rules, Object Lock, or a key without Delete.
+   * 'panel' = the panel prunes old copies, as the remote retention in Settings -> Backups says
+   * (`backup.remoteRetention`, `backup.remoteKeepDays`, `backup.remotePanelKeepDays`). 'external' =
+   * it never deletes anything here, for buckets with lifecycle rules, Object Lock, or a key
+   * without Delete.
    */
   retentionMode: text('retention_mode').notNull().default('panel'),
   /** rclone --bwlimit syntax, timetables included ("08:00,1M 20:00,off"). NULL = no limit. */
@@ -323,6 +335,11 @@ export const backupCopies = sqliteTable(
     /** When a failed copy may be tried again; NULL once it has given up. */
     nextAttemptAt: integer('next_attempt_at'),
     error: text('error'),
+    /**
+     * When an upload last began writing at the path - only once its check of what was there already
+     * had passed. NULL (with completedAt) = the panel never wrote there for this copy, so a purge
+     * leaves the path alone: it may hold another backup.
+     */
     startedAt: integer('started_at'),
     completedAt: integer('completed_at'),
     createdAt: integer('created_at').notNull(),

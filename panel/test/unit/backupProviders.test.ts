@@ -106,6 +106,12 @@ describe('provider catalog -> rclone environment', () => {
     expect(envMap(remote.env)).toMatchObject(fixture.expectEnv);
   });
 
+  it('tells rclone it has no config file, so it does not look for one on every run', () => {
+    for (const fixture of FIXTURES) {
+      expect(rcloneRemoteFor(fixture.provider, fixture.config, fixture.secrets).env).toContain('RCLONE_CONFIG=/dev/null');
+    }
+  });
+
   it('every preset is exercised above', () => {
     expect(FIXTURES.map((f) => f.provider).sort()).toEqual(BACKUP_PROVIDERS.map((p) => p.key).sort());
   });

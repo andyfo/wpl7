@@ -16,6 +16,7 @@ import type { ScanOnFinding, TrustedProxiesSetting } from '../../../shared/secur
 import {
   backupBeforeUpdatesValues,
   MAX_BACKUP_KEEP_DAYS,
+  MAX_REMOTE_BACKUP_RETENTION,
   MIN_PIDS_CAP,
   SITE_LIMIT_RANGES,
   siteLimitProblem,
@@ -29,6 +30,12 @@ interface PanelSettings {
   backupRetention: number;
   backupKeepDays: number;
   panelBackupKeepDays: number;
+  /** false = a backup leaves its server once its remote copies are done. */
+  backupKeepLocal: boolean;
+  /** The remote copies' retention; null = as on the server. */
+  remoteBackupRetention: number | null;
+  remoteBackupKeepDays: number | null;
+  remotePanelBackupKeepDays: number | null;
   backupBeforeUpdates: BackupBeforeUpdates;
   monitorUptimeIntervalSec: number;
   monitorStatsIntervalSec: number;
@@ -131,6 +138,10 @@ const SETTING_TAB: Record<keyof PanelSettings, TabId> = {
   backupRetention: 'backups',
   backupKeepDays: 'backups',
   panelBackupKeepDays: 'backups',
+  backupKeepLocal: 'backups',
+  remoteBackupRetention: 'backups',
+  remoteBackupKeepDays: 'backups',
+  remotePanelBackupKeepDays: 'backups',
   backupBeforeUpdates: 'backups',
   wpScanIntervalHours: 'security',
   vulnerabilityFeed: 'security',
@@ -530,6 +541,7 @@ function SitesTab({ s, set, meta, ownSiteLimits }: TabProps) {
 // Backups
 
 function BackupsTab({ s, set, meta, ownBackupKeepDays, ownBackupBeforeUpdates }: TabProps) {
+  const remote = meta?.offsiteConfigured ?? false;
   return (
     <Card title="Backups" id="backups">
       {meta?.backupsPaused && (
@@ -548,30 +560,70 @@ function BackupsTab({ s, set, meta, ownBackupKeepDays, ownBackupBeforeUpdates }:
           onChange={(expr) => set('backupCron', expr)}
           timezone={meta?.timezone}
         />
-        <Field label="Keep last N scheduled backups per site" width="sm">
-          <input
-            className={inputClass}
-            type="number"
-            min={1}
-            value={s.backupRetention}
-            onChange={(e) => set('backupRetention', Number(e.target.value))}
-          />
-        </Field>
-        <div className="grid max-w-2xl gap-4 sm:grid-cols-2">
-          <Field label="Delete site backups after (days)" hint="0 = never. A site can set its own on its Backups tab.">
-            <input className={inputClass} type="number" min={0} max={MAX_BACKUP_KEEP_DAYS} value={s.backupKeepDays}
-              onChange={(e) => set('backupKeepDays', Number(e.target.value))} />
-          </Field>
-          <Field label="Delete panel backups after (days)" hint="0 = never.">
-            <input className={inputClass} type="number" min={0} max={MAX_BACKUP_KEEP_DAYS} value={s.panelBackupKeepDays}
-              onChange={(e) => set('panelBackupKeepDays', Number(e.target.value))} />
-          </Field>
+        <div className="space-y-2">
+          {/* The remote copies' column only once there are remote copies: it means nothing before. */}
+          <div className={`grid max-w-xl items-center gap-x-3 gap-y-2 ${remote ? 'grid-cols-[minmax(0,1fr)_6rem_6rem]' : 'grid-cols-[minmax(0,1fr)_6rem]'}`}>
+            {remote && (
+              <>
+                <span />
+                <span className="text-xs font-medium text-neutral-500">On the server</span>
+                <span className="text-xs font-medium text-neutral-500">Remote copies</span>
+              </>
+            )}
+            <KeepRow
+              id="keep-last"
+              label="Keep last N scheduled backups per site"
+              min={1}
+              max={365}
+              value={s.backupRetention}
+              onChange={(v) => set('backupRetention', v)}
+              remoteMax={MAX_REMOTE_BACKUP_RETENTION}
+              remote={remote ? s.remoteBackupRetention : undefined}
+              onRemote={(v) => set('remoteBackupRetention', v)}
+            />
+            <KeepRow
+              id="keep-site-days"
+              label="Delete site backups after (days)"
+              min={0}
+              max={MAX_BACKUP_KEEP_DAYS}
+              value={s.backupKeepDays}
+              onChange={(v) => set('backupKeepDays', v)}
+              remoteMax={MAX_BACKUP_KEEP_DAYS}
+              remote={remote ? s.remoteBackupKeepDays : undefined}
+              onRemote={(v) => set('remoteBackupKeepDays', v)}
+            />
+            <KeepRow
+              id="keep-panel-days"
+              label="Delete panel backups after (days)"
+              min={0}
+              max={MAX_BACKUP_KEEP_DAYS}
+              value={s.panelBackupKeepDays}
+              onChange={(v) => set('panelBackupKeepDays', v)}
+              remoteMax={MAX_BACKUP_KEEP_DAYS}
+              remote={remote ? s.remotePanelBackupKeepDays : undefined}
+              onRemote={(v) => set('remotePanelBackupKeepDays', v)}
+            />
+          </div>
+          <p className="measure text-xs text-neutral-500">
+            {remote ? '0 days = never, and a remote count of 0 keeps every one.' : '0 days = never.'} A site can set its
+            own keep period on its Backups tab. Manual and final backups, and the newest backup of each site and of the
+            panel, always stay.
+          </p>
+          <OwnKeepDays sites={ownBackupKeepDays} />
         </div>
-        <p className="measure text-xs text-neutral-500">
-          Manual and final backups, and the newest backup of each site and of the panel, always stay. Remote copies
-          follow their destination&apos;s own retention.
-        </p>
-        <OwnKeepDays sites={ownBackupKeepDays} />
+        {remote && (
+          <div>
+            <Toggle
+              checked={s.backupKeepLocal !== false}
+              onChange={(v) => set('backupKeepLocal', v)}
+              label="Keep backups on the server too"
+            />
+            <p className="measure mt-1 text-xs text-neutral-500">
+              Off: once its remote copies are done, a site backup leaves the server and is listed as remote only.
+              Restoring it then needs Fetch back first.
+            </p>
+          </div>
+        )}
         <div id="before-updates" className="space-y-2 border-t border-neutral-100 pt-4">
           <Field
             label="Back up before updates"
@@ -613,6 +665,57 @@ function BackupsTab({ s, set, meta, ownBackupKeepDays, ownBackupBeforeUpdates }:
         </ul>
       </div>
     </Card>
+  );
+}
+
+/**
+ * One row of the backups' retention: the server's value and, with a remote destination (`remote` not
+ * undefined), the remote copies' own. Empty there is null: the same as on the server.
+ */
+function KeepRow({
+  id,
+  label,
+  min,
+  max,
+  value,
+  onChange,
+  remoteMax,
+  remote,
+  onRemote,
+}: {
+  id: string;
+  label: string;
+  min: number;
+  max: number;
+  value: number;
+  onChange: (value: number) => void;
+  remoteMax: number;
+  remote: number | null | undefined;
+  onRemote: (value: number | null) => void;
+}) {
+  return (
+    <>
+      <label htmlFor={id} className="text-sm font-medium text-neutral-700">
+        {label}
+      </label>
+      <input id={id} className={inputClass} type="number" min={min} max={max} value={value} onChange={(e) => onChange(Number(e.target.value))} />
+      {remote !== undefined && (
+        // Digits only, or empty for Same: a number field reads a mistyped value as empty, and that
+        // would be saved as "as on the server" while the field still showed the typo.
+        <input
+          aria-label={`${label}, remote copies`}
+          className={inputClass}
+          inputMode="numeric"
+          placeholder="Same"
+          value={remote ?? ''}
+          onChange={(e) => {
+            const typed = e.target.value.trim();
+            if (typed === '') onRemote(null);
+            else if (/^\d+$/.test(typed)) onRemote(Math.min(Number(typed), remoteMax));
+          }}
+        />
+      )}
+    </>
   );
 }
 

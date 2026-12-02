@@ -969,6 +969,8 @@ export const MAX_BACKUP_FILTER_SITES = 200;
 
 /** The longest a backup can be set to be kept for, in days: ten years. */
 export const MAX_BACKUP_KEEP_DAYS = 3650;
+/** The most scheduled backups per site the remote copies can be set to keep. */
+export const MAX_REMOTE_BACKUP_RETENTION = 10_000;
 
 /**
  * Whether an update takes a backup first: always, never, or whoever starts it decides each time.
@@ -1072,8 +1074,10 @@ const destinationPolicy = {
   name: z.string().min(1).max(100),
   enabled: z.boolean().optional(),
   copyTypes: z.array(z.enum(offsiteCopyTypes)).min(1).max(offsiteCopyTypes.length).optional(),
-  /** 0 = keep every scheduled backup at this destination. */
-  retentionScheduled: z.number().int().min(0).max(10_000).optional(),
+  /**
+   * 'external' = the panel never deletes anything here. Otherwise the remote retention in Settings
+   * (remoteBackupRetention and the two keep periods) says how long copies stay.
+   */
   retentionMode: z.enum(retentionModes).optional(),
   /** rclone --bwlimit syntax, timetables included. Empty clears it. */
   bwlimit: z.string().max(200).optional(),
@@ -1928,6 +1932,17 @@ export const settingsUpdateBody = z.object({
   backupKeepDays: z.number().int().min(0).max(MAX_BACKUP_KEEP_DAYS).optional(),
   /** The same for the panel's own database backups. 0 = never. */
   panelBackupKeepDays: z.number().int().min(0).max(MAX_BACKUP_KEEP_DAYS).optional(),
+  /** false = a backup's files leave its server once every remote copy of it is done. */
+  backupKeepLocal: z.boolean().optional(),
+  /**
+   * The remote copies' retention, at every destination the panel prunes. null = as on the server.
+   * Scheduled backups and panel snapshots kept per site, 0 = every one.
+   */
+  remoteBackupRetention: z.number().int().min(0).max(MAX_REMOTE_BACKUP_RETENTION).nullable().optional(),
+  /** Days a site's remote copies are kept, for every site; 0 = not by age, null = as on the server. */
+  remoteBackupKeepDays: z.number().int().min(0).max(MAX_BACKUP_KEEP_DAYS).nullable().optional(),
+  /** The same for the panel's own database backups. */
+  remotePanelBackupKeepDays: z.number().int().min(0).max(MAX_BACKUP_KEEP_DAYS).nullable().optional(),
   /** Whether an update backs the site up first; a site can say otherwise. */
   backupBeforeUpdates: z.enum(backupBeforeUpdatesValues).optional(),
   monitorUptimeIntervalSec: z.number().int().min(15).max(3600).optional(),

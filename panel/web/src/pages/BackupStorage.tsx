@@ -79,7 +79,7 @@ export function BackupStorage() {
       <Card title="Where backups are stored">
         <p className="mb-3 text-xs text-neutral-500">
           Written to the disk of the server that hosts the site. Schedule and retention live in{' '}
-          <Link className="underline" to="/settings">Settings</Link>.
+          <Link className="underline" to="/settings?tab=backups">Settings</Link>.
         </p>
         <table className="w-full text-sm">
           <tbody>
@@ -220,11 +220,17 @@ function DestinationCard({
           </div>
           <div className="measure mt-0.5 text-xs text-neutral-400">
             Copies {dest.copyTypes.join(', ')} ·{' '}
-            {dest.retentionMode === 'external'
-              ? 'retention managed by the provider'
-              : dest.retentionScheduled === 0
-                ? 'keeps every scheduled backup'
-                : `keeps the last ${dest.retentionScheduled} scheduled per site`}
+            {dest.retentionMode === 'external' ? (
+              'retention managed by the provider'
+            ) : (
+              <>
+                kept as{' '}
+                <Link className="underline" to="/settings?tab=backups">
+                  Settings → Backups
+                </Link>{' '}
+                says
+              </>
+            )}
             {dest.bwlimit && ` · limited to ${dest.bwlimit}`}
           </div>
           {dest.lastError && dest.stats.failed > 0 && (
@@ -444,21 +450,34 @@ function RemoveDestinationDialog({
 }) {
   const [deleteRemote, setDeleteRemote] = useState(false);
   const follow = useFollowJob();
+  // The panel deletes nothing where the provider manages retention, removal included: its copies stay.
+  const providerKeeps = dest.retentionMode === 'external';
   return (
     <ConfirmDialog
       title={`Remove "${dest.name}"`}
       confirmWord={deleteRemote ? dest.name : undefined}
       confirmLabel="Remove"
       message={
-        deleteRemote ? (
+        deleteRemote && !providerKeeps ? (
           <>
             Deletes the {dest.stats.complete} copy/copies this panel wrote to <b>{dest.name}</b>, then removes
-            the destination. Nothing else in the bucket is touched. <b>This cannot be undone.</b>
+            the destination. Nothing else in the bucket is touched.
+            {dest.stats.onlyHere > 0 && <> {dest.stats.onlyHere} backup(s) kept only there are deleted with them.</>}{' '}
+            <b>This cannot be undone.</b>
           </>
         ) : (
           <>
-            The {dest.stats.complete} copy/copies already there are <b>left in place</b>; the panel stops
-            tracking them.
+            The {dest.stats.complete} copy/copies already there are <b>left in place</b>
+            {providerKeeps && ', as the provider manages their retention'}; the panel stops tracking them.
+            {dest.stats.onlyHere > 0 && (
+              <>
+                {' '}
+                <b>
+                  {dest.stats.onlyHere} backup(s) kept only there leave the panel's lists
+                </b>
+                , and can then be restored by hand only.
+              </>
+            )}
             {dest.encryption === 'crypt' && (
               <> The passphrase goes with it — save it first if you want to read them later.</>
             )}
@@ -466,7 +485,7 @@ function RemoveDestinationDialog({
         )
       }
       onConfirm={() => {
-        void api<{ job?: JobDto }>(`/api/backup-destinations/${dest.id}?deleteRemote=${deleteRemote}`, { method: 'DELETE' })
+        void api<{ job?: JobDto }>(`/api/backup-destinations/${dest.id}?deleteRemote=${deleteRemote && !providerKeeps}`, { method: 'DELETE' })
           .then((res) => {
             // Deleting the copies there runs as a job; forgetting them is done at once.
             if (res.job) follow(res.job, { refresh: OFFSITE_QUERIES });
@@ -476,11 +495,9 @@ function RemoveDestinationDialog({
       }}
       onClose={onClose}
     >
-      <Toggle
-        checked={deleteRemote}
-        onChange={setDeleteRemote}
-        label="Also delete the copies stored there"
-      />
+      {!providerKeeps && (
+        <Toggle checked={deleteRemote} onChange={setDeleteRemote} label="Also delete the copies stored there" />
+      )}
     </ConfirmDialog>
   );
 }
@@ -514,7 +531,6 @@ function DestinationModal({
   const [copyTypes, setCopyTypes] = useState<string[]>(
     existing?.copyTypes ?? ['scheduled', 'manual', 'final', 'panel'],
   );
-  const [retentionScheduled, setRetentionScheduled] = useState(existing?.retentionScheduled ?? 30);
   const [retentionMode, setRetentionMode] = useState(existing?.retentionMode ?? 'panel');
   const [bwlimit, setBwlimit] = useState(existing?.bwlimit ?? '');
   const [backfill, setBackfill] = useState<'none' | 'latest' | 'all'>('none');
@@ -537,7 +553,6 @@ function DestinationModal({
     config,
     secrets,
     copyTypes,
-    retentionScheduled,
     retentionMode,
     bwlimit,
     encryption: encrypt ? 'crypt' : 'none',
@@ -579,9 +594,11 @@ function DestinationModal({
     }
     setConfig((c) => {
       const next = { ...c, [key]: value };
-      // A vendor pick fills in the endpoint pattern and region for that vendor.
+      // A vendor pick fills in the endpoint pattern and region for that vendor - but not a field that
+      // says where it keeps backups, once it holds some there.
       const option = field.options?.find((o) => o.value === value);
-      if (option?.preset) for (const [k, v] of Object.entries(option.preset)) next[k] = v;
+      const fixed = (k: string) => !!existing?.locationFixed && !!preset.fields.find((f) => f.key === k)?.location;
+      if (option?.preset) for (const [k, v] of Object.entries(option.preset)) if (!fixed(k)) next[k] = v;
       return next;
     });
   };
@@ -645,10 +662,14 @@ function DestinationModal({
             value={field.secret ? (secrets[field.key] ?? '') : (config[field.key] ?? '')}
             stored={!!existing?.secretsSet.includes(field.key)}
             replacing={replacing.has(field.key)}
+            fixed={!!existing?.locationFixed && (!!field.location || !!preset.freeform)}
             onReplace={() => setReplacing((r) => new Set(r).add(field.key))}
             onChange={(v) => setField(field.key, v, field)}
           />
         ))}
+        {existing?.locationFixed && (
+          <p className="text-xs text-neutral-500">{LOCATION_FIXED}</p>
+        )}
 
         <div className="space-y-2 rounded-lg border border-neutral-200 p-3">
           <Toggle
@@ -729,31 +750,19 @@ function DestinationModal({
                 copies.
               </span>
             </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <Field
-                label="Keep last N scheduled per site"
-                hint="0 keeps every one. Independent of the local retention."
-              >
-                <input
-                  className={inputClass}
-                  type="number"
-                  min={0}
-                  disabled={retentionMode === 'external'}
-                  value={retentionScheduled}
-                  onChange={(e) => setRetentionScheduled(Number(e.target.value))}
-                />
-              </Field>
-              <Field label="Bandwidth limit" hint='rclone syntax, e.g. "2M" or "08:00,1M 20:00,off".'>
-                <input className={inputClass} value={bwlimit} onChange={(e) => setBwlimit(e.target.value)} />
-              </Field>
-            </div>
+            <Field label="Bandwidth limit" hint='rclone syntax, e.g. "2M" or "08:00,1M 20:00,off".'>
+              <input className={inputClass} value={bwlimit} onChange={(e) => setBwlimit(e.target.value)} />
+            </Field>
             <Toggle
               checked={retentionMode === 'external'}
               onChange={(v) => setRetentionMode(v ? 'external' : 'panel')}
               label="Retention is managed by the provider"
             />
+            {/* No link: it would leave the form, and what is typed in it. */}
             <p className="text-xs text-neutral-500">
-              For buckets with lifecycle rules or Object Lock, or a key without delete permission.
+              {retentionMode === 'external'
+                ? 'The panel deletes nothing here. For buckets with lifecycle rules or Object Lock, or a key without delete permission.'
+                : 'Copies are kept as Settings → Backups says. Switch this on for buckets with lifecycle rules or Object Lock, or a key without delete permission.'}
             </p>
           </div>
         </details>
@@ -802,11 +811,15 @@ function DestinationModal({
   );
 }
 
+/** Why the fields that say where a destination keeps backups cannot be changed. */
+const LOCATION_FIXED = 'Where it keeps backups is fixed while it holds or copies backups there. Add a second destination for a new place.';
+
 function ProviderFieldInput({
   field,
   value,
   stored,
   replacing,
+  fixed,
   onReplace,
   onChange,
 }: {
@@ -814,6 +827,8 @@ function ProviderFieldInput({
   value: string;
   stored: boolean;
   replacing: boolean;
+  /** Part of where it keeps backups, which it already holds: shown, not changed. */
+  fixed: boolean;
   onReplace: () => void;
   onChange: (value: string) => void;
 }) {
@@ -838,7 +853,13 @@ function ProviderFieldInput({
   return (
     <Field label={field.label + (field.required ? '' : ' (optional)')} hint={field.hint}>
       {field.kind === 'select' ? (
-        <select className={inputClass} value={value || field.default || ''} onChange={(e) => onChange(e.target.value)}>
+        <select
+          className={inputClass}
+          value={value || field.default || ''}
+          disabled={fixed}
+          title={fixed ? LOCATION_FIXED : undefined}
+          onChange={(e) => onChange(e.target.value)}
+        >
           {field.options?.map((o) => (
             <option key={o.value} value={o.value}>
               {o.label}
@@ -850,6 +871,8 @@ function ProviderFieldInput({
           className={`${inputClass} h-24 font-mono text-xs`}
           value={value}
           placeholder={field.placeholder}
+          disabled={fixed}
+          title={fixed ? LOCATION_FIXED : undefined}
           onChange={(e) => onChange(e.target.value)}
         />
       ) : (
@@ -860,6 +883,8 @@ function ProviderFieldInput({
           placeholder={field.placeholder}
           autoComplete={field.secret ? 'new-password' : 'off'}
           spellCheck={false}
+          disabled={fixed}
+          title={fixed ? LOCATION_FIXED : undefined}
           onChange={(e) => onChange(e.target.value)}
         />
       )}

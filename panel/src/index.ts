@@ -131,7 +131,7 @@ async function main(): Promise<void> {
   const traffic = new TrafficService(db, servers, settings, log, geoip, () => proxyRanges.trusted());
   const updates = new UpdateService(settings, config, log);
 
-  const offsite = new OffsiteService(db, config, servers, backup, mail, log);
+  const offsite = new OffsiteService(db, config, servers, backup, mail, log, settings);
   // Read-only root shell on the panel's own host, so the Storage form can list the disks
   // this machine has rather than the ones its container happens to see.
   const hostExec = new LocalHostExec(db, config, log);
