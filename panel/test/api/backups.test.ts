@@ -652,7 +652,7 @@ describe("PUT /api/sites/:slug/backup-settings: a site's own backup settings", (
     expect(res.statusCode, res.body).toBe(200);
     expect(res.json()).toMatchObject({ backupsEnabled: true, backupCron: '0 * * * *', backupRetention: 2, remoteBackupRetention: 30, offsiteEnabled: true });
     const listed = (await ctx.app.inject({ method: 'GET', url: '/api/settings', headers: ctx.headers })).json().ownBackupSettings;
-    expect(listed).toEqual([{ slug: 'alpha', schedule: '0 * * * *', onServer: 2, remoteCopies: 30 }]);
+    expect(listed).toEqual([{ slug: 'alpha', title: expect.any(String), serverName: expect.any(String), schedule: '0 * * * *', onServer: 2, remoteCopies: 30, keepDays: null, remoteKeepDays: null, beforeUpdates: null }]);
     // Off keeps its schedule for when it is on again, and none keeps its count.
     res = await put({ schedule: 'off', remoteCopies: 'none' });
     expect(res.json()).toMatchObject({ backupsEnabled: false, backupCron: '0 * * * *', offsiteEnabled: false, remoteBackupRetention: 30 });
@@ -661,6 +661,32 @@ describe("PUT /api/sites/:slug/backup-settings: a site's own backup settings", (
     // A schedule croner cannot run, or one whose runs come closer than five minutes, is refused.
     for (const schedule of ['not a cron', '* * * * *']) expect((await put({ schedule })).statusCode, schedule).toBe(400);
     for (const payload of [{ onServer: -1 }, { onServer: 366 }, { remoteCopies: 'some' }, { remoteCopies: 10_001 }, { other: 1 }]) {
+      expect((await put(payload)).statusCode, JSON.stringify(payload)).toBe(400);
+    }
+  });
+
+  it('sets its days, its remote days and whether an update backs it up first, in the same call, and lists them', async () => {
+    const ctx = await authedApp();
+    addSite(ctx.world, 'alpha');
+    const put = (payload: unknown) => ctx.app.inject({ method: 'PUT', url: '/api/sites/alpha/backup-settings', headers: ctx.headers, payload });
+    const own = async () => (await ctx.app.inject({ method: 'GET', url: '/api/settings', headers: ctx.headers })).json();
+
+    let res = await put({ onServer: 4, keepDays: 14, remoteKeepDays: 0, beforeUpdates: 'never' });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toMatchObject({ backupRetention: 4, backupKeepDays: 14, remoteBackupKeepDays: 0, backupBeforeUpdates: 'never' });
+    expect((await own()).ownBackupSettings).toEqual([
+      { slug: 'alpha', title: expect.any(String), serverName: expect.any(String), schedule: null, onServer: 4, remoteCopies: null, keepDays: 14, remoteKeepDays: 0, beforeUpdates: 'never' },
+    ]);
+    // The older lists say the same.
+    expect((await own()).ownBackupKeepDays).toEqual([{ slug: 'alpha', days: 14 }]);
+    expect((await own()).ownBackupBeforeUpdates).toEqual([{ slug: 'alpha', value: 'never' }]);
+    // Left out, each stays as it is; null puts it back on Settings.
+    res = await put({ remoteKeepDays: 90 });
+    expect(res.json()).toMatchObject({ backupRetention: 4, backupKeepDays: 14, remoteBackupKeepDays: 90, backupBeforeUpdates: 'never' });
+    res = await put({ onServer: null, keepDays: null, remoteKeepDays: null, beforeUpdates: null });
+    expect(res.json()).toMatchObject({ backupRetention: null, backupKeepDays: null, remoteBackupKeepDays: null, backupBeforeUpdates: null });
+    expect((await own()).ownBackupSettings).toEqual([]);
+    for (const payload of [{ keepDays: -1 }, { keepDays: 3651 }, { remoteKeepDays: 1.5 }, { beforeUpdates: 'sometimes' }]) {
       expect((await put(payload)).statusCode, JSON.stringify(payload)).toBe(400);
     }
   });

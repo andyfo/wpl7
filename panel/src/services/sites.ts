@@ -1,6 +1,6 @@
 // @docs sites/caching, sites/create, sites/move, sites/overview, sites/settings
 import { and, asc, eq, inArray, isNotNull, or } from 'drizzle-orm';
-import type { BackupBeforeUpdates, JobType, SiteCacheBody, SiteCreateBody, SiteLimitsBody, SitePackageInput } from '../../shared/schemas.js';
+import type { BackupBeforeUpdates, JobType, SiteBackupSettingsBody, SiteCacheBody, SiteCreateBody, SiteLimitsBody, SitePackageInput } from '../../shared/schemas.js';
 import { CACHE_RULE_GROUPS, cacheGroupInUse, cacheOffProblem, parseSiteCacheRules, withCacheRuleIds } from '../../shared/cacheRules.js';
 import { isBackupBeforeUpdates } from '../../shared/updateBackups.js';
 import type { SiteCacheDto, SiteDetail, SiteLimits, SiteSummary, SiteWpSummary, OwnBackupSettingsDto } from '../../shared/types.js';
@@ -565,12 +565,14 @@ export class SitesService {
 
   /**
    * A site's own backup settings, as PUT /api/sites/:slug/backup-settings checked them: its schedule
-   * (a cron expression, 'off', or null for Settings'), the scheduled backups kept on its server, and
-   * the copies kept remotely ('none' = not copied). Only what `patch` names changes. Not a job: the
-   * scheduler and the housekeeping read them as they go. Off keeps a schedule of its own for when it
-   * is on again; none keeps the remote count. Existing copies are kept either way.
+   * (a cron expression, 'off', or null for Settings'), the scheduled backups kept on its server, the
+   * copies kept remotely ('none' = not copied), the days its update, restore, move and import backups
+   * and their copies are kept, and whether an update backs it up first. Only what `patch` names
+   * changes. Not a job: the scheduler, the housekeeping and the update routes read them as they go.
+   * Off keeps a schedule of its own for when it is on again; none keeps the remote count. Existing
+   * copies are kept either way.
    */
-  setBackupSettings(slug: string, patch: { schedule?: string | 'off' | null; onServer?: number | null; remoteCopies?: number | 'none' | null }): SiteRow {
+  setBackupSettings(slug: string, patch: SiteBackupSettingsBody): SiteRow {
     const site = this.bySlug(slug, { kinds: 'any' });
     const set: Partial<typeof sites.$inferInsert> = { updatedAt: Date.now() };
     if (patch.schedule === 'off') set.backupsEnabled = 0;
@@ -578,19 +580,31 @@ export class SitesService {
     if (patch.onServer !== undefined) set.backupRetention = patch.onServer;
     if (patch.remoteCopies === 'none') set.offsiteEnabled = 0;
     else if (patch.remoteCopies !== undefined) Object.assign(set, { offsiteEnabled: 1, remoteBackupRetention: patch.remoteCopies });
+    if (patch.keepDays !== undefined) set.backupKeepDays = patch.keepDays;
+    if (patch.remoteKeepDays !== undefined) set.remoteBackupKeepDays = patch.remoteKeepDays;
+    if (patch.beforeUpdates !== undefined) set.backupBeforeUpdates = patch.beforeUpdates;
     return this.db.update(sites).set(set).where(eq(sites.id, site.id)).returning().get();
   }
 
-  /** The sites with backup settings of their own, schedule and counts, by name: what Settings -> Backups lists. */
+  /**
+   * The sites with backup settings of their own, any of them, by name: what Settings -> Backups lists,
+   * each with a way into its settings.
+   */
   ownBackupSettings(): OwnBackupSettingsDto[] {
+    const names = this.serverNames();
     return this.db
       .select({
         slug: sites.slug,
+        title: sites.title,
+        serverId: sites.serverId,
         backupsEnabled: sites.backupsEnabled,
         backupCron: sites.backupCron,
         backupRetention: sites.backupRetention,
         remoteBackupRetention: sites.remoteBackupRetention,
         offsiteEnabled: sites.offsiteEnabled,
+        backupKeepDays: sites.backupKeepDays,
+        remoteBackupKeepDays: sites.remoteBackupKeepDays,
+        backupBeforeUpdates: sites.backupBeforeUpdates,
       })
       .from(sites)
       .where(
@@ -600,15 +614,23 @@ export class SitesService {
           isNotNull(sites.backupRetention),
           isNotNull(sites.remoteBackupRetention),
           eq(sites.offsiteEnabled, 0),
+          isNotNull(sites.backupKeepDays),
+          isNotNull(sites.remoteBackupKeepDays),
+          isNotNull(sites.backupBeforeUpdates),
         ),
       )
       .orderBy(asc(sites.slug))
       .all()
       .map((s) => ({
         slug: s.slug,
+        title: s.title,
+        serverName: names.get(s.serverId) ?? `#${s.serverId}`,
         schedule: s.backupsEnabled === 0 ? 'off' : s.backupCron,
         onServer: s.backupRetention,
         remoteCopies: s.offsiteEnabled === 0 ? 'none' : s.remoteBackupRetention,
+        keepDays: s.backupKeepDays,
+        remoteKeepDays: s.remoteBackupKeepDays,
+        beforeUpdates: isBackupBeforeUpdates(s.backupBeforeUpdates) ? s.backupBeforeUpdates : null,
       }));
   }
 
@@ -742,6 +764,7 @@ export class SitesService {
       backupCron: site.backupCron,
       backupRetention: site.backupRetention,
       remoteBackupRetention: site.remoteBackupRetention,
+      remoteBackupKeepDays: site.remoteBackupKeepDays,
       offsiteEnabled: site.offsiteEnabled === 1,
       mailSuspended: site.mailSuspendedAt
         ? { since: site.mailSuspendedAt, reason: site.mailSuspendReason ?? 'Outbound mail suspended' }
@@ -932,6 +955,7 @@ export class SitesService {
       backupCron: site.backupCron,
       backupRetention: site.backupRetention,
       remoteBackupRetention: site.remoteBackupRetention,
+      remoteBackupKeepDays: site.remoteBackupKeepDays,
       offsiteEnabled: site.offsiteEnabled === 1,
       mailSuspended: null,
       pendingMoveCleanup: null,

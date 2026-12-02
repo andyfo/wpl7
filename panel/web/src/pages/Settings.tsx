@@ -6,7 +6,9 @@ import { api } from '../api/client';
 import { useMeta } from '../api/hooks';
 import { Button, Card, ErrorNote, Field, inputClass, Tabs, Toggle, useTabParam } from '../components/ui';
 import { KEEP_CHOICES, keepLabel } from '../components/SiteCaching';
-import { CronField } from '../components/CronField';
+import { BackupSettingsFields } from '../components/backups/BackupSettingsFields';
+import { SiteBackupSettings } from '../components/backups/SiteBackupSettings';
+import { Icon } from '../components/Icon';
 import { LocaleSelect } from '../components/LocaleSelect';
 import { UpdatesCard } from '../components/UpdatesCard';
 import { DnsTab } from '../components/settings/DnsTab';
@@ -15,10 +17,8 @@ import { describeCron } from '../../../shared/cron';
 import { MalwareScanSettingsCard, TrustedProxiesCard, trustedProxiesProblem } from '../components/security/SettingsCards';
 import type { ScanOnFinding, TrustedProxiesSetting } from '../../../shared/security';
 import {
-  backupBeforeUpdatesValues,
   MAX_BACKUP_KEEP_DAYS,
   MAX_BACKUP_RETENTION,
-  MAX_REMOTE_BACKUP_RETENTION,
   MIN_PIDS_CAP,
   SITE_LIMIT_RANGES,
   siteLimitProblem,
@@ -175,12 +175,8 @@ interface TabProps {
   s: PanelSettings;
   set: SetSetting;
   meta: MetaDto | undefined;
-  /** The sites that keep their backups for a time of their own. */
-  ownBackupKeepDays: { slug: string; days: number }[];
-  /** The sites with a backup schedule or counts of their own. */
+  /** The sites with backup settings of their own, any of them. */
   ownBackupSettings: OwnBackupSettings[];
-  /** The sites that decide for themselves whether an update backs them up first. */
-  ownBackupBeforeUpdates: { slug: string; value: BackupBeforeUpdates }[];
   /** The sites with container limits of their own: null where one follows Settings. */
   ownSiteLimits: OwnSiteLimits[];
   /**
@@ -196,9 +192,7 @@ type OwnBackupSettings = OwnBackupSettingsDto;
 
 /** What GET /api/settings says beside the settings: the sites that differ from them. */
 interface OwnSettings {
-  ownBackupKeepDays: { slug: string; days: number }[];
   ownBackupSettings: OwnBackupSettings[];
-  ownBackupBeforeUpdates: { slug: string; value: BackupBeforeUpdates }[];
   ownSiteLimits: OwnSiteLimits[];
 }
 
@@ -306,9 +300,7 @@ export function Settings() {
     s,
     set,
     meta: meta.data,
-    ownBackupKeepDays: own.data?.ownBackupKeepDays ?? [],
     ownBackupSettings: own.data?.ownBackupSettings ?? [],
-    ownBackupBeforeUpdates: own.data?.ownBackupBeforeUpdates ?? [],
     ownSiteLimits: own.data?.ownSiteLimits ?? [],
     backupsRemoteColumn,
   };
@@ -553,212 +545,101 @@ function SitesTab({ s, set, meta, ownSiteLimits }: TabProps) {
 // ---------------------------------------------------------------------------
 // Backups
 
-function BackupsTab({ s, set, meta, ownBackupKeepDays, ownBackupSettings, ownBackupBeforeUpdates, backupsRemoteColumn: remoteColumn }: TabProps) {
-  const remote = meta?.offsiteConfigured ?? false;
-  const noneHere = s.backupRetention === 0;
-  const remoteCount = s.remoteBackupRetention;
-  // With none on the server, the remote count also keeps the backups that are not copied.
-  const notCopied = remoteCount === null ? null : remoteCount > 0 ? `the newest ${remoteCount} of each site` : 'every one';
+function BackupsTab({ s, set, meta, ownBackupSettings, backupsRemoteColumn: remoteColumn }: TabProps) {
+  const [editing, setEditing] = useState<{ slug: string; title: string } | null>(null);
   return (
-    <Card title="Backups" id="backups">
-      {meta?.backupsPaused && (
-        <div className="mb-4 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
-          Scheduled backups are paused, so this schedule is not running.{' '}
-          <Link className="font-medium underline" to="/jobs/schedules#schedule-backups">
-            Resume them on the Schedules page
-          </Link>
-          .
+    <>
+      <Card title="Backups" id="backups">
+        <BackupSettingsFields
+          values={{
+            cron: s.backupCron,
+            onServer: s.backupRetention,
+            remoteCount: s.remoteBackupRetention,
+            keepDays: s.backupKeepDays,
+            remoteKeepDays: s.remoteBackupKeepDays,
+            beforeUpdates: s.backupBeforeUpdates ?? 'ask',
+          }}
+          onChange={(change) => {
+            // An emptied count is NaN, not 0: 0 keeps none, and a field cleared to type in is not that.
+            if (change.cron !== undefined) set('backupCron', change.cron);
+            if ('onServer' in change) set('backupRetention', change.onServer ?? NaN);
+            if ('remoteCount' in change) set('remoteBackupRetention', change.remoteCount ?? null);
+            if ('keepDays' in change) set('backupKeepDays', change.keepDays ?? NaN);
+            if ('remoteKeepDays' in change) set('remoteBackupKeepDays', change.remoteKeepDays ?? null);
+            if (change.beforeUpdates) set('backupBeforeUpdates', change.beforeUpdates);
+          }}
+          remoteColumn={remoteColumn}
+          remoteDestination={meta?.offsiteConfigured ?? false}
+          paused={meta?.backupsPaused ?? false}
+          timezone={meta?.timezone}
+        />
+        <p className="measure mt-4 text-xs text-neutral-500">A site can change any of these for itself, under Settings on its Backups tab.</p>
+        <div className="measure mt-4 border-t border-neutral-100 pt-3 text-xs text-neutral-500">
+          Stored on each server's own disk. Locations and remote copies live under{' '}
+          <Link className="underline" to="/backups/storage">Backups → Storage</Link>.
+          <ul className="mt-1 space-y-0.5">
+            {(meta?.backupRoots ?? []).map((row) => (
+              <li key={row.serverId}>
+                <span className="font-medium text-neutral-600">{row.serverName}</span>{' '}
+                <code>{row.root}</code>
+                {row.isDefault && <span className="text-neutral-400"> (default)</span>}
+                <span className="text-neutral-400"> · {row.backups} backup(s)</span>
+              </li>
+            ))}
+          </ul>
         </div>
-      )}
-      <div className="space-y-4">
-        <div className="space-y-2">
-          <CronField
-            label="Schedule (cron)"
-            value={s.backupCron}
-            onChange={(expr) => set('backupCron', expr)}
-            timezone={meta?.timezone}
-          />
-          <OwnSiteList
-            sites={ownBackupSettings.flatMap((site) =>
-              site.schedule === null
-                ? []
-                : [{ slug: site.slug, label: site.schedule === 'off' ? 'off' : (describeCron(site.schedule) ?? site.schedule).replace(/\.$/, '').replace(/^./, (c) => c.toLowerCase()) }],
-            )}
-          />
-        </div>
-        <div className="space-y-2">
-          {/* One row per kind of backup, each kept one way: scheduled ones by a count, the ones taken
-              when something happens to a site by days, the ones a person asked for until deleted. */}
-          <div className={`grid max-w-xl items-center gap-x-3 gap-y-3 ${remoteColumn ? 'grid-cols-[minmax(0,1fr)_6rem_6rem]' : 'grid-cols-[minmax(0,1fr)_6rem]'}`}>
-            {remoteColumn && (
-              <>
-                <span />
-                <span className="text-xs font-medium text-neutral-500">On the server</span>
-                <span className="text-xs font-medium text-neutral-500">Remote copies</span>
-              </>
-            )}
-            <KeepRow
-              id="keep-last"
-              kind="Scheduled, and the panel's own"
-              rule="Keep the newest, per site"
-              min={remote ? 0 : 1}
-              max={MAX_BACKUP_RETENTION}
-              value={s.backupRetention}
-              onChange={(v) => set('backupRetention', v)}
-              remoteMax={MAX_REMOTE_BACKUP_RETENTION}
-              remote={remoteColumn ? remoteCount : undefined}
-              onRemote={(v) => set('remoteBackupRetention', v)}
-            />
-            <KeepRow
-              id="keep-days"
-              kind="Before an update or a restore, at a move or an import"
-              rule="Delete after this many days"
-              min={0}
-              max={MAX_BACKUP_KEEP_DAYS}
-              value={s.backupKeepDays}
-              onChange={(v) => set('backupKeepDays', v)}
-              remoteMax={MAX_BACKUP_KEEP_DAYS}
-              remote={remoteColumn ? s.remoteBackupKeepDays : undefined}
-              onRemote={(v) => set('remoteBackupKeepDays', v)}
-            />
-            <div>
-              <div className="text-sm font-medium text-neutral-700">Manual and final</div>
+      </Card>
+      <OwnBackupSites sites={ownBackupSettings} onEdit={setEditing} />
+      {editing && <SiteBackupSettings slug={editing.slug} title={editing.title} onClose={() => setEditing(null)} />}
+    </>
+  );
+}
+
+/**
+ * The sites with backup settings of their own, what each chose, and the way into its settings - as
+ * Sites -> Security lists the sites with security settings of their own.
+ */
+function OwnBackupSites({ sites, onEdit }: { sites: OwnBackupSettings[]; onEdit: (site: { slug: string; title: string }) => void }) {
+  if (sites.length === 0) return null;
+  return (
+    <Card title="Sites with settings of their own">
+      <p className="text-sm text-neutral-600">What these sites chose for themselves. Everything else they take from Backups.</p>
+      <div className="mt-2 divide-y divide-neutral-100">
+        {sites.map((own) => (
+          <div key={own.slug} className="flex items-center justify-between gap-6 py-2.5">
+            <div className="min-w-0">
+              <Link className="font-medium underline decoration-neutral-300" to={`/sites/${own.slug}?tab=backups`}>
+                {own.title}
+              </Link>
+              <span className="ml-2 text-xs text-neutral-500">
+                {own.slug} · {own.serverName}
+              </span>
+              <div className="text-xs text-amber-700">{ownBackupParts(own).join(' · ')}</div>
             </div>
-            <div className={`text-sm text-neutral-500 ${remoteColumn ? 'col-span-2' : ''}`}>Until you delete them</div>
+            <Button small variant="secondary" onClick={() => onEdit({ slug: own.slug, title: own.title })}>
+              <Icon name="settings" size={13} />
+              Settings
+            </Button>
           </div>
-          {noneHere && (
-            <p className="measure text-xs text-neutral-700">
-              {remote ? (
-                <>
-                  None on the server: each backup leaves it once copied, but the panel&apos;s newest.
-                  {notCopied && ` Ones not copied stay: ${notCopied}.`}
-                </>
-              ) : (
-                // The last destination went after 0 was saved: nothing is copied, so nothing leaves.
-                <>No remote destination, so backups stay on the server{notCopied && `: ${notCopied}`}.</>
-              )}
-            </p>
-          )}
-          <p className="measure text-xs text-neutral-500">
-            0 days: never.{remoteColumn ? ' A remote 0 keeps every one.' : ''} Each site&apos;s newest backup always stays. A
-            site can set its own days on its Backups tab.
-          </p>
-          <OwnSiteList
-            sites={ownBackupSettings.flatMap((site) => {
-              const parts = [
-                ...(site.onServer === null ? [] : [`${site.onServer === 0 ? 'none' : `newest ${site.onServer}`} on the server`]),
-                ...(site.remoteCopies === null ? [] : [site.remoteCopies === 'none' ? 'not copied' : `${site.remoteCopies === 0 ? 'every one' : `newest ${site.remoteCopies}`} remotely`]),
-              ];
-              return parts.length === 0 ? [] : [{ slug: site.slug, label: parts.join(', ') }];
-            })}
-          />
-          <OwnKeepDays sites={ownBackupKeepDays} />
-        </div>
-        <div id="before-updates" className="space-y-2 border-t border-neutral-100 pt-4">
-          <Field
-            label="Back up before updates"
-            hint="A site can set its own on its Backups tab. Schedules use their own switch."
-            width="sm"
-          >
-            <select
-              className={inputClass}
-              value={s.backupBeforeUpdates ?? 'ask'}
-              onChange={(e) => set('backupBeforeUpdates', e.target.value as BackupBeforeUpdates)}
-            >
-              {backupBeforeUpdatesValues.map((v) => (
-                <option key={v} value={v}>
-                  {BACKUP_BEFORE_UPDATES_LABELS[v]}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <OwnSiteList
-            sites={ownBackupBeforeUpdates.map((site) => ({
-              slug: site.slug,
-              label: BACKUP_BEFORE_UPDATES_LABELS[site.value].toLowerCase(),
-            }))}
-          />
-        </div>
-      </div>
-      <div className="measure mt-4 border-t border-neutral-100 pt-3 text-xs text-neutral-500">
-        Stored on each server's own disk. Locations and remote copies live under{' '}
-        <Link className="underline" to="/backups/storage">Backups → Storage</Link>.
-        <ul className="mt-1 space-y-0.5">
-          {(meta?.backupRoots ?? []).map((row) => (
-            <li key={row.serverId}>
-              <span className="font-medium text-neutral-600">{row.serverName}</span>{' '}
-              <code>{row.root}</code>
-              {row.isDefault && <span className="text-neutral-400"> (default)</span>}
-              <span className="text-neutral-400"> · {row.backups} backup(s)</span>
-            </li>
-          ))}
-        </ul>
+        ))}
       </div>
     </Card>
   );
 }
 
-/**
- * One kind of backup, and how long it is kept: the server's value and, in the remote copies' column
- * (`remote` not undefined), the copies' own. Empty there is null: the same as on the server. An
- * empty server field is NaN, not 0: 0 keeps none, and a field cleared to type in is not that.
- */
-function KeepRow({
-  id,
-  kind,
-  rule,
-  min,
-  max,
-  value,
-  onChange,
-  remoteMax,
-  remote,
-  onRemote,
-}: {
-  id: string;
-  kind: string;
-  rule: string;
-  min: number;
-  max: number;
-  value: number;
-  onChange: (value: number) => void;
-  remoteMax: number;
-  remote: number | null | undefined;
-  onRemote: (value: number | null) => void;
-}) {
-  return (
-    <>
-      <label htmlFor={id}>
-        <span className="block text-sm font-medium text-neutral-700">{kind}</span>
-        <span className="block text-xs text-neutral-500">{rule}</span>
-      </label>
-      <input
-        id={id}
-        className={inputClass}
-        type="number"
-        min={min}
-        max={max}
-        value={Number.isNaN(value) ? '' : value}
-        onChange={(e) => onChange(e.target.value.trim() === '' ? NaN : Number(e.target.value))}
-      />
-      {remote !== undefined && (
-        // Digits only, or empty for Same: a number field reads a mistyped value as empty, and that
-        // would be saved as "as on the server" while the field still showed the typo.
-        <input
-          aria-label={`${kind}, remote copies`}
-          className={inputClass}
-          inputMode="numeric"
-          placeholder="Same"
-          value={remote ?? ''}
-          onChange={(e) => {
-            const typed = e.target.value.trim();
-            if (typed === '') onRemote(null);
-            else if (/^\d+$/.test(typed)) onRemote(Math.min(Number(typed), remoteMax));
-          }}
-        />
-      )}
-    </>
-  );
+/** What a site chose for its backups, each part in a few words: "Schedule: every hour", "Not copied". */
+function ownBackupParts(site: OwnBackupSettings): string[] {
+  const days = (n: number) => (n === 0 ? 'never deleted' : `${n} days`);
+  const parts: string[] = [];
+  if (site.schedule === 'off') parts.push('Schedule: off');
+  else if (site.schedule !== null) parts.push(`Schedule: ${(describeCron(site.schedule) ?? site.schedule).replace(/\.$/, '').replace(/^./, (c) => c.toLowerCase())}`);
+  if (site.onServer !== null) parts.push(site.onServer === 0 ? 'None on the server' : `Newest ${site.onServer} on the server`);
+  if (site.remoteCopies === 'none') parts.push('Not copied');
+  else if (site.remoteCopies !== null) parts.push(site.remoteCopies === 0 ? 'Every one remotely' : `Newest ${site.remoteCopies} remotely`);
+  if (site.keepDays !== null) parts.push(`Update and restore backups: ${days(site.keepDays)}`);
+  if (site.remoteKeepDays !== null) parts.push(`Update and restore backups, remotely: ${days(site.remoteKeepDays)}`);
+  if (site.beforeUpdates !== null) parts.push(`Back up before updates: ${BACKUP_BEFORE_UPDATES_LABELS[site.beforeUpdates].toLowerCase()}`);
+  return parts;
 }
 
 /**
@@ -777,13 +658,6 @@ function backupRetentionProblem(s: PanelSettings, patch: Partial<PanelSettings>,
   return null;
 }
 
-/** The sites that keep their backups for a time of their own, each linked to where it is set. */
-function OwnKeepDays({ sites }: { sites: { slug: string; days: number }[] }) {
-  return (
-    <OwnSiteList sites={sites.map((site) => ({ slug: site.slug, label: site.days === 0 ? 'never' : `${site.days} days` }))} />
-  );
-}
-
 /** A site's own container limits, the ones it has: "1024 MB, no process cap". */
 function ownLimitsLabel(site: SiteLimits<number | null>): string {
   const parts: string[] = [];
@@ -794,7 +668,7 @@ function ownLimitsLabel(site: SiteLimits<number | null>): string {
 }
 
 /** Sites with a setting of their own, each linked to the tab of its page where it is set. */
-function OwnSiteList({ sites, tab = 'backups' }: { sites: { slug: string; label: string }[]; tab?: string }) {
+function OwnSiteList({ sites, tab }: { sites: { slug: string; label: string }[]; tab: string }) {
   if (sites.length === 0) return null;
   return (
     <p className="text-xs text-neutral-500">

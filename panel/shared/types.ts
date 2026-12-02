@@ -193,6 +193,11 @@ export interface SiteDetail extends SiteSummary {
   backupRetention: number | null;
   /** Copies of its backups kept at each remote destination; 0 = every one; null = Settings'. */
   remoteBackupRetention: number | null;
+  /**
+   * After how many days the remote copies of its backups taken before an update or a restore, at a
+   * move or on import go; 0 = never; null = Settings'.
+   */
+  remoteBackupKeepDays: number | null;
   /** False = this site's backups are not copied to the remote destinations: its remote copies are none. */
   offsiteEnabled: boolean;
   /** Set when the relay is refusing this site's outbound mail (abuse guard or an operator). */
@@ -1779,12 +1784,21 @@ export interface MailOverviewDto {
 /** A site's backup settings of its own, as Settings -> Backups lists them; null = Settings'. */
 export interface OwnBackupSettingsDto {
   slug: string;
+  title: string;
+  /** The server it is on, as the list names it. */
+  serverName: string;
   /** Its schedule: a cron expression, or 'off'. */
   schedule: string | 'off' | null;
   /** Scheduled backups kept on its server; 0 = none, once copied. */
   onServer: number | null;
   /** Copies kept at each remote destination; 0 = every one; 'none' = not copied. */
   remoteCopies: number | 'none' | null;
+  /** Days its update, restore, move and import backups are kept on its server; 0 = never deleted. */
+  keepDays: number | null;
+  /** Days their remote copies are kept; 0 = never deleted. */
+  remoteKeepDays: number | null;
+  /** Whether an update backs it up first. */
+  beforeUpdates: BackupBeforeUpdates | null;
 }
 
 export interface MetaDto {

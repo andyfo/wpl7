@@ -512,6 +512,7 @@ export function Modal({
   wide = false,
   dismissible = true,
   sheet = false,
+  narrow = false,
   footer,
 }: {
   title: string;
@@ -529,6 +530,8 @@ export function Modal({
    * holds - a site's whole protection - with the page it belongs to still in view beside it.
    */
   sheet?: boolean;
+  /** A sheet for a form as narrow as a settings card (a site's backup settings), not a page of rows. */
+  narrow?: boolean;
   /** Under the content, and in a sheet always in view: the buttons of a long form. */
   footer?: ReactNode;
 }) {
@@ -571,7 +574,7 @@ export function Modal({
         aria-label={title}
         className={
           sheet
-            ? 'modal-panel modal-sheet flex h-full w-full max-w-4xl flex-col bg-surface shadow-xl'
+            ? `modal-panel modal-sheet flex h-full w-full ${narrow ? 'max-w-2xl' : 'max-w-4xl'} flex-col bg-surface shadow-xl`
             : `modal-panel max-h-[90vh] w-full ${wide ? 'max-w-2xl' : 'max-w-lg'} overflow-y-auto rounded-xl bg-surface p-6 shadow-xl`
         }
         // A dialog opened from a clickable row is still that row's child in React's tree.

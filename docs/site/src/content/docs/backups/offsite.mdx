@@ -16,6 +16,7 @@ sources:
   - panel/web/src/pages/SiteDetail.tsx
   - panel/src/services/backupPolicy.ts
   - panel/web/src/components/backups/SiteBackupSettings.tsx
+  - panel/web/src/components/backups/BackupSettingsFields.tsx
 ---
 
 import Screenshot from '~/components/Screenshot.astro';
@@ -55,9 +56,8 @@ under it. A key that may not delete still passes, with a warning. On SFTP, FTP a
 
 Each server uploads its own backups straight to the destination, one at a time, beside its other
 work. rclone checks every copy once it is up. By default, scheduled, manual, final and panel backups
-go, as set under **What gets copied, and for how long**. **Pause** stops a destination, and a site's
-**Kept remotely** set to **None, not copied** on its **Backups** tab leaves that site out. Its
-backups then stay on its server, and the copies made before are kept.
+go, as set under **What gets copied, and for how long**. **Pause** stops a destination. **Remote copies** switched off in a site's own backup settings leaves
+that site out. Its backups then stay on its server, and the copies made before are kept.
 
 Something may already be at a copy's path, from an earlier attempt or from a destination added
 again. If a `manifest.json` or `sha256sums` there is another backup's, the panel writes nothing, and
@@ -101,7 +101,7 @@ you saved, open **I already have a passphrase for this bucket** and paste both h
 beside **On the server**. It sets how long the copies are kept, at every destination. A field left
 empty shows **Same**, and keeps the copies as long as the server keeps the backup, a site's own
 keep period included. A number applies to every site's copies instead, and a count is of the copies
-each destination holds. A site's **Kept remotely** on its **Backups** tab is its own count, as
+each destination holds. A site can have its own numbers in this column too, as
 [Give one site settings of its own](/docs/backups/overview/#give-one-site-settings-of-its-own)
 shows:
 
@@ -123,10 +123,10 @@ Pair it with lifecycle rules, Object Lock or a key that cannot delete.
 
 <Since v="0.6.0" /> In **Settings → Backups**, set **On the server** to 0 in the row **Scheduled,
 and the panel's own**. Enter how many to keep under **Remote copies** beside it, and choose **Save
-settings**. **Same** is refused there, as it would be none. For one site, set **Kept on this
-server** to 0 on its **Backups** tab instead. Either way it takes a destination that copies
-scheduled backups. Once every copy of a backup is done, its files leave the server, and it is listed
-as **remote only**. To restore it, choose **Fetch back** first.
+settings**. **Same** is refused there, as it would be none. For one site, set **On the server** to 0
+in its own backup settings instead, from **Settings** on its **Backups** tab. Either way it takes a
+destination that copies scheduled backups. Once every copy of a backup is done, its files leave the
+server, and it is listed as **remote only**. To restore it, choose **Fetch back** first.
 
 A copy counts only if **Fetch back** could use it: its `manifest.json` and `sha256sums` are there,
 and every file `sha256sums` lists is there and matches. No copy is made of a backup whose files on the

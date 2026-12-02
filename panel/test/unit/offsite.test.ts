@@ -726,6 +726,55 @@ describe('Settings -> Backups, for the remote copies', () => {
     }
   });
 
+  it("keeps a site's remote copies for its own days, before Settings'; a deleted site's go by Settings'", async () => {
+    for (const own of [null, 90, 'deleted'] as const) {
+      const w = await makeWorld({ exec: hostExec });
+      const site = makeSite(w);
+      const dest = addDestination(w);
+      w.deps.settings.update({ backupKeepDays: 7, remoteBackupKeepDays: 30 });
+      const aged = async (days: number) => {
+        const row = await w.core.backup.create(site, 'pre_update', {});
+        w.db.update(backups).set({ createdAt: Date.now() - days * DAY }).where(eq(backups.id, row.id)).run();
+        copyAt(w, row, dest);
+        return row;
+      };
+      const forty = await aged(40);
+      const hundred = await aged(100);
+      copyAt(w, await w.core.backup.create(site, 'pre_update', {}), dest);
+      w.deps.sites.setBackupSettings(site.slug, { remoteKeepDays: own === null ? null : 90 });
+      // Its site deleted: the backups keep no site id, as BackupService.keepDaysOf reads them.
+      if (own === 'deleted') w.db.update(backups).set({ siteId: null }).run();
+
+      await runHousekeeping(w.core, log);
+      // Past the 7 days on the server, both leave it. At the destination, the 40-day-old copy stays
+      // for the site's own 90 days alone; the 100-day-old one is past either.
+      if (own === 90) expect(copiesOf(w, forty.id)).toHaveLength(1);
+      else expect(rowOf(w, forty.id), String(own)).toBeUndefined();
+      expect(rowOf(w, hundred.id), String(own)).toBeUndefined();
+    }
+  });
+
+  it('sorts out the copies not due from periods read once, as daysFor would for each', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const sitesBy = { own: makeSite(w, 'own'), server: makeSite(w, 'server'), plain: makeSite(w, 'plain') };
+    w.deps.sites.setBackupSettings('own', { remoteKeepDays: 90, keepDays: 3 });
+    w.deps.sites.setBackupSettings('server', { keepDays: 14 });
+    const rows = await Promise.all(Object.values(sitesBy).map((site) => w.core.backup.create(site, 'pre_update', {})));
+    const gone = await w.core.backup.create(sitesBy.plain, 'pre_update', {});
+    w.db.update(backups).set({ siteId: null }).where(eq(backups.id, gone.id)).run();
+    for (const remoteBackupKeepDays of [null, 30]) {
+      for (const backupKeepDays of [0, 7]) {
+        w.deps.settings.update({ backupKeepDays, remoteBackupKeepDays });
+        const policy = w.offsite.retention();
+        const all = policy.daysForAll!();
+        for (const row of [...rows, gone]) {
+          const fresh = rowOf(w, row.id)!;
+          expect(all(fresh), `${fresh.siteSlug} ${remoteBackupKeepDays} ${backupKeepDays}`).toBe(policy.daysFor(fresh));
+        }
+      }
+    }
+  });
+
   it('keeps the files after the upload by default, and removes them once copied when the server keeps none', async () => {
     for (const keepLocal of [true, false]) {
       const w = await makeWorld({ exec: hostExec });

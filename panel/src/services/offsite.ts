@@ -211,6 +211,11 @@ export interface RemoteRetention {
   countFor(site: BackupSite): { count: number; isServers: boolean };
   /** After how many days this backup's copies go; 0 = not by age. */
   daysFor(backup: BackupRow): number;
+  /**
+   * daysFor for many backups, from what is read once: how expireCopies sorts out the copies not due
+   * yet, so only the ones due are read again and asked daysFor as they are reached. Left out, daysFor.
+   */
+  daysForAll?(): (backup: BackupRow) => number;
   /** The shortest period daysFor gives any backup, above 0; Infinity when none goes by age. */
   readonly shortestDays: number;
 }
@@ -1142,13 +1147,18 @@ export class OffsiteService {
   // ------------------------------------------------------------------ retention
 
   /**
-   * The remote retention: each site's own count or Settings' (services/backupPolicy.ts), the remote
-   * copies' keep period in Settings, or the server's where it is left empty - each backup's own
-   * (BackupService.keepDaysOf).
+   * The remote retention: each site's own count or Settings' (services/backupPolicy.ts), and the
+   * remote copies' keep period - the site's own, Settings', or the server's where both are left empty:
+   * each backup's own (BackupService.keepDaysOf). A site's own is its own backups', by site id, as on
+   * the server: a deleted site's copies follow Settings.
    */
   retention(): RemoteRetention {
     const { settings, backup, db } = this;
-    const own = (key: 'remoteBackupKeepDays'): number | null => settings.get(key) ?? null;
+    const fromSettings = (): number | null => settings.get('remoteBackupKeepDays') ?? null;
+    const ownOf = (row: BackupRow): number | null =>
+      row.siteId === null
+        ? null
+        : (db.select({ days: sites.remoteBackupKeepDays }).from(sites).where(eq(sites.id, row.siteId)).get()?.days ?? null);
     const server = {
       get sites() {
         return settings.get('backupKeepDays') || 0;
@@ -1164,15 +1174,28 @@ export class OffsiteService {
         return { count: counts.remote, isServers: counts.remoteIsServers && counts.copied };
       },
       daysFor(row: BackupRow) {
-        return own('remoteBackupKeepDays') ?? backup.keepDaysOf(row, server);
+        return ownOf(row) ?? fromSettings() ?? backup.keepDaysOf(row, server);
       },
+      daysForAll() {
+        const ownDays = (column: typeof sites.remoteBackupKeepDays | typeof sites.backupKeepDays) =>
+          new Map(db.select({ id: sites.id, days: column }).from(sites).where(isNotNull(column)).all().map((r) => [r.id, r.days ?? 0]));
+        const remote = ownDays(sites.remoteBackupKeepDays);
+        const onServer = ownDays(sites.backupKeepDays);
+        const settingsDays = fromSettings();
+        const serverDays = server.sites;
+        return (row) => (row.siteId === null ? null : remote.get(row.siteId)) ?? settingsDays ?? (row.siteId === null ? null : onServer.get(row.siteId)) ?? serverDays;
+      },
+      // Every period a copy could go by: the sites' own, then Settings', or the server's where
+      // Settings has none. More than any one copy goes by; each is still asked its own (daysFor).
       get shortestDays() {
-        const days = own('remoteBackupKeepDays');
-        const periods = (
-          days !== null
+        const days = fromSettings();
+        const own = db.select({ days: sites.remoteBackupKeepDays }).from(sites).where(isNotNull(sites.remoteBackupKeepDays)).all().map((r) => r.days ?? 0);
+        const periods = [
+          ...own,
+          ...(days !== null
             ? [days]
-            : [server.sites, ...db.select({ days: sites.backupKeepDays }).from(sites).where(isNotNull(sites.backupKeepDays)).all().map((r) => r.days ?? 0)]
-        ).filter((d) => d > 0);
+            : [server.sites, ...db.select({ days: sites.backupKeepDays }).from(sites).where(isNotNull(sites.backupKeepDays)).all().map((r) => r.days ?? 0)]),
+        ].filter((d) => d > 0);
         return periods.length > 0 ? Math.min(...periods) : Infinity;
       },
     };
@@ -1249,7 +1272,7 @@ export class OffsiteService {
     const shortest = policy.shortestDays;
     if (!Number.isFinite(shortest)) return 0; // nothing goes by age
     const copies = this.db
-      .select({ id: backupCopies.id })
+      .select({ id: backupCopies.id, backup: backups })
       .from(backupCopies)
       .innerJoin(backups, eq(backups.id, backupCopies.backupId))
       .where(
@@ -1262,17 +1285,14 @@ export class OffsiteService {
       )
       .orderBy(asc(backups.createdAt), asc(backups.id))
       .all();
+    const past = (b: BackupRow, days: number) => days > 0 && b.createdAt < now - days * DAY_MS;
+    // The shortest period is any site's: the others' copies are sorted out here, from the periods read
+    // once, rather than each read again.
+    const daysOf = policy.daysForAll?.() ?? ((b: BackupRow) => policy.daysFor(b));
     let removed = 0;
-    for (const { id } of copies) {
-      removed += await this.retireCopy(
-        id,
-        dest.id,
-        (b) => {
-          const days = policy.daysFor(b);
-          return days > 0 && b.createdAt < now - days * DAY_MS;
-        },
-        ctx,
-      );
+    for (const { id, backup } of copies) {
+      if (!past(backup, daysOf(backup))) continue;
+      removed += await this.retireCopy(id, dest.id, (b) => past(b, policy.daysFor(b)), ctx);
     }
     return removed;
   }

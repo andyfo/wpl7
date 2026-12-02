@@ -17,7 +17,7 @@ sources:
   - panel/web/src/components/wp/severity.tsx
   - panel/web/src/components/wp/BulkRunOptions.tsx
   - panel/web/src/components/wp/FeedFooter.tsx
-  - panel/web/src/components/backups/BackupBeforeUpdates.tsx
+  - panel/web/src/components/backups/BackupSettingsFields.tsx
 ---
 
 import Screenshot from '~/components/Screenshot.astro';
@@ -99,8 +99,8 @@ first:
 | **Never** | No backup. The dialog shows **Back up first** off, and locked. |
 
 Set it for every site in <UiPath href="/docs/panel/settings/#backups">Settings → Backups</UiPath>.
-A site's own goes in **Back up before updates** on its **Backups** tab, whose first choice follows
-Settings. The site's **Updates** card names the setting in force.
+A site's own goes in its own backup settings, from **Settings** on its **Backups** tab. There the
+first choice, **Default**, follows Settings. The site's **Updates** card names the setting in force.
 
 It holds for every update the panel starts: on the **WordPress** tab, in
 [Bulk management](/docs/sites/bulk/), and over the API and MCP. An update schedule goes by its own

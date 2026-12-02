@@ -311,9 +311,9 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
       {
         method: 'PUT',
         path: '/api/sites/:slug/backup-settings',
-        summary: 'Set this site\'s own backup schedule and counts, or put each back on Settings',
+        summary: 'Set this site\'s own backup settings - the ones Settings -> Backups has - or put each back on Settings',
         input:
-          '{schedule?: cron | "off" | null, onServer?: number | null, remoteCopies?: number | "none" | null} - null = Settings; onServer 0 = none on the server, once copied; remoteCopies 0 = every one, "none" = not copied. Refused (400) where the backups would be kept nowhere: onServer 0 needs a destination, its copies and a remote number',
+          '{schedule?: cron | "off" | null, onServer?: number | null, remoteCopies?: number | "none" | null, keepDays?: number | null, remoteKeepDays?: number | null, beforeUpdates?: "always" | "ask" | "never" | null} - null = Settings, left out = unchanged; onServer: scheduled backups kept on its server, 0 = none, once copied; remoteCopies: their copies at each destination, 0 = every one, "none" = not copied; keepDays and remoteKeepDays: days its update, restore, move and import backups and their copies are kept, 0 = never deleted. Refused (400) where the backups would be kept nowhere: onServer 0 needs a destination, its copies and a remote number',
         returns: 'SiteDetail (sync)',
         danger: true,
         level: 'full',
@@ -342,7 +342,7 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
       {
         method: 'PUT',
         path: '/api/sites/:slug/backups-keep-days',
-        summary: 'Set after how many days this site\'s update, restore, move and import backups are deleted',
+        summary: 'Set this site\'s keep period for its update, restore, move and import backups (as backup-settings keepDays)',
         input: '{days: number | null} (null = Settings, 0 = never)',
         returns: 'SiteDetail (sync)',
         danger: true,
@@ -352,7 +352,7 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
       {
         method: 'PUT',
         path: '/api/sites/:slug/backup-before-updates',
-        summary: 'Set whether an update backs this site up first, or put it back on the panel\'s setting',
+        summary: 'Set whether an update backs this site up first, or put it back on Settings (as backup-settings beforeUpdates)',
         input: '{value: "always" | "ask" | "never" | null} (null = Settings)',
         returns: 'SiteDetail (sync)',
         danger: true,
@@ -2389,7 +2389,7 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
         path: '/api/settings',
         summary: 'Every panel setting',
         returns:
-          '{settings, ownBackupKeepDays: [{slug, days}], ownBackupSettings: [{slug, schedule, onServer, remoteCopies}], ownBackupBeforeUpdates: [{slug, value}], ownSiteLimits: [{slug, cpuLimit, memoryLimitMb, pidsLimit}]} - the sites with a keep period, a backup schedule or counts, a backup-before-updates setting, or container limits of their own (null = Settings\')',
+          '{settings, ownBackupKeepDays: [{slug, days}], ownBackupSettings: [{slug, title, serverName, schedule, onServer, remoteCopies, keepDays, remoteKeepDays, beforeUpdates}], ownBackupBeforeUpdates: [{slug, value}], ownSiteLimits: [{slug, cpuLimit, memoryLimitMb, pidsLimit}]} - the sites with a keep period, backup settings, a backup-before-updates setting, or container limits of their own (null = Settings\')',
         level: 'read',
       },
       {

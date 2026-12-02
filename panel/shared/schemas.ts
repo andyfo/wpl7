@@ -1810,8 +1810,9 @@ export const backupsEnabledBody = z
   .strict();
 
 /**
- * A site's own backup settings, any of them; each null puts it back on Settings -> Backups. What
- * cannot be kept is refused: none on the server needs its copies, and a number of them.
+ * A site's own backup settings, the ones Settings -> Backups has, any of them: what its backup
+ * settings sheet saves in one go. Each null puts it back on Settings; left out, it stays as it is.
+ * What cannot be kept is refused: none on the server needs its copies, and a number of them.
  */
 export const siteBackupSettingsBody = z
   .object({
@@ -1821,6 +1822,12 @@ export const siteBackupSettingsBody = z
     onServer: z.number().int().min(0).max(MAX_BACKUP_RETENTION).nullable().optional(),
     /** Their copies kept at each remote destination; 0 = every one; 'none' = its backups are not copied. */
     remoteCopies: z.union([z.literal('none'), z.number().int().min(0).max(MAX_REMOTE_BACKUP_RETENTION)]).nullable().optional(),
+    /** After how many days its backups taken before an update or a restore, at a move or on import are deleted; 0 = never. */
+    keepDays: z.number().int().min(0).max(MAX_BACKUP_KEEP_DAYS).nullable().optional(),
+    /** After how many days their remote copies go; 0 = never. Settings' null is with their backups. */
+    remoteKeepDays: z.number().int().min(0).max(MAX_BACKUP_KEEP_DAYS).nullable().optional(),
+    /** Whether an update of it backs it up first. */
+    beforeUpdates: z.enum(backupBeforeUpdatesValues).nullable().optional(),
   })
   .strict();
 export type SiteBackupSettingsBody = z.infer<typeof siteBackupSettingsBody>;

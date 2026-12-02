@@ -121,6 +121,11 @@ export const sites = sqliteTable(
      */
     backupKeepDays: integer('backup_keep_days'),
     /**
+     * After how many days the copies of those backups go from the destinations the panel prunes:
+     * NULL = the `backup.remoteKeepDays` setting, and that one's NULL is with their backups; 0 = never.
+     */
+    remoteBackupKeepDays: integer('remote_backup_keep_days'),
+    /**
      * Whether an update of this site backs it up first: 'always', 'ask' or 'never'
      * (shared/schemas.ts backupBeforeUpdatesValues). NULL = the `backup.beforeUpdates` setting.
      */

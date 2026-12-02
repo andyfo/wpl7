@@ -128,6 +128,8 @@ const SITE_QUERY_REVIEW: Record<string, Record<string, Verdict>> = {
     reconcileDestination: both('backups of either kind'),
     fetchBackup: both('backups of either kind'),
     retention: both("the sites' own keep periods, the shortest the remote copies may follow"),
+    ownOf: both("a backup's site's own keep period for its remote copies, by site id"),
+    ownDays: both("every site's own keep periods, read once to sort out the copies not due"),
     takes: both("a backup's site's offsite switch, as the reconciler reads it"),
   },
   'services/quarantine.ts': { prune: both('quarantined files, which only hosted sites have') },
@@ -280,7 +282,7 @@ const SITE_APP_REVIEW: Record<string, Record<string, AppVerdict>> = {
     followUp: SCANNED,
   },
   'services/monitor.ts': { activeSites: apps('a PHP site has an uptime check too'), tickUptime: ANY_SITE, recheck: ANY_SITE },
-  'services/offsite.ts': { reconcileDestination: EITHER_BACKUP, fetchBackup: EITHER_BACKUP, retention: EITHER_BACKUP, takes: EITHER_BACKUP },
+  'services/offsite.ts': { reconcileDestination: EITHER_BACKUP, fetchBackup: EITHER_BACKUP, retention: EITHER_BACKUP, ownOf: EITHER_BACKUP, ownDays: EITHER_BACKUP, takes: EITHER_BACKUP },
   'services/quarantine.ts': { prune: ANY_SITE },
   'services/security.ts': {
     plan: apps('effectivePolicy takes the app, and leaves WordPress\'s rules out for a PHP site'),
@@ -486,6 +488,8 @@ const SITE_IMAGE_REVIEW: Record<string, Record<string, ImageVerdict>> = {
     fetchBackup: images('backups of every app'),
     reconcileDestination: images('backups of every app: an app\'s go offsite too'),
     retention: images('backups of every app'),
+    ownOf: images('backups of every app'),
+    ownDays: images('backups of every app'),
     takes: images('backups of every app: an app\'s go offsite too'),
   },
   'services/phpReleases.ts': {

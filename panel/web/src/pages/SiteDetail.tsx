@@ -6,14 +6,12 @@ import {
   useBackups,
   useMeta,
   useRunJob,
-  useSchedules,
   useServers,
   useSite,
   useSiteHistory,
   useSiteTraffic,
 } from '../api/hooks';
-import type { BackupDto, MetaDto, SiteDetail as SiteDetailDto } from '../../../shared/types';
-import { EXPIRING_BACKUP_TYPES, type BackupType } from '../../../shared/schemas';
+import type { BackupDto, SiteDetail as SiteDetailDto } from '../../../shared/types';
 import { ApiError, api } from '../api/client';
 import {
   Button,
@@ -42,10 +40,7 @@ import {
   OffsiteBadges,
   RestoreBackupDialog,
 } from '../components/backups/BackupParts';
-import { describeCron } from '../../../shared/cron';
-import { KeepDaysSetting } from '../components/backups/KeepDays';
-import { BackupCountSetting, BackupScheduleSetting } from '../components/backups/SiteBackupSettings';
-import { BackupBeforeUpdatesSetting } from '../components/backups/BackupBeforeUpdates';
+import { BackupSettingsSummary, SiteBackupSettings } from '../components/backups/SiteBackupSettings';
 import { WpAdminLoginButton } from '../components/WpAdminLoginButton';
 import { SiteLimitsCard } from '../components/SiteLimits';
 import { ClearCacheButton, SiteCachingCard } from '../components/SiteCaching';
@@ -919,18 +914,6 @@ function VisitorsTab({ slug }: { slug: string }) {
 }
 
 /**
- * The backup schedule as a lower-case clause that reads inside a sentence: "Runs at 03:00,
- * every day". Falls back to the raw expression for a pattern the describer cannot read,
- * which is still more use than a word that might be wrong.
- */
-function cronSentence(expr: string | undefined): string {
-  if (!expr) return 'on the configured schedule';
-  const described = describeCron(expr);
-  if (!described) return `on the schedule \`${expr}\``;
-  return described.replace(/\.$/, '').replace(/^./, (c) => c.toLowerCase());
-}
-
-/**
  * The page itself, for a path the access log recorded. The host is pinned to the site's own
  * origin rather than resolved from the path: a request line is whatever the client sent, and
  * a logged "//elsewhere.example/" must not turn into a link to elsewhere. Paths the ingest
@@ -999,157 +982,16 @@ function BackupsTab({ slug }: { slug: string }) {
   const [deleteId, setDeleteId] = useState<number | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
   const [fetchFor, setFetchFor] = useState<BackupDto | null>(null);
-  const scheduled = site.data?.backupsEnabled ?? true;
-  const offsite = site.data?.offsiteEnabled ?? true;
   const offsiteConfigured = meta.data?.offsiteConfigured ?? false;
-  // Scheduled backups come from the periodic run, and from backup schedules of the operator's own.
-  // With this site out of the run, only a schedule that names it takes it (resolveSites in
-  // jobs/actions.ts): the copied kinds name scheduled ones only then.
-  const schedules = useSchedules({ live: false });
-  const takesScheduled =
-    scheduled ||
-    (schedules.data ?? []).some((s) => s.kind === 'custom' && s.action === 'backup' && s.enabled && s.target?.kind === 'sites' && s.target.slugs.includes(slug));
+  const [editing, setEditing] = useState(false);
   // Resolved from the list rather than held in state: a refetch that drops the row (it was
   // pruned, or deleted in another tab) closes the dialog instead of rendering half of one.
   const deleteTarget = (backups.data ?? []).find((b) => b.id === deleteId);
   /** Roots that are simply "where backups go"; anything else is worth pointing out. */
   const defaultRoots = new Set((meta.data?.backupRoots ?? []).filter((r) => r.isDefault).map((r) => r.root));
-  // Described, not assumed: the schedule is an operator-editable cron expression, so this
-  // page has no business calling it "nightly" - it may well be hourly or once a week.
-  const schedule = cronSentence(site.data?.backupCron ?? meta.data?.backupCron);
-  // This site's count on the server, its own or Settings': 0 = its backups leave once copied. And
-  // the copies' count, its own, Settings', or the server's where neither says (services/backupPolicy.ts).
-  const serverCount = site.data?.backupRetention ?? meta.data?.backupRetention ?? 10;
-  const remoteCount = site.data?.remoteBackupRetention ?? meta.data?.remoteBackupRetention ?? serverCount;
-  const savedSite = (detail: SiteDetailDto) => {
-    qc.setQueryData(['site', slug], detail);
-    void qc.invalidateQueries({ queryKey: ['sites'] });
-  };
-
   return (
     <div className="space-y-4">
-      <Card title="Backup settings">
-        <div className="space-y-3">
-          {site.data && (
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="min-w-0 flex-1">
-                <BackupScheduleSetting site={site.data} meta={meta.data} onSaved={savedSite} onError={setActionError} />
-              </div>
-              <span className="max-w-xl text-xs text-neutral-500">
-                {scheduled && meta.data?.backupsPaused ? (
-                  // Paused for the whole panel on the Schedules page: this site's schedule is on,
-                  // but saying "Runs at 03:00" would promise a backup that is not coming.
-                  <span className="text-amber-800">
-                    Scheduled backups are <b>paused</b> for every site.{' '}
-                    <Link className="underline" to="/jobs/schedules#schedule-backups">
-                      Resume them on the Schedules page
-                    </Link>
-                    .
-                  </span>
-                ) : scheduled && site.data.backupCron ? (
-                  <>
-                    Runs <b>{schedule}</b>.
-                  </>
-                ) : scheduled ? (
-                  <>
-                    Runs <b>{schedule}</b>, as{' '}
-                    <Link className="underline" to="/settings?tab=backups">
-                      Settings
-                    </Link>{' '}
-                    says.
-                  </>
-                ) : takesScheduled ? (
-                  // Off, but a backup schedule of the operator's own names it (resolveSites takes a
-                  // named list as written): those runs still come.
-                  <>
-                    Off here. A{' '}
-                    <Link className="underline" to="/jobs/schedules">
-                      backup schedule
-                    </Link>{' '}
-                    that names this site still backs it up.
-                  </>
-                ) : (
-                  <>
-                    No scheduled backups. <b>Back up now</b> and the safety copies taken before a restore, move or
-                    deletion still work.
-                  </>
-                )}
-              </span>
-            </div>
-          )}
-          {site.data && (
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-100 pt-3">
-              <BackupCountSetting site={site.data} meta={meta.data} where="server" onSaved={savedSite} onError={setActionError} />
-              <span className="max-w-xl text-xs text-neutral-500">
-                {serverCount === 0 ? 'Its backups leave this server once copied.' : 'Older scheduled backups are removed from this server.'}
-              </span>
-            </div>
-          )}
-          {site.data && offsiteConfigured && (
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-100 pt-3">
-              <BackupCountSetting site={site.data} meta={meta.data} where="remote" onSaved={savedSite} onError={setActionError} />
-              <span className="max-w-xl text-xs text-neutral-500">
-                {offsite ? (
-                  <CopiedKinds meta={meta.data} takesScheduled={takesScheduled} leaves={serverCount === 0} />
-                ) : (
-                  <>
-                    Not copied: its backups stay on this server. Copies made before are kept:{' '}
-                    {remoteCount === 0 ? 'every one' : `the newest ${remoteCount}`}.
-                  </>
-                )}
-              </span>
-            </div>
-          )}
-          {site.data && (
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-100 pt-3">
-              <KeepDaysSetting
-                slug={slug}
-                value={site.data.backupKeepDays}
-                fallback={meta.data?.backupKeepDays ?? 0}
-                onSaved={(detail) => {
-                  qc.setQueryData(['site', slug], detail);
-                  void qc.invalidateQueries({ queryKey: ['sites'] });
-                }}
-                onError={setActionError}
-              />
-              <span className="max-w-xl text-xs text-neutral-500">
-                Also the ones taken at a move or an import, but never the site&apos;s newest backup.
-                {/* Not copied by default: their copies are only worth a word where a destination makes them. */}
-                {offsiteConfigured && offsite && (meta.data?.offsiteCopyTypes ?? []).some((t) => DAY_KEPT_KINDS.has(t)) && (
-                  <>
-                    {' '}
-                    {/* Settings' remote days left empty: the copies go with their backups, by this row's days. */}
-                    {meta.data?.remoteBackupKeepDays === null && meta.data.offsiteRetention === 'panel' ? (
-                      'Their remote copies go with them.'
-                    ) : (
-                      <>
-                        Their remote copies are kept <KeptAs meta={meta.data} />.
-                      </>
-                    )}
-                  </>
-                )}
-              </span>
-            </div>
-          )}
-          {site.data && site.data.app !== 'php' && (
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-100 pt-3">
-              <BackupBeforeUpdatesSetting
-                slug={slug}
-                value={site.data.backupBeforeUpdates}
-                fallback={meta.data?.backupBeforeUpdates ?? 'ask'}
-                onSaved={(detail) => {
-                  qc.setQueryData(['site', slug], detail);
-                  void qc.invalidateQueries({ queryKey: ['sites'] });
-                }}
-                onError={setActionError}
-              />
-              <span className="max-w-xl text-xs text-neutral-500">
-                {site.data.app === 'container' ? 'Before a deploy.' : 'Before a plugin, theme or WordPress update. Schedules use their own switch.'}
-              </span>
-            </div>
-          )}
-        </div>
-      </Card>
+      {site.data && <BackupSettingsSummary site={site.data} meta={meta.data} onEdit={() => setEditing(true)} />}
 
       <Card
         title="Backups"
@@ -1282,6 +1124,7 @@ function BackupsTab({ slug }: { slug: string }) {
           }}
         />
       )}
+      {editing && site.data && <SiteBackupSettings slug={slug} title={site.data.title} onClose={() => setEditing(false)} />}
     </div>
   );
 }
@@ -1484,69 +1327,3 @@ function DeleteBackupsToggle({
   );
 }
 
-/** The words a sentence names backup kinds with. The panel's own snapshots are no site's. */
-const KIND_WORDS: Partial<Record<BackupType, string>> = {
-  scheduled: 'scheduled',
-  manual: 'manual',
-  final: 'final',
-  pre_update: 'pre-update',
-  pre_restore: 'pre-restore',
-  move: 'move',
-  import: 'import',
-};
-
-/** The kinds the days on a site's Backups tab delete. */
-const DAY_KEPT_KINDS: ReadonlySet<BackupType> = new Set(EXPIRING_BACKUP_TYPES);
-
-/** Who says how long the remote copies stay: Settings, the providers that manage their own, or both. */
-function KeptAs({ meta }: { meta: MetaDto | undefined }) {
-  const settings = (
-    <Link className="underline" to="/settings?tab=backups">
-      Settings
-    </Link>
-  );
-  if (meta?.offsiteRetention === 'provider') return <>as each provider&apos;s rules decide</>;
-  if (meta?.offsiteRetention === 'mixed') return <>as {settings} says, or a provider&apos;s rules where it manages retention</>;
-  return <>as {settings} says</>;
-}
-
-/**
- * Which of a site's backups the remote destinations copy, and what becomes of them here: they stay,
- * or - the site keeps none on the server - leave once copied (`leaves`). The other kinds are not
- * copied, and stay either way. `takesScheduled`: the site gets scheduled backups, on its schedule or
- * a backup schedule that names it; without them, they go unnamed.
- */
-function CopiedKinds({ meta, takesScheduled, leaves }: { meta: MetaDto | undefined; takesScheduled: boolean; leaves: boolean }) {
-  const copiedKinds = meta?.offsiteCopyTypes ?? [];
-  if (copiedKinds.length === 0) return <>No remote destination is copying backups now.</>;
-  const words = copiedKinds.filter((t) => takesScheduled || t !== 'scheduled').flatMap((t) => (KIND_WORDS[t] ? [KIND_WORDS[t]!] : []));
-  if (words.length === 0) return <>This site takes none of the kinds of backup the remote destinations copy.</>;
-  const list = words.length === 1 ? words[0]! : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`;
-  const kinds = list.charAt(0).toUpperCase() + list.slice(1);
-  const destinations = (
-    <Link className="underline" to="/backups/storage">
-      remote destinations
-    </Link>
-  );
-  const provider = meta?.offsiteRetention === 'provider';
-  const kept = provider
-    ? " Each provider's rules decide how long they stay there."
-    : meta?.offsiteRetention === 'mixed'
-      ? ' Where a provider manages retention, its rules decide how long they stay there.'
-      : '';
-  if (!leaves) {
-    return (
-      <>
-        {kinds} backups are copied to the {destinations}.{kept}
-      </>
-    );
-  }
-  // A site's newest leaves only once a destination the panel prunes holds it (OffsiteService.mayLeaveServer).
-  return (
-    <>
-      {kinds} backups are copied to the {destinations}, then leave this server{provider ? ', all but the newest' : ''}.
-      {meta?.offsiteRetention === 'mixed' && ' The newest stays while only provider-managed destinations hold it.'}
-      {kept}
-    </>
-  );
-}

@@ -35,6 +35,16 @@ const button = (name: string) => async (page: Page) => {
   await page.getByRole('button', { name, exact: true }).first().click();
 };
 
+/**
+ * Open the settings sheet from a tab's summary: the Settings button in the card that says `text`.
+ * Not the last "Settings" button on the page: until the summary has loaded, that is the site's
+ * Settings tab.
+ */
+const settingsSheet = (text: string) => async (page: Page) => {
+  await page.locator('.panel-card').filter({ hasText: text }).getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('dialog').waitFor();
+};
+
 /** Scroll the page so the card with this title is near the top. */
 const scrollTo = (title: string) => async (page: Page) => {
   await page.getByText(title, { exact: true }).first().evaluate((el) => {
@@ -290,12 +300,18 @@ export const SHOTS: Shot[] = [
   },
   { name: 'site-backups', what: 'A site’s Backups tab', path: '/sites/northwind-bakery', theme: 'light', prepare: tab('Backups') },
   {
+    name: 'site-backup-settings',
+    what: 'A site’s backup settings, some of them its own',
+    path: '/sites/lumen-law',
+    theme: 'light',
+    prepare: steps(tab('Backups'), settingsSheet('Scheduled backups')),
+  },
+  {
     name: 'site-security',
     what: 'A site’s Security tab with its own settings open',
     path: '/sites/alpine-dental',
     theme: 'light',
-    // The second "Settings" button: the first is the site's Settings tab.
-    prepare: steps(tab('Security'), async (page) => page.getByRole('button', { name: 'Settings', exact: true }).last().click()),
+    prepare: steps(tab('Security'), settingsSheet('Malware scans')),
   },
   { name: 'site-settings', what: 'A site’s Settings tab: PHP version, domains, delete', path: '/sites/northwind-bakery', theme: 'light', prepare: tab('Settings') },
   {

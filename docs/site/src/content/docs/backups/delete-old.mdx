@@ -10,7 +10,7 @@ sources:
   - panel/src/routes/backups.ts
   - panel/src/jobs/handlers/backups.ts
   - panel/web/src/components/backups/DeleteOldBackups.tsx
-  - panel/web/src/components/backups/KeepDays.tsx
+  - panel/web/src/components/backups/BackupSettingsFields.tsx
   - panel/web/src/lib/backupFilters.ts
   - panel/web/src/pages/Backups.tsx
   - panel/src/services/backupPolicy.ts
@@ -49,18 +49,15 @@ listed as **remote only**.
 
 ## Keep one site's backups for a different time
 
-**Delete update and restore backups after** on a site's **Backups** tab sets that site's own keep
-period, for the same kinds:
+A site's own backup settings open from **Settings** on its **Backups** tab. They have the same row,
+**Before an update or a restore, at a move or an import**. A number of days there is the site's own
+keep period, for the same kinds, and 0 keeps them. Left empty, the field follows **Settings →
+Backups** and shows its value in grey. The **Remote copies** column beside it does the same for the
+site's copies. [Give one site settings of its own](/docs/backups/overview/#give-one-site-settings-of-its-own)
+shows the rest.
 
-| Choice | Means |
-|---|---|
-| The one marked **(default)** | As **Settings → Backups** says, which it shows |
-| **Never** | Not deleted by age |
-| **Custom** | A number of days for this site. Enter it and choose **Save**. |
-
-**Settings → Backups** lists the sites with their own. Deleting a site removes its setting, so the
-backups it leaves behind follow the panel's. The site's remote copies follow its keep period too,
-unless the **Remote copies** column sets one of its own.
+**Settings → Backups** lists the sites with their own. Deleting a site removes its settings, so the
+backups it leaves behind follow the panel's.
 
 ## Delete old backups now
 
@@ -85,8 +82,8 @@ again as it goes: if a site's newest was deleted meanwhile, the next newest stay
 
 ## Limits
 
-- A number in the **Remote copies** column applies to every site's copies, but a site's own
-  **Kept remotely**. A site's own keep period then applies to its backups on the server only.
+- A number in the **Remote copies** column of **Settings → Backups** applies to every site's copies,
+  unless the site has its own. A site's own days on the server then apply to its backups there only.
 - A deleted site's backups follow **Settings → Backups**, also once another site has taken its
   name. Its scheduled backups do not go by age: its newest ones stay, as many as the count.
   **Delete old backups** with **Deleted sites** removes them.

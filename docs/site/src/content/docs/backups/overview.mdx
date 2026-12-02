@@ -15,6 +15,8 @@ sources:
   - panel/web/src/pages/SiteDetail.tsx
   - panel/src/services/backupPolicy.ts
   - panel/web/src/components/backups/SiteBackupSettings.tsx
+  - panel/web/src/components/backups/BackupSettingsFields.tsx
+  - panel/web/src/lib/siteBackupSettings.ts
 ---
 
 import Screenshot from '~/components/Screenshot.astro';
@@ -75,29 +77,32 @@ nightly housekeeping then deletes the ones older than that, but never a site's n
 
 ## Give one site settings of its own
 
-<Since v="0.6.0" /> A site's **Backups** tab has the backup settings for that site alone. Each one
-starts on the choice marked **(default)**, which follows **Settings → Backups**. Pick another to
-give the site its own:
+<Since v="0.6.0" /> A site's **Backups** tab sums up how its backups are set. Its **Settings** button
+opens the site's own backup settings beside the page. They are the fields of **Settings → Backups**:
+the schedule, the counts and days on the server and remotely, and **Back up before updates**.
 
-| Setting | Choices |
-|---|---|
-| **Schedule** | The default, **Off**, or **Custom**: a schedule of its own, such as hourly or weekly |
-| **Kept on this server** | The default, or **Custom**: how many scheduled backups stay. 0 keeps none once copied |
-| **Kept remotely** | The default, **None, not copied**, or **Custom**: how many copies stay at each destination. 0 keeps every one |
-| **Delete update and restore backups after** | The default, **Never**, or **Custom** days |
-| **Back up before updates** | The default, **Always**, **Ask each time** or **Never** |
+<Screenshot name="site-backup-settings" alt="A site's backup settings beside its Backups tab, with a keep period and a remote count of its own" />
 
-**Settings → Backups** lists the sites that have their own. The panel refuses settings that would
-keep a site's backups nowhere: 0 on the server needs a remote destination, copies, and a number of
-them.
+An empty field follows **Settings → Backups**, and shows its value in grey. A value you type in is
+the site's own, in amber. Empty the field to go back to the default. For the schedule, choose **Use
+the default**. **Save** stores every change at once.
+
+Two switches are the site's alone:
+
+- With **Schedule (cron)** off, the site has no scheduled backups. Every other kind is still taken.
+- With **Remote copies** off, the site's backups are not copied, and stay on its server.
+
+**Settings → Backups** lists the sites with settings of their own, each with its **Settings**. The
+panel refuses settings that would keep a site's backups nowhere: 0 on the server needs a remote
+destination, its copies, and a number of them.
 
 ## When backups are taken
 
 **Schedule (cron)** in **Settings → Backups** sets the scheduled run, every day at 03:00 by default,
 on the panel server's clock. Each run backs up every running site and every connected
 [site hosted elsewhere](/docs/sites/external/), then the panel's own database. A site with a
-**Schedule** of its own on its **Backups** tab is backed up on that one instead, and a site whose
-**Schedule** is **Off** has no scheduled backups. Every other kind is still taken for it.
+schedule of its own is backed up on that one instead. A site whose schedule is off has no scheduled
+backups. Every other kind is still taken for it.
 
 Pausing **Scheduled backups** under **Automations → Schedules** stops the run for every site, the
 sites' own schedules included. Nothing that fell due meanwhile is caught up after it is resumed.
