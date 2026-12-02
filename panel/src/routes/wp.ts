@@ -1,4 +1,4 @@
-// @docs automations/custom-jobs, sites/wordpress
+// @docs automations/custom-jobs, integrations/connect-commands, sites/wordpress
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type { ZodTypeProvider } from '@fastify/type-provider-zod';
 import { z } from 'zod';
