@@ -559,13 +559,13 @@ describe('PUT /api/settings: how long backups are kept', () => {
     expect((await settings({ backupRetention: 3, remoteBackupRetention: null })).statusCode).toBe(200);
   });
 
-  it("tells a site's Backups tab whether backups leave the server and whether the copies have retention of their own", async () => {
+  it("tells a site's Backups tab whether its backups leave the server once copied", async () => {
     const ctx = await authedApp();
     const meta = async () => (await ctx.app.inject({ method: 'GET', url: '/api/meta', headers: ctx.headers })).json();
     const settings = async (payload: unknown) =>
       ctx.app.inject({ method: 'PUT', url: '/api/settings', headers: ctx.headers, payload });
-    expect(await meta()).toMatchObject({ backupRetention: 10, remoteRetentionOwn: false });
-    expect(await meta()).not.toHaveProperty('backupKeepLocal');
+    expect(await meta()).toMatchObject({ backupRetention: 10 });
+    for (const gone of ['backupKeepLocal', 'remoteRetentionOwn']) expect(await meta()).not.toHaveProperty(gone);
     ctx.world.offsite.create({
       name: 'bucket',
       provider: 's3',
@@ -573,11 +573,9 @@ describe('PUT /api/settings: how long backups are kept', () => {
       secrets: { secretAccessKey: 'sekrit' },
     });
     expect((await settings({ backupRetention: 0, remoteBackupRetention: 5 })).statusCode).toBe(200);
-    expect(await meta()).toMatchObject({ backupRetention: 0, remoteRetentionOwn: true });
-    expect((await settings({ backupRetention: 3, remoteBackupRetention: null, remoteBackupKeepDays: 365 })).statusCode).toBe(200);
-    expect(await meta()).toMatchObject({ backupRetention: 3, remoteRetentionOwn: true });
-    expect((await settings({ remoteBackupKeepDays: null })).statusCode).toBe(200);
-    expect(await meta()).toMatchObject({ remoteRetentionOwn: false });
+    expect(await meta()).toMatchObject({ backupRetention: 0 });
+    expect((await settings({ backupRetention: 3, remoteBackupRetention: null })).statusCode).toBe(200);
+    expect(await meta()).toMatchObject({ backupRetention: 3 });
   });
 
   it('tells it the kinds the destinations copy, and who deletes their copies', async () => {

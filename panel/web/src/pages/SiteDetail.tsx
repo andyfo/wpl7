@@ -6,6 +6,7 @@ import {
   useBackups,
   useMeta,
   useRunJob,
+  useSchedules,
   useServers,
   useSite,
   useSiteHistory,
@@ -1002,6 +1003,13 @@ function BackupsTab({ slug }: { slug: string }) {
   const scheduled = site.data?.backupsEnabled ?? true;
   const offsite = site.data?.offsiteEnabled ?? true;
   const offsiteConfigured = meta.data?.offsiteConfigured ?? false;
+  // Scheduled backups come from the periodic run, and from backup schedules of the operator's own.
+  // With this site out of the run, only a schedule that names it takes it (resolveSites in
+  // jobs/actions.ts): the copied kinds name scheduled ones only then.
+  const schedules = useSchedules({ live: false });
+  const takesScheduled =
+    scheduled ||
+    (schedules.data ?? []).some((s) => s.kind === 'custom' && s.action === 'backup' && s.enabled && s.target?.kind === 'sites' && s.target.slugs.includes(slug));
   // Resolved from the list rather than held in state: a refetch that drops the row (it was
   // pruned, or deleted in another tab) closes the dialog instead of rendering half of one.
   const deleteTarget = (backups.data ?? []).find((b) => b.id === deleteId);
@@ -1067,13 +1075,14 @@ function BackupsTab({ slug }: { slug: string }) {
                     .catch(setActionError)
                     .finally(() => setOffsiteBusy(false));
                 }}
-                label={`Copy this site's backups to a remote destination${offsiteBusy ? ' (saving…)' : ''}`}
+                // With none kept on the server (Settings -> Backups, 0), a copied backup leaves it: a move.
+                label={`${meta.data?.backupRetention === 0 ? 'Move' : 'Copy'} this site's backups to the remote destinations${offsiteBusy ? ' (saving…)' : ''}`}
               />
               <span className="max-w-xl text-xs text-neutral-500">
                 {offsite ? (
-                  <CopiedKinds meta={meta.data} />
+                  <CopiedKinds meta={meta.data} takesScheduled={takesScheduled} />
                 ) : (
-                  <>Off — new backups stay on this server. Existing copies are kept.</>
+                  <>Off — new backups stay on this server. Copies made before are kept.</>
                 )}
               </span>
             </div>
@@ -1091,28 +1100,12 @@ function BackupsTab({ slug }: { slug: string }) {
                 onError={setActionError}
               />
               <span className="max-w-xl text-xs text-neutral-500">
-                Also the ones taken at a move or an import. The newest backup always stays.
-                {offsiteConfigured && offsite && (
+                Also the ones taken at a move or an import, but never the site&apos;s newest backup.
+                {/* Not copied by default: their copies are only worth a word where a destination makes them. */}
+                {offsiteConfigured && offsite && (meta.data?.offsiteCopyTypes ?? []).some((t) => DAY_KEPT_KINDS.has(t)) && (
                   <>
                     {' '}
-                    {meta.data?.offsiteRetention === 'provider' ? (
-                      "Remote copies are kept as each provider's rules decide."
-                    ) : (
-                      <>
-                        {meta.data?.remoteRetentionOwn ? (
-                          <>
-                            Remote copies are kept as{' '}
-                            <Link className="underline" to="/settings?tab=backups">
-                              Settings
-                            </Link>{' '}
-                            says.
-                          </>
-                        ) : (
-                          'Remote copies go with their backups.'
-                        )}
-                        {meta.data?.offsiteRetention === 'mixed' && ' Where a provider manages retention, its rules decide.'}
-                      </>
-                    )}
+                    Their remote copies are kept <KeptAs meta={meta.data} />.
                   </>
                 )}
               </span>
@@ -1482,13 +1475,32 @@ const KIND_WORDS: Partial<Record<BackupType, string>> = {
   import: 'import',
 };
 
+/** The kinds the days on a site's Backups tab delete (EXPIRING_BACKUP_TYPES in services/backup.ts). */
+const DAY_KEPT_KINDS: ReadonlySet<BackupType> = new Set(['pre_update', 'pre_restore', 'move', 'import']);
+
+/** Who says how long the remote copies stay: Settings, the providers that manage their own, or both. */
+function KeptAs({ meta }: { meta: MetaDto | undefined }) {
+  const settings = (
+    <Link className="underline" to="/settings?tab=backups">
+      Settings
+    </Link>
+  );
+  if (meta?.offsiteRetention === 'provider') return <>as each provider&apos;s rules decide</>;
+  if (meta?.offsiteRetention === 'mixed') return <>as {settings} says, or a provider&apos;s rules where it manages retention</>;
+  return <>as {settings} says</>;
+}
+
 /**
- * Which of a site's backups the remote destinations copy, and what becomes of them here: they stay,
- * or - Settings keeps none on the server - leave once copied. The other kinds stay either way.
+ * Which of a site's backups the remote destinations copy, how long the copies stay, and what becomes
+ * of the backups here: they stay too, or - Settings keeps none on the server - leave once copied.
+ * The other kinds are not copied, and stay either way. `takesScheduled`: the site gets scheduled
+ * backups, from the periodic run or a schedule of its own; without them, they go unnamed.
  */
-function CopiedKinds({ meta }: { meta: MetaDto | undefined }) {
-  const words = (meta?.offsiteCopyTypes ?? []).flatMap((t) => (KIND_WORDS[t] ? [KIND_WORDS[t]!] : []));
-  if (words.length === 0) return <>No remote destination is copying backups now.</>;
+function CopiedKinds({ meta, takesScheduled }: { meta: MetaDto | undefined; takesScheduled: boolean }) {
+  const copiedKinds = meta?.offsiteCopyTypes ?? [];
+  if (copiedKinds.length === 0) return <>No remote destination is copying backups now.</>;
+  const words = copiedKinds.filter((t) => takesScheduled || t !== 'scheduled').flatMap((t) => (KIND_WORDS[t] ? [KIND_WORDS[t]!] : []));
+  if (words.length === 0) return <>This site takes none of the kinds of backup the remote destinations copy.</>;
   const list = words.length === 1 ? words[0]! : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`;
   const kinds = list.charAt(0).toUpperCase() + list.slice(1);
   const destinations = (
@@ -1496,18 +1508,16 @@ function CopiedKinds({ meta }: { meta: MetaDto | undefined }) {
       remote destinations
     </Link>
   );
-  if (!meta || meta.backupRetention > 0) {
-    return (
-      <>
-        {kinds} backups are also copied to the {destinations}.
-      </>
-    );
-  }
+  const copied = (
+    <>
+      {kinds} backups are copied to the {destinations} and kept <KeptAs meta={meta} />.
+    </>
+  );
+  if (!meta || meta.backupRetention > 0) return <>{copied} They stay on this server too.</>;
   // A site's newest leaves only once a destination the panel prunes holds it (OffsiteService.mayLeaveServer).
   return (
     <>
-      {kinds} backups are copied to the {destinations}, then leave this server
-      {meta.offsiteRetention === 'provider' ? ', all but the newest' : ''}.
+      {copied} Then they leave this server{meta.offsiteRetention === 'provider' ? ', all but the newest' : ''}.
       {meta.offsiteRetention === 'mixed' && ' The newest stays while only provider-managed destinations hold it.'}
     </>
   );

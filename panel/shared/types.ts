@@ -1803,8 +1803,6 @@ export interface MetaDto {
   backupKeepDays: number;
   /** How many scheduled backups each site keeps on its server, whatever their age. 0 = none: a backup leaves once copied. */
   backupRetention: number;
-  /** Whether the remote copies of sites' backups have a count or a keep period of their own (Settings -> Backups). */
-  remoteRetentionOwn: boolean;
   /** The kinds of backup the destinations not paused copy, all of them together. */
   offsiteCopyTypes: BackupType[];
   /**

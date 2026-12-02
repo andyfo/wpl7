@@ -88,9 +88,6 @@ export function registerMiscRoutes(app: FastifyInstance, deps: AppDeps): void {
       // backups its server keeps: 0 = none, a backup leaves once copied.
       backupKeepDays: deps.settings.get('backupKeepDays') ?? 0,
       backupRetention: deps.settings.backupCountOnServer(),
-      // What a site's Backups tab says of its remote copies: whether they follow the server's
-      // retention or have their own.
-      remoteRetentionOwn: (deps.settings.get('remoteBackupRetention') ?? null) !== null || (deps.settings.get('remoteBackupKeepDays') ?? null) !== null,
       ...offsiteSummary(deps.offsite.list().map((d) => ({ enabled: d.enabled === 1, retentionMode: d.retentionMode, copyTypes: deps.offsite.copyTypesOf(d) }))),
       // Whether an update backs a site up first, for the sites without a setting of their own:
       // the update buttons ask, or say what happens, from it.

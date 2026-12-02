@@ -53,7 +53,9 @@ under it. A key that may not delete still passes, with a warning. On SFTP, FTP a
 Each server uploads its own backups straight to the destination, one at a time, beside its other
 work. rclone checks every copy once it is up. By default, scheduled, manual, final and panel backups
 go, as set under **What gets copied, and for how long**. **Pause** stops a destination, and a site's
-**Copy this site's backups to a remote destination** switch leaves that site out.
+**Copy this site's backups to the remote destinations** switch leaves that site out. With **On the
+server** at 0, the switch reads **Move this site's backups to the remote destinations**, as the
+backups then leave the server once copied.
 
 Something may already be at a copy's path, from an earlier attempt or from a destination added
 again. If a `manifest.json` or `sha256sums` there is another backup's, the panel writes nothing, and
