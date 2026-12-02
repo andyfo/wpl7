@@ -11,6 +11,7 @@ import { LocaleSelect } from '../components/LocaleSelect';
 import { UpdatesCard } from '../components/UpdatesCard';
 import { DnsTab } from '../components/settings/DnsTab';
 import { cronPatternError } from '../lib/cron';
+import { describeCron } from '../../../shared/cron';
 import { MalwareScanSettingsCard, TrustedProxiesCard, trustedProxiesProblem } from '../components/security/SettingsCards';
 import type { ScanOnFinding, TrustedProxiesSetting } from '../../../shared/security';
 import {
@@ -24,7 +25,7 @@ import {
   type BackupBeforeUpdates,
 } from '../../../shared/schemas';
 import { BACKUP_BEFORE_UPDATES_LABELS } from '../components/wp/BulkRunOptions';
-import type { MetaDto, SiteLimits } from '../../../shared/types';
+import type { MetaDto, OwnBackupSettingsDto, SiteLimits } from '../../../shared/types';
 
 interface PanelSettings {
   backupCron: string;
@@ -176,6 +177,8 @@ interface TabProps {
   meta: MetaDto | undefined;
   /** The sites that keep their backups for a time of their own. */
   ownBackupKeepDays: { slug: string; days: number }[];
+  /** The sites with a backup schedule or counts of their own. */
+  ownBackupSettings: OwnBackupSettings[];
   /** The sites that decide for themselves whether an update backs them up first. */
   ownBackupBeforeUpdates: { slug: string; value: BackupBeforeUpdates }[];
   /** The sites with container limits of their own: null where one follows Settings. */
@@ -189,10 +192,12 @@ interface TabProps {
 }
 
 type OwnSiteLimits = { slug: string } & SiteLimits<number | null>;
+type OwnBackupSettings = OwnBackupSettingsDto;
 
 /** What GET /api/settings says beside the settings: the sites that differ from them. */
 interface OwnSettings {
   ownBackupKeepDays: { slug: string; days: number }[];
+  ownBackupSettings: OwnBackupSettings[];
   ownBackupBeforeUpdates: { slug: string; value: BackupBeforeUpdates }[];
   ownSiteLimits: OwnSiteLimits[];
 }
@@ -302,6 +307,7 @@ export function Settings() {
     set,
     meta: meta.data,
     ownBackupKeepDays: own.data?.ownBackupKeepDays ?? [],
+    ownBackupSettings: own.data?.ownBackupSettings ?? [],
     ownBackupBeforeUpdates: own.data?.ownBackupBeforeUpdates ?? [],
     ownSiteLimits: own.data?.ownSiteLimits ?? [],
     backupsRemoteColumn,
@@ -547,7 +553,7 @@ function SitesTab({ s, set, meta, ownSiteLimits }: TabProps) {
 // ---------------------------------------------------------------------------
 // Backups
 
-function BackupsTab({ s, set, meta, ownBackupKeepDays, ownBackupBeforeUpdates, backupsRemoteColumn: remoteColumn }: TabProps) {
+function BackupsTab({ s, set, meta, ownBackupKeepDays, ownBackupSettings, ownBackupBeforeUpdates, backupsRemoteColumn: remoteColumn }: TabProps) {
   const remote = meta?.offsiteConfigured ?? false;
   const noneHere = s.backupRetention === 0;
   const remoteCount = s.remoteBackupRetention;
@@ -565,12 +571,21 @@ function BackupsTab({ s, set, meta, ownBackupKeepDays, ownBackupBeforeUpdates, b
         </div>
       )}
       <div className="space-y-4">
-        <CronField
-          label="Schedule (cron)"
-          value={s.backupCron}
-          onChange={(expr) => set('backupCron', expr)}
-          timezone={meta?.timezone}
-        />
+        <div className="space-y-2">
+          <CronField
+            label="Schedule (cron)"
+            value={s.backupCron}
+            onChange={(expr) => set('backupCron', expr)}
+            timezone={meta?.timezone}
+          />
+          <OwnSiteList
+            sites={ownBackupSettings.flatMap((site) =>
+              site.schedule === null
+                ? []
+                : [{ slug: site.slug, label: site.schedule === 'off' ? 'off' : (describeCron(site.schedule) ?? site.schedule).replace(/\.$/, '').toLowerCase() }],
+            )}
+          />
+        </div>
         <div className="space-y-2">
           {/* One row per kind of backup, each kept one way: scheduled ones by a count, the ones taken
               when something happens to a site by days, the ones a person asked for until deleted. */}
@@ -628,6 +643,15 @@ function BackupsTab({ s, set, meta, ownBackupKeepDays, ownBackupBeforeUpdates, b
             0 days: never.{remoteColumn ? ' A remote 0 keeps every one.' : ''} Each site&apos;s newest backup always stays. A
             site can set its own days on its Backups tab.
           </p>
+          <OwnSiteList
+            sites={ownBackupSettings.flatMap((site) => {
+              const parts = [
+                ...(site.onServer === null ? [] : [`${site.onServer === 0 ? 'none' : `newest ${site.onServer}`} on the server`]),
+                ...(site.remoteCopies === null ? [] : [site.remoteCopies === 'none' ? 'not copied' : `${site.remoteCopies === 0 ? 'every one' : `newest ${site.remoteCopies}`} remotely`]),
+              ];
+              return parts.length === 0 ? [] : [{ slug: site.slug, label: parts.join(', ') }];
+            })}
+          />
           <OwnKeepDays sites={ownBackupKeepDays} />
         </div>
         <div id="before-updates" className="space-y-2 border-t border-neutral-100 pt-4">

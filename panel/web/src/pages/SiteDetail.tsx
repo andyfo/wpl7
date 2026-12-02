@@ -44,6 +44,7 @@ import {
 } from '../components/backups/BackupParts';
 import { describeCron } from '../../../shared/cron';
 import { KeepDaysSetting } from '../components/backups/KeepDays';
+import { BackupCountSetting, BackupScheduleSetting } from '../components/backups/SiteBackupSettings';
 import { BackupBeforeUpdatesSetting } from '../components/backups/BackupBeforeUpdates';
 import { WpAdminLoginButton } from '../components/WpAdminLoginButton';
 import { SiteLimitsCard } from '../components/SiteLimits';
@@ -997,8 +998,6 @@ function BackupsTab({ slug }: { slug: string }) {
   const [restoreId, setRestoreId] = useState<number | null>(null);
   const [deleteId, setDeleteId] = useState<number | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
-  const [scheduleBusy, setScheduleBusy] = useState(false);
-  const [offsiteBusy, setOffsiteBusy] = useState(false);
   const [fetchFor, setFetchFor] = useState<BackupDto | null>(null);
   const scheduled = site.data?.backupsEnabled ?? true;
   const offsite = site.data?.offsiteEnabled ?? true;
@@ -1017,72 +1016,63 @@ function BackupsTab({ slug }: { slug: string }) {
   const defaultRoots = new Set((meta.data?.backupRoots ?? []).filter((r) => r.isDefault).map((r) => r.root));
   // Described, not assumed: the schedule is an operator-editable cron expression, so this
   // page has no business calling it "nightly" - it may well be hourly or once a week.
-  const schedule = cronSentence(meta.data?.backupCron);
+  const schedule = cronSentence(site.data?.backupCron ?? meta.data?.backupCron);
+  // This site's count on the server, its own or Settings': 0 = its backups leave once copied.
+  const serverCount = site.data?.backupRetention ?? meta.data?.backupRetention ?? 10;
+  const savedSite = (detail: SiteDetailDto) => {
+    qc.setQueryData(['site', slug], detail);
+    void qc.invalidateQueries({ queryKey: ['sites'] });
+  };
 
   return (
     <div className="space-y-4">
       <Card title="Backup settings">
         <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <Toggle
-              checked={scheduled}
-              onChange={(enabled) => {
-                setScheduleBusy(true);
-                setActionError(null);
-                void api(`/api/sites/${slug}/backups-enabled`, { method: 'PUT', body: { enabled } })
-                  .then(() => qc.invalidateQueries({ queryKey: ['site', slug] }))
-                  .catch(setActionError)
-                  .finally(() => setScheduleBusy(false));
-              }}
-              label={`Include this site in the periodic backups${scheduleBusy ? ' (saving…)' : ''}`}
-            />
-            <span className="max-w-xl text-xs text-neutral-500">
-              {scheduled && meta.data?.backupsPaused ? (
-                // Paused for the whole panel on the Schedules page: this site's switch is on,
-                // but saying "Runs at 03:00" would promise a backup that is not coming.
-                <span className="text-amber-800">
-                  Scheduled backups are <b>paused</b> for every site.{' '}
-                  <Link className="underline" to="/jobs/schedules#schedule-backups">
-                    Resume them on the Schedules page
-                  </Link>
-                  .
-                </span>
-              ) : scheduled ? (
-                <>
-                  Runs <b>{schedule}</b>. Schedule and retention in{' '}
-                  <Link className="underline" to="/settings?tab=backups">
-                    Settings
-                  </Link>
-                  .
-                </>
-              ) : (
-                <>
-                  Off — the periodic run skips this site. <b>Back up now</b> and the safety copies taken
-                  before a restore, move or deletion still work.
-                </>
-              )}
-            </span>
-          </div>
-          {offsiteConfigured && (
+          {site.data && (
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <BackupScheduleSetting site={site.data} meta={meta.data} onSaved={savedSite} onError={setActionError} />
+              </div>
+              <span className="max-w-xl text-xs text-neutral-500">
+                {scheduled && meta.data?.backupsPaused ? (
+                  // Paused for the whole panel on the Schedules page: this site's schedule is on,
+                  // but saying "Runs at 03:00" would promise a backup that is not coming.
+                  <span className="text-amber-800">
+                    Scheduled backups are <b>paused</b> for every site.{' '}
+                    <Link className="underline" to="/jobs/schedules#schedule-backups">
+                      Resume them on the Schedules page
+                    </Link>
+                    .
+                  </span>
+                ) : scheduled ? (
+                  <>
+                    Runs <b>{schedule}</b>.
+                  </>
+                ) : (
+                  <>
+                    No scheduled backups. <b>Back up now</b> and the safety copies taken before a restore, move or
+                    deletion still work.
+                  </>
+                )}
+              </span>
+            </div>
+          )}
+          {site.data && (
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-100 pt-3">
-              <Toggle
-                checked={offsite}
-                onChange={(enabled) => {
-                  setOffsiteBusy(true);
-                  setActionError(null);
-                  void api(`/api/sites/${slug}/offsite-enabled`, { method: 'PUT', body: { enabled } })
-                    .then(() => qc.invalidateQueries({ queryKey: ['site', slug] }))
-                    .catch(setActionError)
-                    .finally(() => setOffsiteBusy(false));
-                }}
-                // With none kept on the server (Settings -> Backups, 0), a copied backup leaves it: a move.
-                label={`${meta.data?.backupRetention === 0 ? 'Move' : 'Copy'} this site's backups to the remote destinations${offsiteBusy ? ' (saving…)' : ''}`}
-              />
+              <BackupCountSetting site={site.data} meta={meta.data} where="server" onSaved={savedSite} onError={setActionError} />
+              <span className="max-w-xl text-xs text-neutral-500">
+                {serverCount === 0 ? 'Its backups leave this server once copied.' : 'Older scheduled backups are removed from this server.'}
+              </span>
+            </div>
+          )}
+          {site.data && offsiteConfigured && (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-100 pt-3">
+              <BackupCountSetting site={site.data} meta={meta.data} where="remote" onSaved={savedSite} onError={setActionError} />
               <span className="max-w-xl text-xs text-neutral-500">
                 {offsite ? (
-                  <CopiedKinds meta={meta.data} takesScheduled={takesScheduled} />
+                  <CopiedKinds meta={meta.data} takesScheduled={takesScheduled} leaves={serverCount === 0} />
                 ) : (
-                  <>Off — new backups stay on this server. Copies made before are kept.</>
+                  <>Not copied: its backups stay on this server. Copies made before are kept.</>
                 )}
               </span>
             </div>
@@ -1491,12 +1481,12 @@ function KeptAs({ meta }: { meta: MetaDto | undefined }) {
 }
 
 /**
- * Which of a site's backups the remote destinations copy, how long the copies stay, and what becomes
- * of the backups here: they stay too, or - Settings keeps none on the server - leave once copied.
- * The other kinds are not copied, and stay either way. `takesScheduled`: the site gets scheduled
- * backups, from the periodic run or a schedule of its own; without them, they go unnamed.
+ * Which of a site's backups the remote destinations copy, and what becomes of them here: they stay,
+ * or - the site keeps none on the server - leave once copied (`leaves`). The other kinds are not
+ * copied, and stay either way. `takesScheduled`: the site gets scheduled backups, on its schedule or
+ * a backup schedule that names it; without them, they go unnamed.
  */
-function CopiedKinds({ meta, takesScheduled }: { meta: MetaDto | undefined; takesScheduled: boolean }) {
+function CopiedKinds({ meta, takesScheduled, leaves }: { meta: MetaDto | undefined; takesScheduled: boolean; leaves: boolean }) {
   const copiedKinds = meta?.offsiteCopyTypes ?? [];
   if (copiedKinds.length === 0) return <>No remote destination is copying backups now.</>;
   const words = copiedKinds.filter((t) => takesScheduled || t !== 'scheduled').flatMap((t) => (KIND_WORDS[t] ? [KIND_WORDS[t]!] : []));
@@ -1508,17 +1498,25 @@ function CopiedKinds({ meta, takesScheduled }: { meta: MetaDto | undefined; take
       remote destinations
     </Link>
   );
-  const copied = (
-    <>
-      {kinds} backups are copied to the {destinations} and kept <KeptAs meta={meta} />.
-    </>
-  );
-  if (!meta || meta.backupRetention > 0) return <>{copied} They stay on this server too.</>;
+  const provider = meta?.offsiteRetention === 'provider';
+  const kept = provider
+    ? " Each provider's rules decide how long they stay there."
+    : meta?.offsiteRetention === 'mixed'
+      ? ' Where a provider manages retention, its rules decide how long they stay there.'
+      : '';
+  if (!leaves) {
+    return (
+      <>
+        {kinds} backups are copied to the {destinations}.{kept}
+      </>
+    );
+  }
   // A site's newest leaves only once a destination the panel prunes holds it (OffsiteService.mayLeaveServer).
   return (
     <>
-      {copied} Then they leave this server{meta.offsiteRetention === 'provider' ? ', all but the newest' : ''}.
-      {meta.offsiteRetention === 'mixed' && ' The newest stays while only provider-managed destinations hold it.'}
+      {kinds} backups are copied to the {destinations}, then leave this server{provider ? ', all but the newest' : ''}.
+      {meta?.offsiteRetention === 'mixed' && ' The newest stays while only provider-managed destinations hold it.'}
+      {kept}
     </>
   );
 }

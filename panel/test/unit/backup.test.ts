@@ -611,6 +611,25 @@ describe('keeping scheduled backups by the count', () => {
 
   const filesOf = (w: TestWorld, row: BackupRow) => w.db.select().from(backups).where(eq(backups.id, row.id)).get()?.filesPresent;
 
+  it("keeps each site's own count on the server, and Settings' for the rest, a deleted site's too", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.set('backupRetention', 3);
+    const own = await makeSite(w, 'own');
+    const plain = await makeSite(w, 'plain');
+    const made = new Map<string, BackupRow[]>();
+    for (const site of [own, plain]) made.set(site.slug, [await backup(w, site, 5), await backup(w, site, 4), await backup(w, site, 3), await backup(w, site, 2), await backup(w, site, 1)]);
+    w.deps.sites.setBackupSettings('own', { onServer: 1 });
+    const log = { info: () => undefined, warn: () => undefined };
+
+    await runHousekeeping(w.core, log);
+    expect(made.get('own')!.map((row) => filesOf(w, row) !== undefined)).toEqual([false, false, false, false, true]);
+    expect(made.get('plain')!.map((row) => filesOf(w, row) !== undefined)).toEqual([false, false, true, true, true]);
+    // Deleted, its backups follow Settings: the one it kept stays, and nothing more goes.
+    w.db.delete(sites).where(eq(sites.id, own.id)).run();
+    await runHousekeeping(w.core, log);
+    expect(made.get('own')!.map((row) => filesOf(w, row) !== undefined)).toEqual([false, false, false, false, true]);
+  });
+
   it('keeps none on the server with 0: what is copied is left to leave once compared, the rest kept up to the remote count', async () => {
     const w = await makeWorld({ exec: hostExec });
     const site = await makeSite(w);

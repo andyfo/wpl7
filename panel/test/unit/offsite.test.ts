@@ -59,9 +59,9 @@ const addDestination = (w: TestWorld, patch: Partial<Parameters<TestWorld['offsi
   });
 
 /** A remote retention of the newest `count` per site - the server's own, unless `ofCopies` - and none by age. */
-const keepCopies = (count: number, ofCopies = false): RemoteRetention => ({ count, countIsServers: !ofCopies, daysFor: () => 0, shortestDays: Infinity });
+const keepCopies = (count: number, ofCopies = false): RemoteRetention => ({ countFor: () => ({ count, isServers: !ofCopies }), daysFor: () => 0, shortestDays: Infinity });
 /** One of every backup's days old, and no count. */
-const keepDays = (days: number): RemoteRetention => ({ count: 0, countIsServers: true, daysFor: () => days, shortestDays: days });
+const keepDays = (days: number): RemoteRetention => ({ countFor: () => ({ count: 0, isServers: true }), daysFor: () => days, shortestDays: days });
 
 const DAY = 24 * 3600_000;
 
@@ -417,7 +417,7 @@ describe('retention and deletion', () => {
       await new Promise((r) => setTimeout(r, 5));
     }
     for (const b of w.db.select().from(backups).all()) await w.core.backup.removeLocalFiles(b);
-    expect(await w.offsite.applyRetention({ count: 1, countIsServers: false, daysFor: () => 1, shortestDays: 1 }, undefined, Date.now() + 10 * DAY)).toBe(0);
+    expect(await w.offsite.applyRetention({ countFor: () => ({ count: 1, isServers: false }), daysFor: () => 1, shortestDays: 1 }, undefined, Date.now() + 10 * DAY)).toBe(0);
     expect(rcloneCalls(w).filter((c) => c.argv.includes(' purge '))).toHaveLength(0);
     expect(w.db.select().from(backupCopies).all()).toHaveLength(3);
   });
@@ -576,7 +576,7 @@ describe('remote retention', () => {
     copyAt(w, manual!, dest);
     copyAt(w, newer!, dest);
     await offServer(w, manual!);
-    expect(await w.offsite.applyRetention({ count: 1, countIsServers: true, daysFor: () => 0.5, shortestDays: 0.5 })).toBe(0);
+    expect(await w.offsite.applyRetention({ countFor: () => ({ count: 1, isServers: true }), daysFor: () => 0.5, shortestDays: 0.5 })).toBe(0);
     expect(copiedIds(w)).toEqual([manual!.id, newer!.id].sort((a, b) => a - b));
   });
 
@@ -607,8 +607,7 @@ describe('remote retention', () => {
     await offServer(w, b1!, b2!);
     // Switched while the run is going, here as the first copy is reached.
     const policy: RemoteRetention = {
-      count: 0,
-      countIsServers: true,
+      countFor: () => ({ count: 0, isServers: true }),
       shortestDays: 0.5,
       daysFor: () => {
         w.offsite.update(dest.id, { retentionMode: 'external' });
@@ -862,6 +861,37 @@ describe('Settings -> Backups, for the remote copies', () => {
     w.docker.ephemeral = null;
     expect(await removeOnce(w, olderBackup.id)).toBe(true);
     expect(rowOf(w, olderBackup.id)!.filesPresent).toBe(0);
+  });
+
+  it("keeps each site's own remote count, and lets the backups of a site that keeps none on the server leave", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupRetention: 10, remoteBackupRetention: 3 });
+    const dest = addDestination(w);
+    const made = new Map<string, BackupRow[]>();
+    for (const slug of ['mine', 'theirs']) {
+      const site = makeSite(w, slug);
+      const rows: BackupRow[] = [];
+      for (let i = 0; i < 4; i++) {
+        rows.push(await w.core.backup.create(site, 'scheduled', {}));
+        await new Promise((r) => setTimeout(r, 5));
+      }
+      made.set(slug, rows);
+    }
+    w.db.delete(backupCopies).run();
+    w.db.update(jobs).set({ status: 'succeeded' }).run();
+    for (const rows of made.values()) for (const row of rows) copyAt(w, row, dest);
+
+    // Its own: none on the server, and 1 remotely. The other site goes by Settings: 10 and 3.
+    w.deps.sites.setBackupSettings('mine', { onServer: 0, remoteCopies: 1 });
+    expect(await removeOnce(w, made.get('theirs')![0]!.id)).toBe(false);
+    for (const row of made.get('mine')!.slice(0, 3)) expect(await removeOnce(w, row.id)).toBe(true);
+    // Its newest leaves as well: its only copy is at a destination the panel prunes.
+    expect(await removeOnce(w, made.get('mine')![3]!.id)).toBe(true);
+    for (const row of made.get('theirs')!) await w.core.backup.removeLocalFiles(rowOf(w, row.id)!);
+
+    expect(await w.offsite.applyRetention()).toBe(3 + 1);
+    expect(copiesOf(w, made.get('mine')![3]!.id)).toHaveLength(1);
+    expect(made.get('theirs')!.map((row) => copiesOf(w, row.id).length)).toEqual([0, 1, 1, 1]);
   });
 
   it('queues the ones copied before the server kept none, one at a time per server, in a lane of their own', async () => {

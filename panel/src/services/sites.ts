@@ -3,7 +3,7 @@ import { and, asc, eq, inArray, isNotNull, or } from 'drizzle-orm';
 import type { BackupBeforeUpdates, JobType, SiteCacheBody, SiteCreateBody, SiteLimitsBody, SitePackageInput } from '../../shared/schemas.js';
 import { CACHE_RULE_GROUPS, cacheGroupInUse, cacheOffProblem, parseSiteCacheRules, withCacheRuleIds } from '../../shared/cacheRules.js';
 import { isBackupBeforeUpdates } from '../../shared/updateBackups.js';
-import type { SiteCacheDto, SiteDetail, SiteLimits, SiteSummary, SiteWpSummary } from '../../shared/types.js';
+import type { SiteCacheDto, SiteDetail, SiteLimits, SiteSummary, SiteWpSummary, OwnBackupSettingsDto } from '../../shared/types.js';
 import { appRoutes, jobs as jobsTable, moveCleanups, plugins, sites, type JobRow, type ServerRow, type SiteRow } from '../db/schema.js';
 import { badRequest, conflict, notFound } from '../lib/errors.js';
 import { generatePassword, generateSecret } from '../lib/crypto.js';
@@ -577,6 +577,55 @@ export class SitesService {
   }
 
   /**
+   * A site's own backup settings, as PUT /api/sites/:slug/backup-settings checked them: its schedule
+   * (a cron expression, 'off', or null for Settings'), the scheduled backups kept on its server, and
+   * the copies kept remotely ('none' = not copied). Only what `patch` names changes. Not a job: the
+   * scheduler and the housekeeping read them as they go. Off keeps a schedule of its own for when it
+   * is on again; none keeps the remote count. Existing copies are kept either way.
+   */
+  setBackupSettings(slug: string, patch: { schedule?: string | 'off' | null; onServer?: number | null; remoteCopies?: number | 'none' | null }): SiteRow {
+    const site = this.bySlug(slug, { kinds: 'any' });
+    const set: Partial<typeof sites.$inferInsert> = { updatedAt: Date.now() };
+    if (patch.schedule === 'off') set.backupsEnabled = 0;
+    else if (patch.schedule !== undefined) Object.assign(set, { backupsEnabled: 1, backupCron: patch.schedule });
+    if (patch.onServer !== undefined) set.backupRetention = patch.onServer;
+    if (patch.remoteCopies === 'none') set.offsiteEnabled = 0;
+    else if (patch.remoteCopies !== undefined) Object.assign(set, { offsiteEnabled: 1, remoteBackupRetention: patch.remoteCopies });
+    return this.db.update(sites).set(set).where(eq(sites.id, site.id)).returning().get();
+  }
+
+  /** The sites with backup settings of their own, schedule and counts, by name: what Settings -> Backups lists. */
+  ownBackupSettings(): OwnBackupSettingsDto[] {
+    return this.db
+      .select({
+        slug: sites.slug,
+        backupsEnabled: sites.backupsEnabled,
+        backupCron: sites.backupCron,
+        backupRetention: sites.backupRetention,
+        remoteBackupRetention: sites.remoteBackupRetention,
+        offsiteEnabled: sites.offsiteEnabled,
+      })
+      .from(sites)
+      .where(
+        or(
+          eq(sites.backupsEnabled, 0),
+          isNotNull(sites.backupCron),
+          isNotNull(sites.backupRetention),
+          isNotNull(sites.remoteBackupRetention),
+          eq(sites.offsiteEnabled, 0),
+        ),
+      )
+      .orderBy(asc(sites.slug))
+      .all()
+      .map((s) => ({
+        slug: s.slug,
+        schedule: s.backupsEnabled === 0 ? 'off' : s.backupCron,
+        onServer: s.backupRetention,
+        remoteCopies: s.offsiteEnabled === 0 ? 'none' : s.remoteBackupRetention,
+      }));
+  }
+
+  /**
    * Take one site in or out of the offsite copies. Existing copies are kept: switching this
    * off means "stop sending new ones", not "delete what is already in the bucket".
    */
@@ -717,6 +766,9 @@ export class SitesService {
       url: `${siteScheme(this.s.config.tlsMode)}://${summary.primaryDomain}`,
       keepDevAlias: site.keepDevAlias === 1,
       backupsEnabled: site.backupsEnabled === 1,
+      backupCron: site.backupCron,
+      backupRetention: site.backupRetention,
+      remoteBackupRetention: site.remoteBackupRetention,
       offsiteEnabled: site.offsiteEnabled === 1,
       mailSuspended: site.mailSuspendedAt
         ? { since: site.mailSuspendedAt, reason: site.mailSuspendReason ?? 'Outbound mail suspended' }
@@ -904,6 +956,9 @@ export class SitesService {
       url: summary.external?.home ?? `https://${summary.primaryDomain}`,
       keepDevAlias: false,
       backupsEnabled: site.backupsEnabled === 1,
+      backupCron: site.backupCron,
+      backupRetention: site.backupRetention,
+      remoteBackupRetention: site.remoteBackupRetention,
       offsiteEnabled: site.offsiteEnabled === 1,
       mailSuspended: null,
       pendingMoveCleanup: null,

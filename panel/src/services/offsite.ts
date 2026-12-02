@@ -40,6 +40,7 @@ import { shellQuote } from '../servers/sshExec.js';
 import type { ServerHandle, ServerRegistry } from '../servers/registry.js';
 import type { JobWorker } from '../jobs/worker.js';
 import { EXPIRING_BACKUP_TYPES, PRUNED_BACKUP_TYPES, type BackupService, type LogFn } from './backup.js';
+import { anyLeavesServer, countsForBackup, countsForSlug } from './backupPolicy.js';
 import type { SettingsService } from './settings.js';
 import type { MailService } from './mail.js';
 import type { Logger } from './index.js';
@@ -196,20 +197,18 @@ export interface DestinationInput {
 }
 
 /**
- * How long remote copies are kept (OffsiteService.applyRetention). retention() gives getters, read
- * as each site and each copy is reached: a setting changed while the run is going counts from the
- * next one on.
+ * How long remote copies are kept (OffsiteService.applyRetention). retention() reads it as each site
+ * and each copy is reached: a setting changed while the run is going counts from the next one on.
  */
 export interface RemoteRetention {
-  /** Scheduled backups and panel snapshots kept per site; 0 = every one. */
-  readonly count: number;
   /**
-   * True when `count` is the server's (Settings leaves it empty): the copies of a site's newest
-   * `count` backups stay, as the server ranks them. False: each destination keeps its own newest
-   * `count` copies of the site, so one that missed backups - paused, or failing - keeps as many
-   * recovery points as the others, as each destination's own count did before.
+   * A slug's scheduled backups and panel snapshots kept, its own count or Settings'
+   * (services/backupPolicy.ts); 0 = every one. `isServers`: the count is the server's ("as on the
+   * server"), and the copies of the site's newest `count` backups stay, as the server ranks them.
+   * Otherwise each destination keeps its own newest `count` copies of the site, so one that missed
+   * backups - paused, or failing - keeps as many recovery points as the others.
    */
-  readonly countIsServers: boolean;
+  countFor(slug: string): { count: number; isServers: boolean };
   /** After how many days this backup's copies go; 0 = not by age. */
   daysFor(backup: BackupRow): number;
   /** The shortest period daysFor gives any backup, above 0; Infinity when none goes by age. */
@@ -835,7 +834,7 @@ export class OffsiteService {
     // leave the server once copied (none kept there, backup.retention 0): a size alone vouches for
     // neither. The panel's snapshots too, as they leave once a newer one is there.
     ctx.info('Verifying the uploaded copy…');
-    const strict = there || this.settings.backupsLeaveServer();
+    const strict = there || countsForBackup(this.db, this.settings, backup).server === 0;
     try {
       await this.verifyCopy(backup, dest, copy.remotePath, ctx, strict);
     } catch (err) {
@@ -1135,26 +1134,25 @@ export class OffsiteService {
   // ------------------------------------------------------------------ retention
 
   /**
-   * The remote retention Settings -> Backups sets: the remote copies' own values, or the server's
-   * where they are left empty - its count, and each backup's own keep period
+   * The remote retention: each site's own count or Settings' (services/backupPolicy.ts), the remote
+   * copies' keep period in Settings, or the server's where it is left empty - each backup's own
    * (BackupService.keepDaysOf).
    */
   retention(): RemoteRetention {
     const { settings, backup, db } = this;
-    const own = (key: 'remoteBackupRetention' | 'remoteBackupKeepDays'): number | null => settings.get(key) ?? null;
+    const own = (key: 'remoteBackupKeepDays'): number | null => settings.get(key) ?? null;
     const server = {
       get sites() {
         return settings.get('backupKeepDays') || 0;
       },
     };
     return {
-      // With none kept on the server, the remote count has to be set (PUT /api/settings); were it
-      // left as on the server anyway, it would be 0, which keeps every copy.
-      get count() {
-        return own('remoteBackupRetention') ?? settings.backupCountOnServer();
-      },
-      get countIsServers() {
-        return own('remoteBackupRetention') === null;
+      // A site that keeps none on the server has a remote count of its own or Settings' (refused
+      // otherwise, PUT /api/settings and the site's); were it "as on the server" anyway, it would be
+      // 0, which keeps every copy. A site that copies none now keeps the copies it has by its count.
+      countFor(slug: string) {
+        const counts = countsForSlug(db, settings, slug);
+        return { count: counts.remote, isServers: counts.remoteIsServers };
       },
       daysFor(row: BackupRow) {
         return own('remoteBackupKeepDays') ?? backup.keepDaysOf(row, server);
@@ -1207,7 +1205,7 @@ export class OffsiteService {
     for (const slug of slugs) {
       // Read for each site as it is reached, like the server's prune: a setting changed or a
       // deletion queued while the sites before it were pruned counts too.
-      const keep = policy.count;
+      const { count: keep, isServers } = policy.countFor(slug);
       if (keep <= 0) continue;
       const away = this.backup.goingAway();
       // Oldest first, newest last: the ranking of the copies here, when that is what the count is of.
@@ -1226,7 +1224,7 @@ export class OffsiteService {
         )
         .orderBy(asc(backups.createdAt), asc(backups.id))
         .all();
-      const ranked = policy.countIsServers
+      const ranked = isServers
         ? this.backup.prunedRanking(slug, away).map((b) => b.id)
         : copies.map((c) => c.backupId).filter((id) => !away.has(id)).reverse();
       const staying = new Set(ranked.slice(0, keep));
@@ -1322,9 +1320,9 @@ export class OffsiteService {
    * destinations whose provider deletes on a schedule the panel cannot see.
    */
   private mayLeaveServer(backupId: number, except: readonly number[] = []): { row: BackupRow; lasting: BackupCopyRow[] } | null {
-    if (!this.settings.backupsLeaveServer()) return null;
     const row = this.db.select().from(backups).where(eq(backups.id, backupId)).get();
     if (!row || row.status !== 'complete' || row.filesPresent === 0) return null;
+    if (countsForBackup(this.db, this.settings, row).server !== 0) return null;
     if (row.type === 'panel' && this.backup.isNewestOfItsSite(row, this.backup.goingAway())) return null;
     if (this.backup.isHeld(row)) return null; // for a person to compare it with its copy
     const copies = this.copiesOf(row.id);
@@ -1483,7 +1481,7 @@ export class OffsiteService {
    * fetches of the server's offsite lane never wait behind them.
    */
   private enqueueLeaving(doomed: ReadonlyMap<number, unknown>): number {
-    if (!this.worker || !this.settings.backupsLeaveServer()) return 0;
+    if (!this.worker || !anyLeavesServer(this.db, this.settings)) return 0;
     const copied = sql`exists (select 1 from ${backupCopies} where ${backupCopies.backupId} = ${backups.id})`;
     const undone = sql`exists (select 1 from ${backupCopies} where ${backupCopies.backupId} = ${backups.id} and ${backupCopies.status} <> 'complete')`;
     const candidates = this.db

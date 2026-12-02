@@ -71,15 +71,34 @@ restore, at a move or on import. It is off until you set it, for every site or f
 nightly housekeeping then deletes the ones older than that, but never a site's newest.
 [Delete old backups](/docs/backups/delete-old/) shows how, and how to delete old ones now.
 
+## Give one site settings of its own
+
+<Since v="0.6.0" /> A site's **Backups** tab has the backup settings for that site alone. Each one
+starts on the choice marked **(default)**, which follows **Settings → Backups**. Pick another to
+give the site its own:
+
+| Setting | Choices |
+|---|---|
+| **Schedule** | The default, **Off**, or **Custom**: a schedule of its own, such as hourly or weekly |
+| **Kept on this server** | The default, or **Custom**: how many scheduled backups stay. 0 keeps none once copied |
+| **Kept remotely** | The default, **None, not copied**, or **Custom**: how many copies stay at each destination. 0 keeps every one |
+| **Delete update and restore backups after** | The default, **Never**, or **Custom** days |
+| **Back up before updates** | The default, **Always**, **Ask each time** or **Never** |
+
+**Settings → Backups** lists the sites that have their own. The panel refuses settings that would
+keep a site's backups nowhere: 0 on the server needs a remote destination, copies, and a number of
+them.
+
 ## When backups are taken
 
 **Schedule (cron)** in **Settings → Backups** sets the scheduled run, every day at 03:00 by default,
 on the panel server's clock. Each run backs up every running site and every connected
-[site hosted elsewhere](/docs/sites/external/), then the panel's own database.
-To leave one site out of that run, switch off **Include this site in the periodic backups** on its
-**Backups** tab. Every other kind is still taken for it.
+[site hosted elsewhere](/docs/sites/external/), then the panel's own database. A site with a
+**Schedule** of its own on its **Backups** tab is backed up on that one instead, and a site whose
+**Schedule** is **Off** has no scheduled backups. Every other kind is still taken for it.
 
-Pausing **Scheduled backups** under **Automations → Schedules** stops the run for every site.
+Pausing **Scheduled backups** under **Automations → Schedules** stops the run for every site, the
+sites' own schedules included. Nothing that fell due meanwhile is caught up after it is resumed.
 Before any backup starts, the panel checks for free space of one and a half times the site's size,
 and the backup fails without it.
 

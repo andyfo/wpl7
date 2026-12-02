@@ -310,8 +310,19 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
       },
       {
         method: 'PUT',
+        path: '/api/sites/:slug/backup-settings',
+        summary: 'Set this site\'s own backup schedule and counts, or put each back on Settings',
+        input:
+          '{schedule?: cron | "off" | null, onServer?: number | null, remoteCopies?: number | "none" | null} - null = Settings; onServer 0 = none on the server, once copied; remoteCopies 0 = every one, "none" = not copied. Refused (400) where the backups would be kept nowhere: onServer 0 needs a destination, its copies and a remote number',
+        returns: 'SiteDetail (sync)',
+        danger: true,
+        level: 'full',
+        levelReason: 'Fewer backups, or none on schedule, removes a safety net',
+      },
+      {
+        method: 'PUT',
         path: '/api/sites/:slug/backups-enabled',
-        summary: 'Include or exclude this site from the scheduled backup run',
+        summary: 'Switch this site\'s backup schedule off, or back on (PUT backup-settings with schedule does the same)',
         input: '{enabled}',
         returns: 'SiteDetail (sync)',
         danger: true,
@@ -321,7 +332,7 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
       {
         method: 'PUT',
         path: '/api/sites/:slug/offsite-enabled',
-        summary: 'Stop or resume copying this site\'s backups offsite',
+        summary: 'Stop or resume copying this site\'s backups offsite (PUT backup-settings with remoteCopies does the same)',
         input: '{enabled}',
         returns: 'SiteDetail (sync)',
         danger: true,
@@ -2378,7 +2389,7 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
         path: '/api/settings',
         summary: 'Every panel setting',
         returns:
-          '{settings, ownBackupKeepDays: [{slug, days}], ownBackupBeforeUpdates: [{slug, value}], ownSiteLimits: [{slug, cpuLimit, memoryLimitMb, pidsLimit}]} - the sites with a keep period, a backup-before-updates setting, or container limits of their own (null = Settings\')',
+          '{settings, ownBackupKeepDays: [{slug, days}], ownBackupSettings: [{slug, schedule, onServer, remoteCopies}], ownBackupBeforeUpdates: [{slug, value}], ownSiteLimits: [{slug, cpuLimit, memoryLimitMb, pidsLimit}]} - the sites with a keep period, a backup schedule or counts, a backup-before-updates setting, or container limits of their own (null = Settings\')',
         level: 'read',
       },
       {

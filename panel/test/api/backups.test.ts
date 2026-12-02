@@ -631,3 +631,83 @@ describe('GET /api/backups/:id/download while its files are being removed', () =
     expect(ctx.world.core.backup.isLosingFiles(row.id)).toBe(false);
   });
 });
+
+describe("PUT /api/sites/:slug/backup-settings: a site's own backup settings", () => {
+  const bucket = (ctx: Awaited<ReturnType<typeof authedApp>>) =>
+    ctx.world.offsite.create({
+      name: 'bucket',
+      provider: 's3',
+      config: { accessKeyId: 'AKIA', region: 'eu-central-1', bucket: 'b', prefix: 'p' },
+      secrets: { secretAccessKey: 'sekrit' },
+    });
+
+  it('sets its schedule, its counts and no remote copies, and puts each back on Settings with null', async () => {
+    const ctx = await authedApp();
+    addSite(ctx.world, 'alpha');
+    const put = (payload: unknown) => ctx.app.inject({ method: 'PUT', url: '/api/sites/alpha/backup-settings', headers: ctx.headers, payload });
+    const own = { backupsEnabled: true, backupCron: null, backupRetention: null, remoteBackupRetention: null, offsiteEnabled: true };
+    expect((await ctx.app.inject({ method: 'GET', url: '/api/sites/alpha', headers: ctx.headers })).json()).toMatchObject(own);
+
+    let res = await put({ schedule: '0 * * * *', onServer: 2, remoteCopies: 30 });
+    expect(res.statusCode, res.body).toBe(200);
+    expect(res.json()).toMatchObject({ backupsEnabled: true, backupCron: '0 * * * *', backupRetention: 2, remoteBackupRetention: 30, offsiteEnabled: true });
+    const listed = (await ctx.app.inject({ method: 'GET', url: '/api/settings', headers: ctx.headers })).json().ownBackupSettings;
+    expect(listed).toEqual([{ slug: 'alpha', schedule: '0 * * * *', onServer: 2, remoteCopies: 30 }]);
+    // Off keeps its schedule for when it is on again, and none keeps its count.
+    res = await put({ schedule: 'off', remoteCopies: 'none' });
+    expect(res.json()).toMatchObject({ backupsEnabled: false, backupCron: '0 * * * *', offsiteEnabled: false, remoteBackupRetention: 30 });
+    res = await put({ schedule: null, onServer: null, remoteCopies: null });
+    expect(res.json()).toMatchObject(own);
+    // A schedule croner cannot run, or one whose runs come closer than five minutes, is refused.
+    for (const schedule of ['not a cron', '* * * * *']) expect((await put({ schedule })).statusCode, schedule).toBe(400);
+    for (const payload of [{ onServer: -1 }, { onServer: 366 }, { remoteCopies: 'some' }, { remoteCopies: 10_001 }, { other: 1 }]) {
+      expect((await put(payload)).statusCode, JSON.stringify(payload)).toBe(400);
+    }
+  });
+
+  it('refuses what cannot be kept: none on the server needs a destination, its copies and a number of them', async () => {
+    const ctx = await authedApp();
+    addSite(ctx.world, 'alpha');
+    const put = (payload: unknown) => ctx.app.inject({ method: 'PUT', url: '/api/sites/alpha/backup-settings', headers: ctx.headers, payload });
+    const refused = async (payload: unknown, why: RegExp) => {
+      const res = await put(payload);
+      expect(res.statusCode, JSON.stringify(payload)).toBe(400);
+      expect(res.body).toMatch(why);
+    };
+    await refused({ onServer: 0, remoteCopies: 5 }, /needs a remote destination/);
+    const dest = bucket(ctx);
+    // Settings' remote count is "as on the server", which would be none too.
+    await refused({ onServer: 0 }, /the remote copies need a number/);
+    expect((await put({ onServer: 0, remoteCopies: 5 })).statusCode).toBe(200);
+    await refused({ remoteCopies: 'none' }, /not copied, so it needs a count on the server/);
+    await refused({ remoteCopies: null }, /the remote copies need a number/);
+    // The old switch goes the same way.
+    const off = await ctx.app.inject({ method: 'PUT', url: '/api/sites/alpha/offsite-enabled', headers: ctx.headers, payload: { enabled: false } });
+    expect(off.statusCode).toBe(400);
+    // A destination removed since blocks no other change.
+    ctx.world.db.delete(backupDestinations).where(eq(backupDestinations.id, dest.id)).run();
+    expect((await put({ schedule: '0 4 * * *' })).statusCode).toBe(200);
+  });
+
+  it("refuses Settings' defaults that a site's own settings could not keep", async () => {
+    const ctx = await authedApp();
+    addSite(ctx.world, 'alpha');
+    addSite(ctx.world, 'beta');
+    bucket(ctx);
+    const settings = (payload: unknown) => ctx.app.inject({ method: 'PUT', url: '/api/settings', headers: ctx.headers, payload });
+    const put = (slug: string, payload: unknown) =>
+      ctx.app.inject({ method: 'PUT', url: `/api/sites/${slug}/backup-settings`, headers: ctx.headers, payload });
+    expect((await put('alpha', { remoteCopies: 'none' })).statusCode).toBe(200);
+    expect((await put('beta', { onServer: 0, remoteCopies: 7 })).statusCode).toBe(200);
+
+    // 0 by default would leave alpha's backups nowhere: they are not copied.
+    const res = await settings({ backupRetention: 0, remoteBackupRetention: 5 });
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toMatch(/alpha: its backups are not copied/);
+    expect((await put('alpha', { onServer: 3 })).statusCode).toBe(200);
+    expect((await settings({ backupRetention: 0, remoteBackupRetention: 5 })).statusCode).toBe(200);
+    // Beta's count is its own, so it keeps a number whatever Settings' remote count is.
+    expect((await settings({ backupRetention: 4, remoteBackupRetention: null })).statusCode).toBe(200);
+    expect((await put('beta', { remoteCopies: null })).statusCode).toBe(400);
+  });
+});

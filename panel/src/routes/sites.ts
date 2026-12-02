@@ -7,6 +7,8 @@ import {
   backupBeforeUpdatesBody,
   backupKeepDaysBody,
   backupsEnabledBody,
+  siteBackupSettingsBody,
+  type SiteBackupSettingsBody,
   domainsUpdateBody,
   offsiteEnabledBody,
   goLiveBody,
@@ -24,7 +26,9 @@ import {
   siteWebRootBody,
 } from '../../shared/schemas.js';
 import { moveCleanups } from '../db/schema.js';
-import { conflict, notFound } from '../lib/errors.js';
+import { badRequest, conflict, notFound } from '../lib/errors.js';
+import { countsOf, countsProblem } from '../services/backupPolicy.js';
+import { customCronProblem } from '../services/schedules.js';
 import { jobToDto, seesCommands, viewerOf } from '../lib/dto.js';
 import { requireAccess } from '../plugins/auth.js';
 import { checkSiteUrl, clearSiteCaches, siteContainerStack } from '../services/siteCaches.js';
@@ -184,12 +188,47 @@ export function registerSiteRoutes(app: FastifyInstance, deps: AppDeps): void {
     return reply.status(202).header('location', `/api/jobs/${job.id}`).send({ job: jobToDto(job, viewerOf(req)) });
   });
 
-  /** Take one site in or out of the scheduled backup run (`backup.cron`). */
+  /**
+   * A site's own backup settings, checked: a schedule croner can run, and counts that can be kept -
+   * none on the server needs its copies, and a number of them (services/backupPolicy.ts). Counts are
+   * only asked when one changes, so a destination removed since blocks no other change.
+   */
+  const applyBackupSettings = (slug: string, body: SiteBackupSettingsBody) => {
+    const site = deps.sites.bySlug(slug, { kinds: 'any' });
+    if (body.schedule !== undefined && body.schedule !== null && body.schedule !== 'off') {
+      const problem = customCronProblem(body.schedule);
+      if (problem) throw badRequest(`schedule: ${problem}`);
+    }
+    if (body.onServer !== undefined || body.remoteCopies !== undefined) {
+      const own = {
+        backupRetention: body.onServer !== undefined ? body.onServer : site.backupRetention,
+        remoteBackupRetention: body.remoteCopies !== undefined && body.remoteCopies !== 'none' ? body.remoteCopies : site.remoteBackupRetention,
+        offsiteEnabled: body.remoteCopies === undefined ? site.offsiteEnabled : body.remoteCopies === 'none' ? 0 : 1,
+      };
+      const problem = countsProblem(countsOf(deps.settings, own), deps.offsite.anyConfigured());
+      if (problem) throw badRequest(`${site.slug}: ${problem}`);
+    }
+    deps.sites.setBackupSettings(slug, body);
+    // Copies switched back on: its backups that are still on the server are copied now.
+    if (body.remoteCopies !== undefined && body.remoteCopies !== 'none') deps.offsite.kick();
+  };
+
+  r.put(
+    '/api/sites/:slug/backup-settings',
+    { schema: { params: slugParams, body: siteBackupSettingsBody } },
+    async (req, reply) => {
+      applyBackupSettings(req.params.slug, req.body);
+      return reply.send(await deps.sites.detail(req.params.slug));
+    },
+  );
+
+  /** Take one site in or out of the scheduled backups: `schedule` 'off', or back on its own or Settings'. */
   r.put(
     '/api/sites/:slug/backups-enabled',
     { schema: { params: slugParams, body: backupsEnabledBody } },
     async (req, reply) => {
-      deps.sites.setBackupsEnabled(req.params.slug, req.body.enabled);
+      const site = deps.sites.bySlug(req.params.slug, { kinds: 'any' });
+      applyBackupSettings(req.params.slug, { schedule: req.body.enabled ? site.backupCron : 'off' });
       return reply.send(await deps.sites.detail(req.params.slug));
     },
   );
@@ -273,8 +312,9 @@ export function registerSiteRoutes(app: FastifyInstance, deps: AppDeps): void {
     '/api/sites/:slug/offsite-enabled',
     { schema: { params: slugParams, body: offsiteEnabledBody } },
     async (req, reply) => {
-      deps.sites.setOffsiteEnabled(req.params.slug, req.body.enabled);
-      if (req.body.enabled) deps.offsite.kick();
+      // `remoteCopies` 'none', or back on its own count or Settings'.
+      const site = deps.sites.bySlug(req.params.slug, { kinds: 'any' });
+      applyBackupSettings(req.params.slug, { remoteCopies: req.body.enabled ? site.remoteBackupRetention : 'none' });
       return reply.send(await deps.sites.detail(req.params.slug));
     },
   );

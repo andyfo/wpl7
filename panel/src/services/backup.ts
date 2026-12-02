@@ -814,29 +814,31 @@ export class BackupService {
   }
 
   /**
-   * Apply the count to scheduled backups and panel snapshots: each site's newest `serverCount` stay
-   * on their server, and so do the panel's. The other kinds are left to `expire` and to whoever
-   * deletes them.
+   * Apply the count to scheduled backups and panel snapshots: each site's newest `server` stay on
+   * their server, and so do the panel's. The counts are each slug's (`counts`: the site's own, or
+   * Settings' - services/backupPolicy.ts), or one `serverCount` and `remoteCount` for all. The other
+   * kinds are left to `expire` and to whoever deletes them.
    *
    * Local retention never destroys the last copy of anything: a backup that already exists
    * at an offsite destination gives up its local files and stays listed as offsite-only,
    * so a short local retention next to a long offsite one is a sensible thing to configure
    * rather than a way to lose last month.
    *
-   * With none kept on the server (`serverCount` 0), backups leave it once copied, after a copy has
+   * With none kept on the server (`server` 0), backups leave it once copied, after a copy has
    * compared (OffsiteService.removeLocalOnceCopied), but the panel's newest snapshot, which
-   * recovering the panel by hand starts from. The count here is then the remote one
-   * (`remoteCount`, 0 = every one), and only for what no copy was made of: it stays until it is past
-   * the count, then goes. One with a copy leaves through the compare whatever its place: the copy
-   * is what it is left with, and the remote count can keep a copy the server's ranking is past.
+   * recovering the panel by hand starts from. The count here is then the remote one (`remote`,
+   * 0 = every one), and only for what no copy was made of: it stays until it is past the count, then
+   * goes. One with a copy leaves through the compare whatever its place: the copy is what it is
+   * left with, and the remote count can keep a copy the server's ranking is past.
    *
    * A failed one holds nothing: it goes once that many newer ones are there, failed or not.
    */
   async prune(
-    serverCount: number,
+    counts: number | ((slug: string) => { server: number; remote: number }),
     remoteCount = 0,
     opts: { checkCanceled?: () => void } = {},
   ): Promise<{ deleted: number; offsiteOnly: number }> {
+    const countsOf = typeof counts === 'number' ? () => ({ server: counts, remote: remoteCount }) : counts;
     const out = { deleted: 0, offsiteOnly: 0 };
     const tally = (done: 'deleted' | 'offsiteOnly' | null) => {
       if (done) out[done]++;
@@ -847,14 +849,16 @@ export class BackupService {
       .orderBy(asc(backups.siteSlug))
       .all()
       .map((r) => r.slug);
-    const keep = serverCount > 0 ? serverCount : remoteCount > 0 ? remoteCount : Infinity;
     for (const slug of slugs) {
       // Read for each site as it is reached: a deletion queued while the sites before it were
-      // pruned counts too. The ones it names are its to remove, and not among the newest N.
+      // pruned counts too, and so does a count changed meanwhile. The ones a deletion names are
+      // its to remove, and not among the newest N.
+      const { server, remote } = countsOf(slug);
+      const keep = server > 0 ? server : remote > 0 ? remote : Infinity;
       const rows = this.prunedRanking(slug, this.goingAway());
       for (const row of rows.slice(keep)) {
         opts.checkCanceled?.();
-        tally(await this.retire(row, { uncopiedOnly: serverCount === 0 }));
+        tally(await this.retire(row, { uncopiedOnly: server === 0 }));
       }
       for (const row of this.failedPast(slug, keep)) {
         opts.checkCanceled?.();
@@ -908,12 +912,12 @@ export class BackupService {
    *
    * Like `prune`, this is local retention: a backup with a complete offsite copy only gives up
    * its files here, and its copies follow the remote retention (OffsiteService.applyRetention).
-   * `uncopiedOnly`, with none kept on the server: one with a copy is left to leave through the
-   * compare (OffsiteService.removeLocalOnceCopied), as `prune` leaves it.
+   * `uncopiedOnly`, for a backup whose site keeps none on the server: one with a copy is left to
+   * leave through the compare (OffsiteService.removeLocalOnceCopied), as `prune` leaves it.
    */
   async expire(
     keep: KeepDays,
-    opts: { now?: number; checkCanceled?: () => void; uncopiedOnly?: boolean } = {},
+    opts: { now?: number; checkCanceled?: () => void; uncopiedOnly?: boolean | ((row: BackupRow) => boolean) } = {},
   ): Promise<{ deleted: number; offsiteOnly: number }> {
     const now = opts.now ?? Date.now();
     const out = { deleted: 0, offsiteOnly: 0 };
@@ -949,7 +953,8 @@ export class BackupService {
       opts.checkCanceled?.();
       const days = daysFor(row);
       if (days <= 0 || row.createdAt >= now - days * DAY_MS) continue;
-      const done = await this.retire(row, { uncopiedOnly: opts.uncopiedOnly });
+      const uncopiedOnly = typeof opts.uncopiedOnly === 'function' ? opts.uncopiedOnly(row) : opts.uncopiedOnly;
+      const done = await this.retire(row, { uncopiedOnly });
       if (done) out[done]++;
     }
     return out;

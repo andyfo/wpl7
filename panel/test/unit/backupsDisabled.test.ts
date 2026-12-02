@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Cron } from 'croner';
 import { eq } from 'drizzle-orm';
 import { jobs, sites } from '../../src/db/schema.js';
@@ -143,5 +143,74 @@ describe('per-site backup schedule', () => {
     const [a, b] = new Cron(cadence.cron!, { paused: true }).nextRuns(2);
     expect(b!.getTime() - a!.getTime()).toBe(3600_000);
     schedulers.stop();
+  });
+});
+
+describe("a site's own backup schedule", () => {
+  it('backs a site up on its own schedule, not on the one in Settings, and never with its schedule off', async () => {
+    const w = await makeWorld();
+    addRunningSite(w, 'nightly');
+    addRunningSite(w, 'hourly');
+    addRunningSite(w, 'never');
+    w.deps.sites.setBackupSettings('hourly', { schedule: '0 * * * *' });
+    w.deps.sites.setBackupSettings('never', { schedule: 'off' });
+    const sched = w.deps.schedulers;
+    const panelSnapshots = () => w.db.select().from(jobs).where(eq(jobs.type, 'panel.snapshot')).all();
+
+    // The schedule in Settings fires: the sites that follow it, then the panel's snapshot.
+    await runBackupCron(w);
+    expect(scheduledFor(w, 'nightly')).toHaveLength(1);
+    expect(scheduledFor(w, 'hourly')).toHaveLength(0);
+    expect(scheduledFor(w, 'never')).toHaveLength(0);
+    expect(panelSnapshots()).toHaveLength(1);
+    w.db.delete(jobs).run();
+
+    // Every minute the sites' own schedules are looked at: what fell due since the last look.
+    const hour = new Date(Date.now() + 120_000);
+    hour.setMinutes(60, 0, 0);
+    const top = hour.getTime();
+    await sched.lookAtOwnBackupSchedules(top - 30_000);
+    expect(scheduledFor(w, 'hourly')).toHaveLength(0);
+    await sched.lookAtOwnBackupSchedules(top + 30_000);
+    expect(scheduledFor(w, 'hourly')).toHaveLength(1);
+    expect(scheduledFor(w, 'nightly')).toHaveLength(0);
+    expect(panelSnapshots()).toHaveLength(0);
+    w.db.delete(jobs).run();
+
+    // Paused, the looks go on and take nothing; resumed, nothing that fell due meanwhile is caught up.
+    sched.update('backups', { enabled: false });
+    await sched.lookAtOwnBackupSchedules(top + 3600_000 + 30_000);
+    sched.update('backups', { enabled: true });
+    await sched.lookAtOwnBackupSchedules(top + 3600_000 + 60_000);
+    expect(scheduledFor(w, 'hourly')).toHaveLength(0);
+
+    // Run now takes every site whose schedule is not off, whatever its schedule, and the panel.
+    await sched.runNow('backups', 'full');
+    expect(scheduledFor(w, 'nightly')).toHaveLength(1);
+    expect(scheduledFor(w, 'hourly')).toHaveLength(1);
+    expect(scheduledFor(w, 'never')).toHaveLength(0);
+    expect(panelSnapshots()).toHaveLength(1);
+  });
+
+  it("says on the Schedules page how many sites have their own, and runs next at the soonest", async () => {
+    const w = await makeWorld();
+    addRunningSite(w, 'nightly');
+    addRunningSite(w, 'hourly');
+    w.deps.settings.set('backupCron', '0 3 * * *');
+    w.deps.sites.setBackupSettings('hourly', { schedule: '0 * * * *' });
+    const schedulers = new Schedulers(w.core, w.worker);
+    // Armed, as a next run is only given then, with nothing run meanwhile.
+    vi.spyOn(schedulers, 'run').mockResolvedValue(null);
+    vi.spyOn(schedulers, 'runDueCustom').mockResolvedValue();
+    try {
+      schedulers.scheduleBackups('0 3 * * *');
+      schedulers.start();
+      const dto = schedulers.get('backups');
+      expect(dto.cadence.text).toBe('At 03:00, every day. 1 site with a schedule of its own.');
+      expect(dto.nextRunAt).toBe(new Cron('0 * * * *', { paused: true }).nextRun()!.getTime());
+    } finally {
+      schedulers.stop();
+      vi.restoreAllMocks();
+    }
   });
 });

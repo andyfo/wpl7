@@ -185,9 +185,15 @@ export interface SiteDetail extends SiteSummary {
   containerState: 'running' | 'created' | 'exited' | 'missing' | 'unknown';
   url: string;
   keepDevAlias: boolean;
-  /** False = the scheduled backup run skips this site; every other kind still runs. */
+  /** False = the site's schedule is off: no scheduled backup runs for it; every other kind still does. */
   backupsEnabled: boolean;
-  /** False = this site's backups are never copied to an offsite destination. */
+  /** The site's own backup schedule, a cron expression; null = Settings -> Backups'. */
+  backupCron: string | null;
+  /** Scheduled backups it keeps on its server; 0 = none, each leaves once copied; null = Settings'. */
+  backupRetention: number | null;
+  /** Copies of its backups kept at each remote destination; 0 = every one; null = Settings'. */
+  remoteBackupRetention: number | null;
+  /** False = this site's backups are not copied to the remote destinations: its remote copies are none. */
   offsiteEnabled: boolean;
   /** Set when the relay is refusing this site's outbound mail (abuse guard or an operator). */
   mailSuspended: { since: number; reason: string } | null;
@@ -1770,6 +1776,17 @@ export interface MailOverviewDto {
   mode: 'smarthost' | 'direct';
 }
 
+/** A site's backup settings of its own, as Settings -> Backups lists them; null = Settings'. */
+export interface OwnBackupSettingsDto {
+  slug: string;
+  /** Its schedule: a cron expression, or 'off'. */
+  schedule: string | 'off' | null;
+  /** Scheduled backups kept on its server; 0 = none, once copied. */
+  onServer: number | null;
+  /** Copies kept at each remote destination; 0 = every one; 'none' = not copied. */
+  remoteCopies: number | 'none' | null;
+}
+
 export interface MetaDto {
   phpVersions: string[];
   defaultPhpVersion: string;
@@ -1801,8 +1818,10 @@ export interface MetaDto {
    * import are deleted, unless a site sets its own; 0 = never.
    */
   backupKeepDays: number;
-  /** How many scheduled backups each site keeps on its server, whatever their age. 0 = none: a backup leaves once copied. */
+  /** How many scheduled backups each site keeps on its server, whatever their age, unless it says otherwise. 0 = none: a backup leaves once copied. */
   backupRetention: number;
+  /** How many copies of each site's scheduled backups each remote destination keeps, unless it says otherwise; 0 = every one; null = as on the server. */
+  remoteBackupRetention: number | null;
   /** The kinds of backup the destinations not paused copy, all of them together. */
   offsiteCopyTypes: BackupType[];
   /**

@@ -1801,6 +1801,22 @@ export const backupsEnabledBody = z
   })
   .strict();
 
+/**
+ * A site's own backup settings, any of them; each null puts it back on Settings -> Backups. What
+ * cannot be kept is refused: none on the server needs its copies, and a number of them.
+ */
+export const siteBackupSettingsBody = z
+  .object({
+    /** When its scheduled backups run: a cron expression, 'off' for never, null = Settings' schedule. */
+    schedule: z.union([z.literal('off'), z.string().min(9).max(100)]).nullable().optional(),
+    /** Scheduled backups kept on its server, the newest; 0 = none, each leaves once copied. */
+    onServer: z.number().int().min(0).max(MAX_BACKUP_RETENTION).nullable().optional(),
+    /** Their copies kept at each remote destination; 0 = every one; 'none' = its backups are not copied. */
+    remoteCopies: z.union([z.literal('none'), z.number().int().min(0).max(MAX_REMOTE_BACKUP_RETENTION)]).nullable().optional(),
+  })
+  .strict();
+export type SiteBackupSettingsBody = z.infer<typeof siteBackupSettingsBody>;
+
 export const backupKeepDaysBody = z
   .object({
     /**
