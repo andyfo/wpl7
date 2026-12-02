@@ -122,6 +122,45 @@ export interface ConnectClientOptions extends PluginClientOptions {
   privateKey: string;
 }
 
+/** WP-CLI's global flags that WPL7 Connect refuses: the command does not run (section 6, run). */
+const REFUSED_FLAGS = ['path', 'url', 'ssh', 'http', 'skip-plugins', 'skip-themes', 'skip-packages', 'require', 'exec', 'context', 'prompt'];
+/** WP-CLI's global flags that change only how WP-CLI itself talks: dropped. */
+const DROPPED_FLAGS = ['quiet', 'debug', 'color'];
+
+/**
+ * WP-CLI's global flags, as WPL7 Connect deals with them before any command runs: `--user=<who>`
+ * taken out, the output flags dropped, the ones that would reach outside the site refused. The
+ * plugin's WPL7_Connect_Commands::global_flags(), held to the same vectors (`globalFlags`), so the
+ * panel answers `wp help …` itself with the words the plugin would answer a command with.
+ */
+export function connectGlobalFlags(args: readonly string[]): { args: string[]; user: string | null } | { error: string } {
+  const out: string[] = [];
+  let user: string | null = null;
+  for (const arg of args) {
+    let flag: string | null = null;
+    let value: string | boolean = true;
+    let m: RegExpExecArray | null;
+    if ((m = /^--no-([^=]+)$/.exec(arg))) {
+      flag = m[1]!;
+      value = false;
+    } else if ((m = /^--([^=]+)$/.exec(arg))) {
+      flag = m[1]!;
+    } else if ((m = /^--([^=]+)=(.*)$/s.exec(arg))) {
+      flag = m[1]!;
+      value = m[2]!;
+    }
+    if (flag === 'user') {
+      if (typeof value !== 'string' || value === '') return { error: '--user needs a value.' };
+      user = value;
+      continue;
+    }
+    if (flag !== null && REFUSED_FLAGS.includes(flag)) return { error: `--${flag} is not available through WPL7 Connect.` };
+    if (flag !== null && DROPPED_FLAGS.includes(flag)) continue;
+    out.push(arg);
+  }
+  return { args: out, user };
+}
+
 /** A registered command nobody registered: the 404 of `help` and `run`. */
 export class UnknownCommandError extends Error {
   constructor(readonly command: string) {
@@ -227,9 +266,12 @@ export class ConnectClient extends PluginClient {
     return json?.commands ?? [];
   }
 
-  /** The text a registered command's help gives for these words; UnknownCommandError for none. */
-  async help(words: string[]): Promise<string> {
-    const answer = await this.call('help', { words }, { pass: [404] });
+  /**
+   * The text a registered command's help gives for these words; UnknownCommandError for none.
+   * `attempts` and `timeoutMs` bound it inside a caller's own limit, as `run` is bound.
+   */
+  async help(words: string[], opts: { attempts?: number; timeoutMs?: number } = {}): Promise<string> {
+    const answer = await this.call('help', { words }, { pass: [404], ...opts });
     if (answer.status === 404) throw new UnknownCommandError(words.join(' '));
     return String((answer.json as { text?: unknown } | null)?.text ?? '');
   }

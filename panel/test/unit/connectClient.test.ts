@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { ConnectClient, connectCanonical, connectKeyPair, connectSignature } from '../../src/services/connectClient.js';
+import { ConnectClient, connectCanonical, connectGlobalFlags, connectKeyPair, connectSignature } from '../../src/services/connectClient.js';
 import { PluginSourceError, type PullResponse, type PullTransport } from '../../src/services/pluginClient.js';
 
 /** The panel's side of the Connect protocol, held to the shared vectors (panel/test/fixtures/connectProtocol.json). */
@@ -10,6 +10,7 @@ const vectors = JSON.parse(fs.readFileSync(new URL('../fixtures/connectProtocol.
   keyPair: { publicKey: string; privateKeyPem: string };
   signature: { connectionId: string; home: string; homeHeader: string; action: string; timestamp: number; nonce: string; body: string; canonical: string; signature: string }[];
   homes: { header: string; home: string }[];
+  globalFlags: ({ args: string[]; out: { args: string[]; user: string | null } } | { args: string[]; error: string })[];
 };
 
 const lookup = async () => [{ address: '203.0.113.80', family: 4 }];
@@ -114,5 +115,14 @@ describe('the Connect client', () => {
     const answer = await client.update({ op: 'a'.repeat(16), kind: 'core', version: '7.1.3' }, { pollMs: 0 });
     expect(answer).toMatchObject({ state: 'done', result: { ok: true, to: '7.1.3' } });
     expect(polls).toBe(3);
+  });
+});
+
+describe("WP-CLI's global flags, as WPL7 Connect deals with them", () => {
+  it('answers every vector as the plugin does', () => {
+    expect(vectors.globalFlags.length).toBeGreaterThan(10);
+    for (const v of vectors.globalFlags) {
+      expect(connectGlobalFlags(v.args), v.args.join(' ')).toEqual('error' in v ? { error: v.error } : v.out);
+    }
   });
 });

@@ -77,6 +77,10 @@ describe('commands and requests on a site hosted elsewhere', () => {
     const none = (await cli(['help', 'core'])).json();
     expect(none).toMatchObject({ exitCode: 1, stdout: '' });
     expect(none.stderr).toMatch(/^Error: 'core' is not a registered wp command on this external site\./);
+    // WP-CLI's global flags as the plugin deals with them for any command: dropped, refused, or wanting a value.
+    expect((await cli(['help', 'hello', '--quiet'])).json()).toEqual({ stdout: 'NAME\n\n  wp hello\n', stderr: '', exitCode: 0 });
+    expect((await cli(['help', 'hello', '--path=/tmp'])).json()).toEqual({ stdout: '', stderr: 'Error: --path is not available through WPL7 Connect.\n', exitCode: 1 });
+    expect((await cli(['help', 'hello', '--user'])).json()).toEqual({ stdout: '', stderr: 'Error: --user needs a value.\n', exitCode: 1 });
 
     const queued = await a.inject({ method: 'POST', url: '/api/sites/shop/wp/cli', headers, payload: { args: ['help', 'hello'], async: true } });
     expect(queued.statusCode, queued.body).toBe(202);
@@ -85,6 +89,20 @@ describe('commands and requests on a site hosted elsewhere', () => {
     expect(log).toEqual(expect.arrayContaining(['info: NAME', 'info:   wp hello']));
     // Help never runs the command.
     expect(ran).toEqual([]);
+  });
+
+  it('asks for help once, within the caller\'s time, as it runs a command', async () => {
+    const { app: a, headers, fake } = await app();
+    fake.registerCommand('hello', 'Says hello', () => ({ stdout: '', stderr: '', exitCode: 0 }), 'NAME\n\n  wp hello\n');
+    // A gateway that cuts the first request short: a second attempt would get the help.
+    fake.gatewayTimeouts.set('help', 1);
+    const cut = await a.inject({ method: 'POST', url: '/api/sites/shop/wp/cli', headers, payload: { args: ['help', 'hello'] } });
+    expect(cut.statusCode, cut.body).not.toBe(200);
+    expect(fake.gatewayTimeouts.get('help')).toBe(0);
+    // The help endpoint, which has no caller's limit, still tries again.
+    fake.gatewayTimeouts.set('help', 1);
+    const read = await a.inject({ method: 'GET', url: '/api/sites/shop/wp/cli/help?command=hello', headers });
+    expect(read.json()).toEqual({ command: 'hello', help: 'NAME\n\n  wp hello' });
   });
 
   it('queues a command as a job in the external lanes', async () => {

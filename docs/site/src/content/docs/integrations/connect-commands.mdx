@@ -59,7 +59,7 @@ add_filter('wpl7_connect_commands', function (array $commands) {
 
 | Key | Required | What it is |
 |---|---|---|
-| The array key | yes | The command's name: 1 to 40 lowercase letters, digits and dashes, starting with a letter. Use your WP-CLI command's name |
+| The array key | yes | The command's name: 1 to 40 lowercase letters, digits and dashes, starting with a letter. Use your WP-CLI command's name. Not `help`, which the panel answers itself |
 | `summary` | no | One line for the list of commands. Cut at 200 characters |
 | `help` | no | A function that returns the command's help. See below |
 | `run` | yes | A function that runs the command. See below |

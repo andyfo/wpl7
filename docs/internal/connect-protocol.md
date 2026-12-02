@@ -524,6 +524,10 @@ add_filter('wpl7_connect_commands', function (array $commands) {
   else is `exit_code` 1 with `Error: The command returned no result.` on stderr. Output it prints
   is caught and added to `stdout`.
 - The connector runs only what is registered: nothing falls back to WP-CLI, a shell or PHP.
+- The panel answers `wp help …` that comes to it as a command (the console, a schedule, the API)
+  with `help`, after the global flags as `run` deals with them (`connectGlobalFlags()`, held to
+  the same vectors), and once, within the caller's time. A command registered as `help` is listed
+  but never run.
 
 The vectors' `commandNames` cases pin the names.
 
