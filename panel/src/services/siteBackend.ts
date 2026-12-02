@@ -1,4 +1,4 @@
-// @docs plugins/updates, sites/external, sites/wordpress
+// @docs integrations/connect-commands, plugins/updates, sites/external, sites/wordpress
 import crypto from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { plugins, type BackupRow, type SiteConnectionRow, type SiteRow } from '../db/schema.js';
@@ -573,8 +573,18 @@ export class ConnectorBackend implements SiteBackend {
     this.updated.length = 0;
   }
 
-  /** A registered command (section 8); one nobody registered fails the way WP-CLI fails an unknown one. */
+  /**
+   * A registered command (section 8); one nobody registered fails the way WP-CLI fails an unknown
+   * one. `wp help …` is answered as WP-CLI answers it, by the plugin's help action, so the console,
+   * a schedule and the API read help with the same words as on a hosted site.
+   */
   async run(args: string[], opts: CommandOptions): Promise<RunResult> {
+    const words = args.filter((a) => !a.startsWith('-'));
+    if (words[0] === 'help') {
+      const res = await this.help(words.slice(1));
+      if (opts.onOutput) for (const line of `${res.stdout}${res.stderr}`.split('\n')) if (line) opts.onOutput(line);
+      return res;
+    }
     try {
       const res = await this.client().run(args, { stdin: opts.stdin, timeoutMs: Math.max(5_000, opts.timeoutMs) });
       this.remember();

@@ -1,4 +1,4 @@
-// @docs security/privacy, sites/external
+// @docs integrations/connect-commands, security/privacy, sites/external
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, or } from 'drizzle-orm';

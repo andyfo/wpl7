@@ -1,4 +1,4 @@
-// @docs sites/external
+// @docs integrations/connect-commands, sites/external
 import crypto from 'node:crypto';
 import { PluginClient, PluginSourceError, sha256, type PingAnswer, type PluginClientOptions, type PluginProtocol, type Transport } from './pluginClient.js';
 
