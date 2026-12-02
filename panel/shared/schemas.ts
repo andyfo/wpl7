@@ -971,6 +971,8 @@ export const MAX_BACKUP_FILTER_SITES = 200;
 export const MAX_BACKUP_KEEP_DAYS = 3650;
 /** The most scheduled backups per site the remote copies can be set to keep. */
 export const MAX_REMOTE_BACKUP_RETENTION = 10_000;
+/** The most scheduled backups a site keeps on its server (Settings -> Backups). */
+export const MAX_BACKUP_RETENTION = 365;
 
 /**
  * Whether an update takes a backup first: always, never, or whoever starts it decides each time.
@@ -1925,16 +1927,6 @@ export const mailSuspensionBody = z
  */
 export const UPTIME_TIMEOUT_SECONDS = 15;
 
-/**
- * A setting that is gone, in the settings body: refused with what does its work now, rather than
- * dropped, so a client that sets it learns that it does nothing.
- */
-const goneSetting = (instead: string) =>
-  z
-    .unknown()
-    .optional()
-    .refine((value) => value === undefined, { message: `This setting is gone: ${instead}` });
-
 export const settingsUpdateBody = z.object({
   backupCron: z.string().min(9).max(100).optional(),
   /**
@@ -1942,7 +1934,7 @@ export const settingsUpdateBody = z.object({
    * none: a backup leaves its server once copied, the panel's newest excepted. 0 takes a remote
    * destination, and a number in remoteBackupRetention.
    */
-  backupRetention: z.number().int().min(0).max(365).optional(),
+  backupRetention: z.number().int().min(0).max(MAX_BACKUP_RETENTION).optional(),
   /**
    * The backups taken before an update or a restore, at a server move or on import are deleted
    * after this many days; a site can say otherwise. 0 = never.
@@ -1955,9 +1947,6 @@ export const settingsUpdateBody = z.object({
   remoteBackupRetention: z.number().int().min(0).max(MAX_REMOTE_BACKUP_RETENTION).nullable().optional(),
   /** Days the copies of the backups backupKeepDays deletes are kept; 0 = not by age, null = as on the server. */
   remoteBackupKeepDays: z.number().int().min(0).max(MAX_BACKUP_KEEP_DAYS).nullable().optional(),
-  backupKeepLocal: goneSetting('backupRetention 0 keeps no backups on the server once they are copied'),
-  panelBackupKeepDays: goneSetting("the panel's own backups are kept by backupRetention, the count"),
-  remotePanelBackupKeepDays: goneSetting("the panel's own copies are kept by remoteBackupRetention, the count"),
   /** Whether an update backs the site up first; a site can say otherwise. */
   backupBeforeUpdates: z.enum(backupBeforeUpdatesValues).optional(),
   monitorUptimeIntervalSec: z.number().int().min(15).max(3600).optional(),

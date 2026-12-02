@@ -1,5 +1,5 @@
 // @docs integrations/api
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { ZodTypeProvider } from '@fastify/type-provider-zod';
 import { Cron } from 'croner';
 import { z } from 'zod';
@@ -38,6 +38,24 @@ function offsiteSummary(destinations: { enabled: boolean; retentionMode: string;
     offsiteCopyTypes: offsiteCopyTypes.filter((t) => kinds.has(t)),
     offsiteRetention: destinations.length === 0 ? null : external === 0 ? 'panel' : external === destinations.length ? 'provider' : 'mixed',
   };
+}
+
+/**
+ * Settings that are gone, with what does their work now. PUT /api/settings refuses them rather than
+ * dropping them, so a client that sets one learns that it does nothing, as a destination body with
+ * its old count is refused (routes/backupDestinations.ts).
+ */
+const GONE_SETTINGS: Record<string, string> = {
+  backupKeepLocal: 'backupKeepLocal is gone: backupRetention 0 keeps no backups on the server once they are copied',
+  panelBackupKeepDays: "panelBackupKeepDays is gone: the panel's own backups are kept by backupRetention, the count",
+  remotePanelBackupKeepDays: "remotePanelBackupKeepDays is gone: the panel's own copies are kept by remoteBackupRetention, the count",
+};
+
+/** Asked of the body as sent, before the schema drops the keys it does not know. */
+async function refuseGoneSettings(req: FastifyRequest): Promise<void> {
+  if (req.body === null || typeof req.body !== 'object') return;
+  const gone = Object.keys(GONE_SETTINGS).find((key) => key in (req.body as object));
+  if (gone) throw badRequest(GONE_SETTINGS[gone]!);
 }
 
 export function registerMiscRoutes(app: FastifyInstance, deps: AppDeps): void {
@@ -145,7 +163,7 @@ export function registerMiscRoutes(app: FastifyInstance, deps: AppDeps): void {
     ownSiteLimits: deps.sites.ownSiteLimits(),
   }));
 
-  r.put('/api/settings', { schema: { body: settingsUpdateBody } }, async (req) => {
+  r.put('/api/settings', { schema: { body: settingsUpdateBody }, preValidation: refuseGoneSettings }, async (req) => {
     if (req.body.backupCron !== undefined) {
       try {
         new Cron(req.body.backupCron, { paused: true }).stop();

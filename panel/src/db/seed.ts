@@ -73,7 +73,8 @@ export async function seed(db: Db, config: Config): Promise<SeedResult> {
   // Once, like the values below: Settings -> DNS owns the token from then on.
   seedCloudflareToken(s, config.cloudflareTokenSeed);
   s.seedRaw('backup.cron', d.backupCron);
-  s.seedRaw('backup.retention', d.backupRetention);
+  // 0 keeps none on the server, which takes a destination a new panel has not got: below 1 is 10.
+  s.seedRaw('backup.retention', d.backupRetention >= 1 ? d.backupRetention : 10);
   // Never, until the operator says otherwise: an update must not start deleting backups that
   // were kept until somebody deleted them.
   s.seedRaw('backup.keepDays', 0);

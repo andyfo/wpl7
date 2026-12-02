@@ -39,7 +39,7 @@ export async function runHousekeeping(
 
   // None kept on the server (0): what cannot leave it is kept as its copies would be, by the remote count.
   const retention = s.settings.backupCountOnServer();
-  const { deleted, offsiteOnly } = await s.backup.prune(retention, s.settings.get('remoteBackupRetention') ?? 0);
+  const { deleted, offsiteOnly } = await s.backup.prune(retention, s.settings.get('remoteBackupRetention') ?? 0, { checkCanceled });
   result.backupsPruned = deleted;
   const keeping = retention > 0 ? `keeping ${retention} per site` : 'none kept on the server once copied';
   log.info(

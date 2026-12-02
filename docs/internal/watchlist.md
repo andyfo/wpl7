@@ -2039,13 +2039,13 @@ for a reason; remove one once there is nothing left to watch.
   and `check` said "3 hashes could not be checked" and exited 0, while `check --download` said
   "1 differences found" and `copy --ignore-times` put it right.
 - **What we do about it:** `checksSizeOnly` in `panel/src/services/offsite.ts` names FTP, and WebDAV
-  unless its server software is Nextcloud or ownCloud. With the switch off, a copy there is compared
-  with `rclone check --download`, which reads it back at the destination's bandwidth limit. Anywhere
+  unless its server software is Nextcloud or ownCloud. With none kept on the server, a copy there is
+  compared with `rclone check --download`, which reads it back at the destination's bandwidth limit. Anywhere
   else, a plain `check` whose summary says "N hashes could not be checked" (`comparedBySizeAlone`:
   an SFTP account that may run no command, a custom remote) is followed by the same read-back.
   Encrypted destinations use `cryptcheck`. Every upload first asks `rclone lsf` what is at the copy's
   path (`listAt`; exit code 3, "directory not found", is nothing): anything there is compared the
-  same strict way, whatever the switch says, and before anything is written there, the
+  same strict way, whatever the server keeps, and before anything is written there, the
   `manifest.json` and `sha256sums` already there are read back and compared (`metadataCompares`,
   `check --download --include /<file>`): another backup's stops the upload. A comparison that fails
   with "N differences found" (`differs`) leads to a resend with `--ignore-times`; one naming

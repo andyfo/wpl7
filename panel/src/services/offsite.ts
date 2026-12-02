@@ -1317,15 +1317,15 @@ export class OffsiteService {
    * the upload asking), a download streams them, it was fetched back in the last week, or its
    * deletion is on the way.
    *
-   * The panel's own snapshots are not among them: its newest is what it is put back from when its
-   * database is lost (Manual recovery), and the older ones leave by the count (BackupService.prune).
-   * A site's newest backup stays when its lasting copies are all at destinations whose provider
-   * deletes on a schedule the panel cannot see.
+   * The panel's newest snapshot stays: it is what the panel is put back from when its database is
+   * lost (Manual recovery). A site's newest backup stays when its lasting copies are all at
+   * destinations whose provider deletes on a schedule the panel cannot see.
    */
   private mayLeaveServer(backupId: number, except: readonly number[] = []): { row: BackupRow; lasting: BackupCopyRow[] } | null {
     if (!this.settings.backupsLeaveServer()) return null;
     const row = this.db.select().from(backups).where(eq(backups.id, backupId)).get();
-    if (!row || row.status !== 'complete' || row.filesPresent === 0 || row.type === 'panel') return null;
+    if (!row || row.status !== 'complete' || row.filesPresent === 0) return null;
+    if (row.type === 'panel' && this.backup.isNewestOfItsSite(row, this.backup.goingAway())) return null;
     if (this.backup.isHeld(row)) return null; // for a person to compare it with its copy
     const copies = this.copiesOf(row.id);
     if (copies.length === 0 || copies.some((c) => c.status !== 'complete')) return null;
@@ -1489,7 +1489,7 @@ export class OffsiteService {
     const candidates = this.db
       .select({ id: backups.id, serverId: backups.serverId, siteSlug: backups.siteSlug })
       .from(backups)
-      .where(and(eq(backups.status, 'complete'), eq(backups.filesPresent, 1), ne(backups.type, 'panel'), copied, sql`not ${undone}`))
+      .where(and(eq(backups.status, 'complete'), eq(backups.filesPresent, 1), copied, sql`not ${undone}`))
       .orderBy(asc(backups.createdAt), asc(backups.id))
       .all();
     if (candidates.length === 0) return 0;

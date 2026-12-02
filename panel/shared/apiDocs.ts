@@ -331,7 +331,7 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
       {
         method: 'PUT',
         path: '/api/sites/:slug/backups-keep-days',
-        summary: 'Set after how many days this site\'s backups are deleted, or put it back on the panel\'s setting',
+        summary: 'Set after how many days this site\'s update, restore, move and import backups are deleted',
         input: '{days: number | null} (null = Settings, 0 = never)',
         returns: 'SiteDetail (sync)',
         danger: true,

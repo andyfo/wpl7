@@ -630,26 +630,28 @@ describe('keeping scheduled backups by the count', () => {
     for (const row of stay) expect(filesOf(w, row)).toBe(1);
   });
 
-  it("keeps the panel's newest snapshot on the server with 0, and makes its older copied ones remote only", async () => {
+  it("counts the panel's snapshots as a site's: with 0, the remote count's, and the leave path takes the rest", async () => {
     const w = await makeWorld({ exec: hostExec });
-    const notCopied = panelSnapshot(w, 4);
-    const older = [panelSnapshot(w, 3), panelSnapshot(w, 2)];
-    const newest = panelSnapshot(w, 1);
-    copied(w, ...older, newest);
+    const lost = panelSnapshot(w, 5); // not copied, past the remote count
+    const goesRemote = panelSnapshot(w, 4);
+    const leaving = [panelSnapshot(w, 3), panelSnapshot(w, 2), panelSnapshot(w, 1)];
+    copied(w, goesRemote, ...leaving);
 
-    expect(await w.core.backup.prune(0, 10)).toEqual({ deleted: 0, offsiteOnly: 2 });
-    for (const row of older) expect(filesOf(w, row)).toBe(0);
-    expect(filesOf(w, newest)).toBe(1);
-    expect(filesOf(w, notCopied)).toBe(1);
-    // With a count, the panel keeps that many, as a site does.
+    // Within the count, a copied one is the leave path's (OffsiteService.removeLocalOnceCopied), which
+    // compares a copy first and keeps the newest.
+    expect(await w.core.backup.prune(0, 3)).toEqual({ deleted: 1, offsiteOnly: 1 });
+    expect(filesOf(w, lost)).toBeUndefined();
+    expect(filesOf(w, goesRemote)).toBe(0);
+    for (const row of leaving) expect(filesOf(w, row)).toBe(1);
+    // With a count on the server, the panel keeps that many there, as a site does.
     const w2 = await makeWorld({ exec: hostExec });
-    const two = [panelSnapshot(w2, 3), panelSnapshot(w2, 2), panelSnapshot(w2, 1)];
-    copied(w2, ...two);
+    const three = [panelSnapshot(w2, 3), panelSnapshot(w2, 2), panelSnapshot(w2, 1)];
+    copied(w2, ...three);
     expect(await w2.core.backup.prune(2)).toEqual({ deleted: 0, offsiteOnly: 1 });
-    expect(two.map((row) => filesOf(w2, row))).toEqual([0, 1, 1]);
+    expect(three.map((row) => filesOf(w2, row))).toEqual([0, 1, 1]);
   });
 
-  it('deletes a failed scheduled backup once it is older than every backup the count keeps', async () => {
+  it('deletes a failed scheduled backup once the count of newer ones is there, failed or not', async () => {
     const w = await makeWorld({ exec: hostExec });
     const site = await makeSite(w);
     const failed = async (days: number) => {
@@ -663,11 +665,27 @@ describe('keeping scheduled backups by the count', () => {
     const recentFailure = await failed(2);
     await backup(w, site, 1);
 
-    // Fewer than 4 good ones: every failure is among what the count keeps.
-    expect(await w.core.backup.prune(4)).toEqual({ deleted: 0, offsiteOnly: 0 });
+    expect(await w.core.backup.prune(5)).toEqual({ deleted: 0, offsiteOnly: 0 });
+    // The newest two are a backup and a failure: the older failure goes, and the third backup.
     expect(await w.core.backup.prune(2)).toEqual({ deleted: 2, offsiteOnly: 0 });
     expect(filesOf(w, oldFailure)).toBeUndefined();
     expect(filesOf(w, recentFailure)).not.toBeUndefined();
+  });
+
+  it('keeps no more failures than the count when a site keeps failing, and its backups', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = await makeSite(w);
+    const good = [await backup(w, site, 9), await backup(w, site, 8)];
+    const failures: BackupRow[] = [];
+    for (const days of [5, 4, 3, 2, 1]) {
+      const row = await backup(w, site, days);
+      w.db.update(backups).set({ status: 'failed' }).where(eq(backups.id, row.id)).run();
+      failures.push(row);
+    }
+
+    expect(await w.core.backup.prune(3)).toEqual({ deleted: 2, offsiteOnly: 0 });
+    expect(failures.map((row) => filesOf(w, row) !== undefined)).toEqual([false, false, true, true, true]);
+    for (const row of good) expect(filesOf(w, row)).toBe(1);
   });
 });
 

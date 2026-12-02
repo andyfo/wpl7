@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { and, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import {
   backupCopies,
   backupDestinations,
@@ -788,16 +788,29 @@ describe('Settings -> Backups, for the remote copies', () => {
     expect(await removeOnce(w, backup.id)).toBe(true);
   });
 
-  it("keeps the panel's snapshots, and a site's newest when its only copies are where the provider decides", async () => {
+  it("keeps the panel's newest snapshot, and a site's newest when its only copies are where the provider decides", async () => {
     const w = await makeWorld({ exec: hostExec });
     w.deps.settings.update({ backupRetention: 0, remoteBackupRetention: 10 });
     const dest = addDestination(w, { retentionMode: 'external' });
-    const job = w.worker.enqueue('panel.snapshot', {}, undefined, { serverId: 1 });
-    await panelSnapshot(new JobContext(job.id, {}, w.db) as never, w.core);
-    const snapshot = w.db.select().from(backups).where(eq(backups.type, 'panel')).get()!;
-    w.db.delete(backupCopies).run(); // the snapshot's own kick made a pending one
-    copyAt(w, snapshot, dest);
+    const snapshotNow = async () => {
+      const job = w.worker.enqueue('panel.snapshot', {}, undefined, { serverId: 1 });
+      await panelSnapshot(new JobContext(job.id, {}, w.db) as never, w.core);
+      const snapshot = w.db.select().from(backups).where(eq(backups.type, 'panel')).orderBy(desc(backups.id)).get()!;
+      // The snapshot's own kick made a pending copy and queued its upload: it is uploaded here.
+      w.db.delete(backupCopies).where(eq(backupCopies.backupId, snapshot.id)).run();
+      w.db.update(jobs).set({ status: 'succeeded' }).run();
+      copyAt(w, snapshot, dest);
+      return snapshot;
+    };
+    const snapshot = await snapshotNow();
     expect(await removeOnce(w, snapshot.id)).toBe(false);
+    // Once a newer one is there it leaves as a site's backup does, after a copy compared.
+    await new Promise((r) => setTimeout(r, 5));
+    const newer = await snapshotNow();
+    expect(await removeOnce(w, snapshot.id)).toBe(true);
+    expect(rowOf(w, snapshot.id)!.filesPresent).toBe(0);
+    expect(rcloneCalls(w).some((c) => / check /.test(c.argv))).toBe(true);
+    expect(await removeOnce(w, newer.id)).toBe(false);
 
     const site = makeSite(w);
     const first = await w.core.backup.create(site, 'scheduled', {});

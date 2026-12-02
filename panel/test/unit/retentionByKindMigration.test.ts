@@ -59,8 +59,18 @@ describe('migration 0038: none on the server is a count of 0', () => {
       'backup.keepDays': 14,
       'backup.remoteKeepDays': null,
     });
-    // A remote count of its own stays as it was.
+    // A remote count of its own stays as it was, or 0, every one.
     expect(upgrade((db) => (panel(db, false, 5, 30), destination(db)))).toMatchObject({ 'backup.retention': 0, 'backup.remoteRetention': 30 });
+    expect(upgrade((db) => (panel(db, false, 5, 0), destination(db)))).toMatchObject({ 'backup.retention': 0, 'backup.remoteRetention': 0 });
+  });
+
+  it('raises a remote count below the old count to it: the backups not copied were kept by the old count', () => {
+    expect(upgrade((db) => (panel(db, false, 10, 3), destination(db)))).toMatchObject({ 'backup.retention': 0, 'backup.remoteRetention': 10 });
+  });
+
+  it('reads a count below 1 as the 10 it was, not as none on the server', () => {
+    expect(upgrade((db) => panel(db, true, 0, null))).toMatchObject({ 'backup.retention': 10 });
+    expect(upgrade((db) => (panel(db, false, 0, null), destination(db)))).toMatchObject({ 'backup.retention': 0, 'backup.remoteRetention': 10 });
   });
 
   it('changes no count where the switch was on, or where nothing was copied to leave', () => {

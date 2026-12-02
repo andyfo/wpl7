@@ -285,7 +285,7 @@ export const backupDestinations = sqliteTable('backup_destinations', {
   retentionScheduled: integer('retention_scheduled').notNull().default(30),
   /**
    * 'panel' = the panel prunes old copies, as the remote retention in Settings -> Backups says
-   * (`backup.remoteRetention`, `backup.remoteKeepDays`, `backup.remotePanelKeepDays`). 'external' =
+   * (`backup.remoteRetention`, `backup.remoteKeepDays`). 'external' =
    * it never deletes anything here, for buckets with lifecycle rules, Object Lock, or a key
    * without Delete.
    */

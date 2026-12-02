@@ -16,6 +16,7 @@ import type { ScanOnFinding, TrustedProxiesSetting } from '../../../shared/secur
 import {
   backupBeforeUpdatesValues,
   MAX_BACKUP_KEEP_DAYS,
+  MAX_BACKUP_RETENTION,
   MAX_REMOTE_BACKUP_RETENTION,
   MIN_PIDS_CAP,
   SITE_LIMIT_RANGES,
@@ -179,6 +180,12 @@ interface TabProps {
   ownBackupBeforeUpdates: { slug: string; value: BackupBeforeUpdates }[];
   /** The sites with container limits of their own: null where one follows Settings. */
   ownSiteLimits: OwnSiteLimits[];
+  /**
+   * Whether Settings -> Backups shows the remote copies' column: with a destination, while the saved
+   * count keeps none on the server, and while a remote value typed in waits to be saved - one the
+   * page cannot show would be saved unseen.
+   */
+  backupsRemoteColumn: boolean;
 }
 
 type OwnSiteLimits = { slug: string } & SiteLimits<number | null>;
@@ -265,6 +272,8 @@ export function Settings() {
     siteLimitProblem('memoryLimitMb', 'Memory per site (MB)', s.siteMemoryLimitMb) ??
     siteLimitProblem('pidsLimit', 'Processes per site', s.sitePidsLimit);
   const retentionProblem = backupRetentionProblem(s, patch, meta.data?.offsiteConfigured ?? false);
+  const backupsRemoteColumn =
+    (meta.data?.offsiteConfigured ?? false) || stored.backupRetention === 0 || 'remoteBackupRetention' in patch || 'remoteBackupKeepDays' in patch;
   const dirtyTabs = new Set(Object.keys(patch).map((key) => SETTING_TAB[key as keyof PanelSettings]));
   const dirty = dirtyTabs.size > 0;
   const canSave = dirty && cronProblem === null && proxiesProblem === null && limitsProblem === null && retentionProblem === null && !saving;
@@ -295,6 +304,7 @@ export function Settings() {
     ownBackupKeepDays: own.data?.ownBackupKeepDays ?? [],
     ownBackupBeforeUpdates: own.data?.ownBackupBeforeUpdates ?? [],
     ownSiteLimits: own.data?.ownSiteLimits ?? [],
+    backupsRemoteColumn,
   };
   const formTab = tab !== 'dns' && tab !== 'updates';
 
@@ -537,13 +547,12 @@ function SitesTab({ s, set, meta, ownSiteLimits }: TabProps) {
 // ---------------------------------------------------------------------------
 // Backups
 
-function BackupsTab({ s, set, meta, ownBackupKeepDays, ownBackupBeforeUpdates }: TabProps) {
+function BackupsTab({ s, set, meta, ownBackupKeepDays, ownBackupBeforeUpdates, backupsRemoteColumn: remoteColumn }: TabProps) {
   const remote = meta?.offsiteConfigured ?? false;
   const noneHere = s.backupRetention === 0;
-  // The remote copies' column once there are remote copies, and while the server keeps none, which
-  // its count then decides for the backups that are not copied.
-  const remoteColumn = remote || noneHere;
   const remoteCount = s.remoteBackupRetention;
+  // With none on the server, the remote count also keeps the backups that are not copied.
+  const notCopied = remoteCount === null ? null : remoteCount > 0 ? `the newest ${remoteCount} of each site` : 'every one';
   return (
     <Card title="Backups" id="backups">
       {meta?.backupsPaused && (
@@ -578,7 +587,7 @@ function BackupsTab({ s, set, meta, ownBackupKeepDays, ownBackupBeforeUpdates }:
               kind="Scheduled, and the panel's own"
               rule="Keep the newest, per site"
               min={remote ? 0 : 1}
-              max={365}
+              max={MAX_BACKUP_RETENTION}
               value={s.backupRetention}
               onChange={(v) => set('backupRetention', v)}
               remoteMax={MAX_REMOTE_BACKUP_RETENTION}
@@ -605,13 +614,13 @@ function BackupsTab({ s, set, meta, ownBackupKeepDays, ownBackupBeforeUpdates }:
           {noneHere && (
             <p className="measure text-xs text-neutral-700">
               {remote ? (
-                <>None on the server: each backup leaves it once copied. The panel keeps its newest.</>
+                <>
+                  None on the server: each backup leaves it once copied, but the panel&apos;s newest.
+                  {notCopied && ` Ones not copied stay: ${notCopied}.`}
+                </>
               ) : (
                 // The last destination went after 0 was saved: nothing is copied, so nothing leaves.
-                <>
-                  No remote destination, so backups stay on the server:{' '}
-                  {remoteCount ? `the newest ${remoteCount} of each site` : 'every one'}.
-                </>
+                <>No remote destination, so backups stay on the server{notCopied && `: ${notCopied}`}.</>
               )}
             </p>
           )}
@@ -734,9 +743,10 @@ function KeepRow({
  * asked when a count changes, as the API does, so a destination removed later blocks no other save.
  */
 function backupRetentionProblem(s: PanelSettings, patch: Partial<PanelSettings>, remote: boolean): string | null {
-  const whole = (n: number, min: number, max: number) => Number.isInteger(n) && n >= min && n <= max;
-  if (!whole(s.backupRetention, 0, 365)) return 'Enter how many scheduled backups to keep: 0 to 365.';
-  if (!whole(s.backupKeepDays, 0, MAX_BACKUP_KEEP_DAYS)) return `Enter after how many days to delete: 0 to ${MAX_BACKUP_KEEP_DAYS}.`;
+  // Only what was typed in: a value saved before, whatever it is, blocks no other save.
+  const whole = (n: number | undefined, min: number, max: number) => n === undefined || (Number.isInteger(n) && n >= min && n <= max);
+  if (!whole(patch.backupRetention, 0, MAX_BACKUP_RETENTION)) return `Enter how many scheduled backups to keep: 0 to ${MAX_BACKUP_RETENTION}.`;
+  if (!whole(patch.backupKeepDays, 0, MAX_BACKUP_KEEP_DAYS)) return `Enter after how many days to delete: 0 to ${MAX_BACKUP_KEEP_DAYS}.`;
   if (s.backupRetention !== 0 || !('backupRetention' in patch || 'remoteBackupRetention' in patch)) return null;
   if (!remote) return 'Keeping no backups on the server needs a remote destination.';
   if (s.remoteBackupRetention === null) return 'With none on the server, enter how many to keep remotely.';

@@ -823,14 +823,19 @@ export class BackupService {
    * so a short local retention next to a long offsite one is a sensible thing to configure
    * rather than a way to lose last month.
    *
-   * With none kept on the server (`serverCount` 0), a site's backups leave it once copied, after a
-   * copy has compared (OffsiteService.removeLocalOnceCopied), and this keeps what cannot leave: the
-   * panel's newest snapshot, which recovering the panel by hand starts from, and the backups no
-   * copy was made of, as many as the remote count keeps (`remoteCount`, 0 = every one).
+   * With none kept on the server (`serverCount` 0), backups leave it once copied, after a copy has
+   * compared (OffsiteService.removeLocalOnceCopied), but the panel's newest snapshot, which
+   * recovering the panel by hand starts from. The count here is then the remote one
+   * (`remoteCount`, 0 = every one): what is past it goes, and a backup no copy was made of stays
+   * until it is.
    *
-   * A failed one holds nothing: it goes once it is older than every backup the count keeps.
+   * A failed one holds nothing: it goes once that many newer ones are there, failed or not.
    */
-  async prune(serverCount: number, remoteCount = 0): Promise<{ deleted: number; offsiteOnly: number }> {
+  async prune(
+    serverCount: number,
+    remoteCount = 0,
+    opts: { checkCanceled?: () => void } = {},
+  ): Promise<{ deleted: number; offsiteOnly: number }> {
     const out = { deleted: 0, offsiteOnly: 0 };
     const tally = (done: 'deleted' | 'offsiteOnly' | null) => {
       if (done) out[done]++;
@@ -846,33 +851,31 @@ export class BackupService {
       // Read for each site as it is reached: a deletion queued while the sites before it were
       // pruned counts too. The ones it names are its to remove, and not among the newest N.
       const rows = this.prunedRanking(slug, this.goingAway());
-      for (const [rank, row] of rows.entries()) {
-        if (rank >= keep) tally(await this.retire(row));
-        // None kept here: the panel's snapshots leave once copied, but its newest (retire).
-        else if (serverCount === 0 && row.type === 'panel') tally(await this.retire(row, { onlyIfCopied: true }));
+      for (const row of rows.slice(keep)) {
+        opts.checkCanceled?.();
+        tally(await this.retire(row));
       }
-      if (rows.length >= keep) {
-        for (const row of this.failedBefore(slug, rows[keep - 1]!.createdAt)) tally(await this.retire(row));
+      for (const row of this.failedPast(slug, keep)) {
+        opts.checkCanceled?.();
+        tally(await this.retire(row));
       }
     }
     return out;
   }
 
-  /** A site's failed scheduled backups, or the panel's failed snapshots, from before `before`; oldest first. */
-  private failedBefore(slug: string, before: number): BackupRow[] {
-    return this.db
+  /**
+   * A site's failed scheduled backups, or the panel's failed snapshots, with `keep` or more newer
+   * ones before them, complete or failed: a site whose backups keep failing does not gather them.
+   */
+  private failedPast(slug: string, keep: number): BackupRow[] {
+    if (!Number.isFinite(keep)) return [];
+    const ranked = this.db
       .select()
       .from(backups)
-      .where(
-        and(
-          eq(backups.siteSlug, slug),
-          inArray(backups.type, [...PRUNED_BACKUP_TYPES]),
-          eq(backups.status, 'failed'),
-          lt(backups.createdAt, before),
-        ),
-      )
-      .orderBy(asc(backups.createdAt), asc(backups.id))
+      .where(and(eq(backups.siteSlug, slug), inArray(backups.type, [...PRUNED_BACKUP_TYPES]), inArray(backups.status, ['complete', 'failed'])))
+      .orderBy(desc(backups.createdAt), desc(backups.id))
       .all();
+    return ranked.slice(keep).filter((row) => row.status === 'failed');
   }
 
   /**
@@ -1057,9 +1060,8 @@ export class BackupService {
   /**
    * Retention's part in one backup past it: deleted, or - with a complete offsite copy - its local
    * files removed, the row staying as offsite-only. Null when it is left for the next run.
-   * `onlyIfCopied`: one without a complete copy stays as it is.
    */
-  private async retire(listed: BackupRow, opts: { onlyIfCopied?: boolean } = {}): Promise<'deleted' | 'offsiteOnly' | null> {
+  private async retire(listed: BackupRow): Promise<'deleted' | 'offsiteOnly' | null> {
     // Everything here is read as each backup is reached, not once for the run: taking the ones
     // before it took a while, and a backup deleted, fetched back or on its way out meanwhile
     // changes what may be taken.
@@ -1074,7 +1076,6 @@ export class BackupService {
     const copies = this.copiesOf(row.id);
     const copied = copies.some((c) => c.status === 'complete');
     if (row.filesPresent === 0 && copied) return null; // offsite-only already
-    if (!copied && opts.onlyIfCopied) return null;
     if (row.filesPresent === 1 && this.fetchedLately(row.id)) return null;
     if (this.activeJobFor(row)) return null; // a restore/move/backup of this site is in flight; next run
     if (row.filesPresent === 1 && this.isBeingRead(row.id)) return null; // a download is streaming it
