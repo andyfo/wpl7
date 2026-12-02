@@ -27,7 +27,7 @@ import {
 } from '../../shared/schemas.js';
 import { moveCleanups } from '../db/schema.js';
 import { badRequest, conflict, notFound } from '../lib/errors.js';
-import { countsOf, countsProblem } from '../services/backupPolicy.js';
+import { changeProblem, countsOf } from '../services/backupPolicy.js';
 import { customCronProblem } from '../services/schedules.js';
 import { jobToDto, seesCommands, viewerOf } from '../lib/dto.js';
 import { requireAccess } from '../plugins/auth.js';
@@ -205,12 +205,10 @@ export function registerSiteRoutes(app: FastifyInstance, deps: AppDeps): void {
         remoteBackupRetention: body.remoteCopies !== undefined && body.remoteCopies !== 'none' ? body.remoteCopies : site.remoteBackupRetention,
         offsiteEnabled: body.remoteCopies === undefined ? site.offsiteEnabled : body.remoteCopies === 'none' ? 0 : 1,
       };
-      const problem = countsProblem(countsOf(deps.settings, own), deps.offsite.anyConfigured());
+      const problem = changeProblem(countsOf(deps.settings, site), countsOf(deps.settings, own), deps.offsite.copiesScheduledBackups());
       if (problem) throw badRequest(`${site.slug}: ${problem}`);
     }
     deps.sites.setBackupSettings(slug, body);
-    // Copies switched back on: its backups that are still on the server are copied now.
-    if (body.remoteCopies !== undefined && body.remoteCopies !== 'none') deps.offsite.kick();
   };
 
   r.put(
@@ -218,6 +216,8 @@ export function registerSiteRoutes(app: FastifyInstance, deps: AppDeps): void {
     { schema: { params: slugParams, body: siteBackupSettingsBody } },
     async (req, reply) => {
       applyBackupSettings(req.params.slug, req.body);
+      // Copies on again: its backups still on the server are copied now.
+      if (req.body.remoteCopies !== undefined && req.body.remoteCopies !== 'none') deps.offsite.kick();
       return reply.send(await deps.sites.detail(req.params.slug));
     },
   );
@@ -315,6 +315,7 @@ export function registerSiteRoutes(app: FastifyInstance, deps: AppDeps): void {
       // `remoteCopies` 'none', or back on its own count or Settings'.
       const site = deps.sites.bySlug(req.params.slug, { kinds: 'any' });
       applyBackupSettings(req.params.slug, { remoteCopies: req.body.enabled ? site.remoteBackupRetention : 'none' });
+      if (req.body.enabled) deps.offsite.kick();
       return reply.send(await deps.sites.detail(req.params.slug));
     },
   );

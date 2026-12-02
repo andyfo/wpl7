@@ -4,7 +4,7 @@ import { and, eq, inArray, lt, sql } from 'drizzle-orm';
 import { batches, jobs, moveCleanups, serverStats, sessions, siteStats } from '../db/schema.js';
 import type { JobWorker } from '../jobs/worker.js';
 import { ApiActivityService } from './apiActivity.js';
-import { countsForBackup, countsForSlug } from './backupPolicy.js';
+import { countsForBackup } from './backupPolicy.js';
 import { cleanDocker } from './dockerCleanup.js';
 import { pruneOAuth } from './oauth.js';
 import type { CoreServices } from './index.js';
@@ -41,7 +41,7 @@ export async function runHousekeeping(
   // Each site's own counts, or Settings'. None kept on the server (0): what cannot leave it is kept
   // as its copies would be, by the remote count.
   const retention = s.settings.backupCountOnServer();
-  const { deleted, offsiteOnly } = await s.backup.prune((slug) => countsForSlug(s.db, s.settings, slug), 0, { checkCanceled });
+  const { deleted, offsiteOnly } = await s.backup.prune((site) => countsForBackup(s.db, s.settings, site), 0, { checkCanceled });
   result.backupsPruned = deleted;
   const keeping = retention > 0 ? `keeping ${retention} per site by default` : 'none kept on the server once copied, by default';
   log.info(

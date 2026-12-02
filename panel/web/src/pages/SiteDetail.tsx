@@ -13,7 +13,7 @@ import {
   useSiteTraffic,
 } from '../api/hooks';
 import type { BackupDto, MetaDto, SiteDetail as SiteDetailDto } from '../../../shared/types';
-import type { BackupType } from '../../../shared/schemas';
+import { EXPIRING_BACKUP_TYPES, type BackupType } from '../../../shared/schemas';
 import { ApiError, api } from '../api/client';
 import {
   Button,
@@ -1017,8 +1017,10 @@ function BackupsTab({ slug }: { slug: string }) {
   // Described, not assumed: the schedule is an operator-editable cron expression, so this
   // page has no business calling it "nightly" - it may well be hourly or once a week.
   const schedule = cronSentence(site.data?.backupCron ?? meta.data?.backupCron);
-  // This site's count on the server, its own or Settings': 0 = its backups leave once copied.
+  // This site's count on the server, its own or Settings': 0 = its backups leave once copied. And
+  // the copies' count, its own, Settings', or the server's where neither says (services/backupPolicy.ts).
   const serverCount = site.data?.backupRetention ?? meta.data?.backupRetention ?? 10;
+  const remoteCount = site.data?.remoteBackupRetention ?? meta.data?.remoteBackupRetention ?? serverCount;
   const savedSite = (detail: SiteDetailDto) => {
     qc.setQueryData(['site', slug], detail);
     void qc.invalidateQueries({ queryKey: ['sites'] });
@@ -1044,9 +1046,27 @@ function BackupsTab({ slug }: { slug: string }) {
                     </Link>
                     .
                   </span>
-                ) : scheduled ? (
+                ) : scheduled && site.data.backupCron ? (
                   <>
                     Runs <b>{schedule}</b>.
+                  </>
+                ) : scheduled ? (
+                  <>
+                    Runs <b>{schedule}</b>, as{' '}
+                    <Link className="underline" to="/settings?tab=backups">
+                      Settings
+                    </Link>{' '}
+                    says.
+                  </>
+                ) : takesScheduled ? (
+                  // Off, but a backup schedule of the operator's own names it (resolveSites takes a
+                  // named list as written): those runs still come.
+                  <>
+                    Off here. A{' '}
+                    <Link className="underline" to="/jobs/schedules">
+                      backup schedule
+                    </Link>{' '}
+                    that names this site still backs it up.
                   </>
                 ) : (
                   <>
@@ -1072,7 +1092,10 @@ function BackupsTab({ slug }: { slug: string }) {
                 {offsite ? (
                   <CopiedKinds meta={meta.data} takesScheduled={takesScheduled} leaves={serverCount === 0} />
                 ) : (
-                  <>Not copied: its backups stay on this server. Copies made before are kept.</>
+                  <>
+                    Not copied: its backups stay on this server. Copies made before are kept:{' '}
+                    {remoteCount === 0 ? 'every one' : `the newest ${remoteCount}`}.
+                  </>
                 )}
               </span>
             </div>
@@ -1095,7 +1118,14 @@ function BackupsTab({ slug }: { slug: string }) {
                 {offsiteConfigured && offsite && (meta.data?.offsiteCopyTypes ?? []).some((t) => DAY_KEPT_KINDS.has(t)) && (
                   <>
                     {' '}
-                    Their remote copies are kept <KeptAs meta={meta.data} />.
+                    {/* Settings' remote days left empty: the copies go with their backups, by this row's days. */}
+                    {meta.data?.remoteBackupKeepDays === null && meta.data.offsiteRetention === 'panel' ? (
+                      'Their remote copies go with them.'
+                    ) : (
+                      <>
+                        Their remote copies are kept <KeptAs meta={meta.data} />.
+                      </>
+                    )}
                   </>
                 )}
               </span>
@@ -1465,8 +1495,8 @@ const KIND_WORDS: Partial<Record<BackupType, string>> = {
   import: 'import',
 };
 
-/** The kinds the days on a site's Backups tab delete (EXPIRING_BACKUP_TYPES in services/backup.ts). */
-const DAY_KEPT_KINDS: ReadonlySet<BackupType> = new Set(['pre_update', 'pre_restore', 'move', 'import']);
+/** The kinds the days on a site's Backups tab delete. */
+const DAY_KEPT_KINDS: ReadonlySet<BackupType> = new Set(EXPIRING_BACKUP_TYPES);
 
 /** Who says how long the remote copies stay: Settings, the providers that manage their own, or both. */
 function KeptAs({ meta }: { meta: MetaDto | undefined }) {

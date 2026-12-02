@@ -5,9 +5,9 @@
  * (BackupService.prune), the remote one (OffsiteService.applyRetention), leaving the server
  * (OffsiteService.removeLocalOnceCopied) and the forms that refuse what cannot be kept agree.
  */
-import { eq, sql } from 'drizzle-orm';
+import { eq, inArray, isNotNull, isNull, notInArray, or, sql, type SQL } from 'drizzle-orm';
 import type { Db } from '../db/index.js';
-import { sites, type BackupRow, type SiteRow } from '../db/schema.js';
+import { backups, sites, type BackupRow, type SiteRow } from '../db/schema.js';
 import type { SettingsService } from './settings.js';
 
 export interface BackupCounts {
@@ -61,34 +61,49 @@ export function everySitesOwnCounts(db: Db): (OwnCounts & { slug: string })[] {
   return db.select({ slug: sites.slug, ...OWN }).from(sites).orderBy(sites.slug).all();
 }
 
-/**
- * The counts a slug's backups go by, as the server ranks them by slug: the live site's, or Settings'
- * for a slug no site has - a deleted site's, the panel's own.
- */
-export function countsForSlug(db: Db, settings: SettingsService, slug: string): BackupCounts {
-  return countsOf(settings, db.select(OWN).from(sites).where(eq(sites.slug, slug)).get());
-}
-
 /** The counts one backup goes by: its site's, by site id - a deleted site's backups follow Settings - or Settings'. */
 export function countsForBackup(db: Db, settings: SettingsService, row: Pick<BackupRow, 'siteId'>): BackupCounts {
   if (row.siteId === null) return countsOf(settings, null);
   return countsOf(settings, db.select(OWN).from(sites).where(eq(sites.id, row.siteId)).get());
 }
 
-/** Whether any backup at all may leave its server: Settings keep none there, or a site does. */
-export function anyLeavesServer(db: Db, settings: SettingsService): boolean {
-  if (settings.backupCountOnServer() === 0) return true;
-  return db.select({ n: sql<number>`count(*)` }).from(sites).where(eq(sites.backupRetention, 0)).get()!.n > 0;
+/**
+ * The backups that may leave their server, as a condition on `backups`: those of the sites that keep
+ * none there - their own 0, or Settings' 0 where they have no count of their own, deleted sites'
+ * included. Null when none may.
+ */
+export function leavingBackups(db: Db, settings: SettingsService): SQL | null {
+  const own = db.select({ id: sites.id, n: sites.backupRetention }).from(sites).where(isNotNull(sites.backupRetention)).all();
+  if (settings.backupCountOnServer() === 0) {
+    const keeping = own.filter((s) => s.n !== 0).map((s) => s.id);
+    return keeping.length === 0 ? sql`1 = 1` : or(isNull(backups.siteId), notInArray(backups.siteId, keeping))!;
+  }
+  const leaving = own.filter((s) => s.n === 0).map((s) => s.id);
+  return leaving.length === 0 ? null : inArray(backups.siteId, leaving);
 }
 
 /**
  * Why these counts cannot be kept, or null. None on the server takes somewhere else to keep the
- * backups, and a number there: "as on the server" would be none too.
+ * backups - a destination that copies them, `copying` (OffsiteService.copiesScheduledBackups) - and
+ * a number there: "as on the server" would be none too.
  */
-export function countsProblem(counts: BackupCounts, destinations: boolean): string | null {
+export function countsProblem(counts: BackupCounts, copying: boolean): string | null {
   if (counts.server !== 0) return null;
   if (!counts.copied) return 'its backups are not copied, so it needs a count on the server';
-  if (!destinations) return 'keeping none on the server needs a remote destination';
+  if (!copying) return 'keeping none on the server needs a remote destination that copies scheduled backups';
   if (counts.remoteIsServers) return 'with none on the server, the remote copies need a number';
   return null;
+}
+
+const same = (a: BackupCounts, b: BackupCounts) =>
+  a.server === b.server && a.remote === b.remote && a.remoteIsServers === b.remoteIsServers && a.copied === b.copied;
+
+/**
+ * Why a change from `before` to `after` may not be made, or null: only a change that leaves the
+ * counts other than they were, and cannot be kept. A site already short of what it needs - its
+ * destination removed since - blocks nothing that does not touch its counts.
+ */
+export function changeProblem(before: BackupCounts, after: BackupCounts, copying: boolean): string | null {
+  if (same(before, after)) return null;
+  return countsProblem(after, copying);
 }

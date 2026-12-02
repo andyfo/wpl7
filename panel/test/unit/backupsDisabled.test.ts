@@ -52,7 +52,7 @@ describe('per-site backup schedule', () => {
     const w = await makeWorld();
     addRunningSite(w, 'keeper');
     addRunningSite(w, 'opted-out');
-    w.deps.sites.setBackupsEnabled('opted-out', false);
+    w.deps.sites.setBackupSettings('opted-out', { schedule: 'off' });
 
     await runBackupCron(w);
 
@@ -63,7 +63,7 @@ describe('per-site backup schedule', () => {
   it('still takes a backup on demand for a site that is out of the schedule', async () => {
     const { app, world: w, headers } = await authedApp();
     addRunningSite(w, 'opted-out');
-    w.deps.sites.setBackupsEnabled('opted-out', false);
+    w.deps.sites.setBackupSettings('opted-out', { schedule: 'off' });
 
     // Switching the schedule off is about the scheduled run, not about refusing to protect
     // the site: the manual button, the pre-restore copy and the final backup on delete are
@@ -165,8 +165,9 @@ describe("a site's own backup schedule", () => {
     expect(panelSnapshots()).toHaveLength(1);
     w.db.delete(jobs).run();
 
-    // Every minute the sites' own schedules are looked at: what fell due since the last look.
-    const hour = new Date(Date.now() + 120_000);
+    // Every minute the sites' own schedules are looked at: what fell due since the last look. The
+    // next top of the hour, whatever the time now: the first look, up to 30 s before it, has none.
+    const hour = new Date();
     hour.setMinutes(60, 0, 0);
     const top = hour.getTime();
     await sched.lookAtOwnBackupSchedules(top - 30_000);
@@ -177,22 +178,33 @@ describe("a site's own backup schedule", () => {
     expect(panelSnapshots()).toHaveLength(0);
     w.db.delete(jobs).run();
 
-    // Paused, the looks go on and take nothing; resumed, nothing that fell due meanwhile is caught up.
-    sched.update('backups', { enabled: false });
-    await sched.lookAtOwnBackupSchedules(top + 3600_000 + 30_000);
-    sched.update('backups', { enabled: true });
-    await sched.lookAtOwnBackupSchedules(top + 3600_000 + 60_000);
-    expect(scheduledFor(w, 'hourly')).toHaveLength(0);
+    // Paused - Scheduled backups, or Sites' own backup schedules - the looks go on and take nothing;
+    // resumed, nothing that fell due meanwhile is caught up.
+    for (const key of ['backups', 'site-backups']) {
+      const at = top + (key === 'backups' ? 1 : 2) * 3600_000;
+      sched.update(key, { enabled: false });
+      await sched.lookAtOwnBackupSchedules(at + 30_000);
+      sched.update(key, { enabled: true });
+      await sched.lookAtOwnBackupSchedules(at + 60_000);
+      expect(scheduledFor(w, 'hourly'), key).toHaveLength(0);
+    }
 
-    // Run now takes every site whose schedule is not off, whatever its schedule, and the panel.
+    // Run now on Scheduled backups takes every site whose schedule is not off, whatever its
+    // schedule, and the panel; on Sites' own backup schedules, the sites with one.
     await sched.runNow('backups', 'full');
     expect(scheduledFor(w, 'nightly')).toHaveLength(1);
     expect(scheduledFor(w, 'hourly')).toHaveLength(1);
     expect(scheduledFor(w, 'never')).toHaveLength(0);
     expect(panelSnapshots()).toHaveLength(1);
+    w.db.delete(jobs).run();
+    await sched.runNow('site-backups', 'full');
+    expect(scheduledFor(w, 'hourly')).toHaveLength(1);
+    expect(scheduledFor(w, 'nightly')).toHaveLength(0);
+    // Its runs are its own on the Schedules page: the run in Settings keeps what it reported.
+    expect(sched.get('site-backups').lastResult).toMatchObject({ jobs: 1 });
   });
 
-  it("says on the Schedules page how many sites have their own, and runs next at the soonest", async () => {
+  it("says on the Schedules page how many sites have their own schedule, and when the soonest runs", async () => {
     const w = await makeWorld();
     addRunningSite(w, 'nightly');
     addRunningSite(w, 'hourly');
@@ -205,9 +217,10 @@ describe("a site's own backup schedule", () => {
     try {
       schedulers.scheduleBackups('0 3 * * *');
       schedulers.start();
-      const dto = schedulers.get('backups');
-      expect(dto.cadence.text).toBe('At 03:00, every day. 1 site with a schedule of its own.');
-      expect(dto.nextRunAt).toBe(new Cron('0 * * * *', { paused: true }).nextRun()!.getTime());
+      expect(schedulers.get('backups').cadence.text).toBe('At 03:00, every day.');
+      const own = schedulers.get('site-backups');
+      expect(own.cadence.text).toBe('1 site, each on its own schedule');
+      expect(own.nextRunAt).toBe(new Cron('0 * * * *', { paused: true }).nextRun()!.getTime());
     } finally {
       schedulers.stop();
       vi.restoreAllMocks();

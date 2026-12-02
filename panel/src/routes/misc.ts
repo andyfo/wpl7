@@ -18,7 +18,7 @@ import { backupBeforeUpdatesOf } from '../../shared/updateBackups.js';
 import { jobToDto, viewerOf } from '../lib/dto.js';
 import { badRequest, conflict, notFound } from '../lib/errors.js';
 import { mcpUnavailableReason } from '../lib/panelUrl.js';
-import { countsProblem, everySitesOwnCounts, resolveCounts } from '../services/backupPolicy.js';
+import { changeProblem, defaultsOf, everySitesOwnCounts, resolveCounts } from '../services/backupPolicy.js';
 import { PANEL_GIT_SHA, PANEL_VERSION } from '../lib/version.js';
 import { ftpPortsProblem } from '../services/ftpConfig.js';
 import type { AppDeps } from './deps.js';
@@ -91,6 +91,7 @@ export function registerMiscRoutes(app: FastifyInstance, deps: AppDeps): void {
       backupKeepDays: deps.settings.get('backupKeepDays') ?? 0,
       backupRetention: deps.settings.backupCountOnServer(),
       remoteBackupRetention: deps.settings.get('remoteBackupRetention') ?? null,
+      remoteBackupKeepDays: deps.settings.get('remoteBackupKeepDays') ?? null,
       ...offsiteSummary(deps.offsite.list().map((d) => ({ enabled: d.enabled === 1, retentionMode: d.retentionMode, copyTypes: deps.offsite.copyTypesOf(d) }))),
       // Whether an update backs a site up first, for the sites without a setting of their own:
       // the update buttons ask, or say what happens, from it.
@@ -201,18 +202,21 @@ export function registerMiscRoutes(app: FastifyInstance, deps: AppDeps): void {
       (req.body.backupRetention !== undefined && req.body.backupRetention !== deps.settings.backupCountOnServer()) ||
       (req.body.remoteBackupRetention !== undefined && req.body.remoteBackupRetention !== (current.remoteBackupRetention ?? null));
     if (countsChanged) {
-      const defaults = { server: count, remote: remoteCount };
-      if (count === 0) {
-        if (!deps.offsite.anyConfigured()) {
-          throw badRequest('backupRetention 0 keeps no backups on the server once they are copied: add a remote destination first');
+      const before = defaultsOf(deps.settings);
+      const after = { server: count, remote: remoteCount };
+      const copying = deps.offsite.copiesScheduledBackups();
+      // The defaults themselves, as a site with nothing of its own goes by them; only a change that
+      // makes them short, so a destination removed since blocks no other change.
+      if (changeProblem(resolveCounts(before, null), resolveCounts(after, null), copying)) {
+        if (!copying) {
+          throw badRequest('backupRetention 0 keeps no backups on the server once they are copied: add a remote destination that copies scheduled backups first');
         }
-        if (remoteCount === null) {
-          throw badRequest('backupRetention 0 needs a number in remoteBackupRetention: how many backups each site keeps remotely, 0 = every one');
-        }
+        throw badRequest('backupRetention 0 needs a number in remoteBackupRetention: how many backups each site keeps remotely, 0 = every one');
       }
-      const destinations = deps.offsite.anyConfigured();
+      // The sites these defaults leave short, that were not before: a site short already - its
+      // destination removed since - blocks no change that leaves its counts as they are.
       const stuck = everySitesOwnCounts(deps.db).flatMap((site) => {
-        const problem = countsProblem(resolveCounts(defaults, site), destinations);
+        const problem = changeProblem(resolveCounts(before, site), resolveCounts(after, site), copying);
         return problem ? [`${site.slug}: ${problem}`] : [];
       });
       if (stuck.length > 0) {

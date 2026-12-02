@@ -284,6 +284,14 @@ export type JobCategory = (typeof jobCategories)[number];
 
 /** `import`: the first backup of an imported site, taken once it is up. */
 export const backupTypes = ['manual', 'scheduled', 'pre_restore', 'pre_update', 'final', 'move', 'panel', 'import'] as const;
+
+/**
+ * Backup kinds deleted once they are older than their keep period: `backupKeepDays`, unless their
+ * site sets its own. They come when something happens to a site, any number a day or none for
+ * months, so a number of days is how long they stay. Manual and final backups are not among them:
+ * a person asked for each of those, and keeps it until they delete it.
+ */
+export const EXPIRING_BACKUP_TYPES = ['pre_update', 'pre_restore', 'move', 'import'] as const;
 export type BackupType = (typeof backupTypes)[number];
 
 /** Which kinds of backup a destination copies. The transient ones are excluded by default. */

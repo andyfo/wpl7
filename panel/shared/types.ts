@@ -1822,6 +1822,8 @@ export interface MetaDto {
   backupRetention: number;
   /** How many copies of each site's scheduled backups each remote destination keeps, unless it says otherwise; 0 = every one; null = as on the server. */
   remoteBackupRetention: number | null;
+  /** After how many days the copies of the kinds `backupKeepDays` deletes go; 0 = never; null = with their backups. */
+  remoteBackupKeepDays: number | null;
   /** The kinds of backup the destinations not paused copy, all of them together. */
   offsiteCopyTypes: BackupType[];
   /**

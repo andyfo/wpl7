@@ -5,6 +5,7 @@ import { describeCron } from '../../../../shared/cron';
 import type { MetaDto, SiteDetail } from '../../../../shared/types';
 import { api } from '../../api/client';
 import { CronField } from '../CronField';
+import { cronScheduleProblem } from '../../lib/schedules';
 import { Button, compactInputClass, Spinner } from '../ui';
 
 /**
@@ -24,13 +25,14 @@ interface Props {
 
 function useSave(slug: string, onSaved: Props['onSaved'], onError: Props['onError']) {
   const [busy, setBusy] = useState(false);
-  const save = (body: SiteBackupSettingsBody, undo: () => void) => {
+  /** `undo` puts a picked choice back when the save fails; a value typed in stays, to be put right. */
+  const save = (body: SiteBackupSettingsBody, undo?: () => void) => {
     setBusy(true);
     onError(null);
     void api<SiteDetail>(`/api/sites/${slug}/backup-settings`, { method: 'PUT', body })
       .then(onSaved)
       .catch((err: unknown) => {
-        undo();
+        undo?.();
         onError(err);
       })
       .finally(() => setBusy(false));
@@ -49,14 +51,22 @@ const scheduleModeOf = (site: SiteDetail): ScheduleMode => (!site.backupsEnabled
 export function BackupScheduleSetting({ site, meta, onSaved, onError }: Props) {
   const stored = scheduleModeOf(site);
   const [mode, setMode] = useState<ScheduleMode>(stored);
+  // Its own, or Settings' to start from: read again once meta is there, until it is edited.
   const [cron, setCron] = useState(site.backupCron ?? meta?.backupCron ?? '0 3 * * *');
+  const [edited, setEdited] = useState(false);
   const { busy, save } = useSave(site.slug, onSaved, onError);
   // Saved here or elsewhere: the control shows what is stored.
   useEffect(() => {
     setMode(scheduleModeOf(site));
     if (site.backupCron) setCron(site.backupCron);
   }, [site.backupsEnabled, site.backupCron]);
+  useEffect(() => {
+    if (!site.backupCron && !edited && meta?.backupCron) setCron(meta.backupCron);
+  }, [meta?.backupCron, site.backupCron, edited]);
   const unsaved = mode === 'custom' && (stored !== 'custom' || cron !== site.backupCron);
+  // What the panel would refuse, said before Save: a schedule croner cannot run, or one that runs
+  // more often than every five minutes.
+  const problem = mode === 'custom' ? cronScheduleProblem(cron, meta?.timezone) : null;
 
   return (
     <div className="flex w-full flex-col gap-2">
@@ -80,15 +90,26 @@ export function BackupScheduleSetting({ site, meta, onSaved, onError }: Props) {
           <option value="custom">Custom</option>
         </select>
         {unsaved && (
-          <Button small disabled={busy} onClick={() => save({ schedule: cron }, () => setMode(stored))}>
-            Save
-          </Button>
+          <span title={problem ?? undefined}>
+            <Button small disabled={busy || problem !== null} onClick={() => save({ schedule: cron })}>
+              Save
+            </Button>
+          </span>
         )}
         {busy && <Spinner />}
       </div>
       {mode === 'custom' && (
         <div className="max-w-md">
-          <CronField label="This site's schedule" value={cron} onChange={setCron} timezone={meta?.timezone} />
+          <CronField
+            label="This site's schedule"
+            value={cron}
+            onChange={(expr) => {
+              setEdited(true);
+              setCron(expr);
+            }}
+            timezone={meta?.timezone}
+          />
+          {problem && <p className="mt-1 text-xs text-red-700">{problem}</p>}
         </div>
       )}
     </div>
@@ -154,12 +175,7 @@ export function BackupCountSetting({ site, meta, where, onSaved, onError }: Prop
             onChange={(e) => setText(e.target.value)}
           />
           {unsaved && (
-            <Button
-              small
-              disabled={!valid || busy}
-              title={valid ? undefined : `0 to ${max}`}
-              onClick={() => save({ [key]: n }, () => setMode(storedMode))}
-            >
+            <Button small disabled={!valid || busy} title={valid ? undefined : `0 to ${max}`} onClick={() => save({ [key]: n })}>
               Save
             </Button>
           )}

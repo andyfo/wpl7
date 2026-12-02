@@ -40,6 +40,7 @@ describe('built-in schedules', () => {
       'reminders',
       'domain-lookups',
       'backups',
+      'site-backups',
       'wp-scan',
       'malware-scan',
       'offsite',

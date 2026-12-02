@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import {
   backupCopies,
   backupDestinations,
@@ -523,11 +523,12 @@ describe('remote retention', () => {
     expect(w.offsite.tick().created).toBe(0);
   });
 
-  it('keeps the newest copy each site has at a destination, a deleted site\'s too', async () => {
+  it("keeps the newest copy each site has at a destination, a deleted site's counted apart from the one that took its name", async () => {
     const w = await makeWorld({ exec: hostExec });
     const old = makeSite(w, 'shop');
     const dest = addDestination(w);
-    const [o1, o2] = await dailyBackups(w, old, 2);
+    // Its newest never reached this destination: the newest copy here is the one before it.
+    const [o1, o2] = await dailyBackups(w, old, 3);
     copyAt(w, o1!, dest);
     copyAt(w, o2!, dest);
     await offServer(w, o1!, o2!);
@@ -538,7 +539,9 @@ describe('remote retention', () => {
     copyAt(w, n1!, dest);
     copyAt(w, n2!, dest);
 
-    expect(await w.offsite.applyRetention(keepCopies(2))).toBe(1);
+    // Each by its own ranking: the new site's are on its server, and stay; of the deleted site's,
+    // past the count of 1, the newest copy here stays.
+    expect(await w.offsite.applyRetention(keepCopies(1))).toBe(1);
     expect(copiedIds(w)).toEqual([o2!.id, n1!.id, n2!.id]);
   });
 
@@ -892,6 +895,55 @@ describe('Settings -> Backups, for the remote copies', () => {
     expect(await w.offsite.applyRetention()).toBe(3 + 1);
     expect(copiesOf(w, made.get('mine')![3]!.id)).toHaveLength(1);
     expect(made.get('theirs')!.map((row) => copiesOf(w, row.id).length)).toEqual([0, 1, 1, 1]);
+  });
+
+  it('queues, reads back and spares by age only the backups of a site that keeps none on the server', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    // Remote copies past the server's days stay: what retention takes on the server shows.
+    w.deps.settings.update({ backupRetention: 10, remoteBackupRetention: 3, backupKeepDays: 30, remoteBackupKeepDays: 365 });
+    addDestination(w, {
+      provider: 'ftp',
+      config: { host: 'ftp.example.com', port: '21', user: 'backup', tls: 'explicit', path: 'backups' },
+      secrets: { pass: 'sekrit' },
+    });
+    const dest = w.offsite.list()[0]!;
+    const mine = makeSite(w, 'mine');
+    const theirs = makeSite(w, 'theirs');
+    w.deps.sites.setBackupSettings('mine', { onServer: 0 });
+
+    // The upload is read back where the site's files are to leave the server, and only there.
+    const readBack = async (site: SiteRow) => {
+      const backup = await w.core.backup.create(site, 'scheduled', {});
+      w.offsite.tick();
+      const before = rcloneCalls(w).length;
+      await w.offsite.uploadBackup(backup.id);
+      return rcloneCalls(w).slice(before).some((c) => / check /.test(c.argv) && c.argv.includes('--download'));
+    };
+    expect(await readBack(mine)).toBe(true);
+    expect(await readBack(theirs)).toBe(false);
+
+    // A backup copied earlier leaves through a queued compare: the site's that keeps none, alone.
+    const older = { mine: await w.core.backup.create(mine, 'scheduled', {}), theirs: await w.core.backup.create(theirs, 'scheduled', {}) };
+    w.db.delete(backupCopies).where(inArray(backupCopies.backupId, [older.mine.id, older.theirs.id])).run();
+    w.db.update(jobs).set({ status: 'succeeded' }).run();
+    copyAt(w, older.mine, dest);
+    copyAt(w, older.theirs, dest);
+    w.offsite.tick();
+    const leaving = w.db.select().from(jobs).where(eq(jobs.type, 'backup.offsite')).all().filter((j) => (JSON.parse(j.payload) as { leaveServer?: boolean }).leaveServer);
+    expect(leaving.map((j) => j.siteSlug)).toEqual(['mine']);
+    w.db.update(jobs).set({ status: 'succeeded' }).run();
+
+    // Past their days, a copied backup of each: the one of the site that keeps none waits for the
+    // compare; the other's files go, as its copy stays.
+    const aged = (site: SiteRow) => w.core.backup.create(site, 'pre_update', {});
+    const old = { mine: await aged(mine), theirs: await aged(theirs) };
+    for (const row of [old.mine, old.theirs]) {
+      w.db.update(backups).set({ createdAt: Date.now() - 40 * DAY }).where(eq(backups.id, row.id)).run();
+      copyAt(w, row, dest);
+    }
+    await runHousekeeping(w.core, log);
+    expect(rowOf(w, old.mine.id)!.filesPresent).toBe(1);
+    expect(rowOf(w, old.theirs.id)!.filesPresent).toBe(0);
   });
 
   it('queues the ones copied before the server kept none, one at a time per server, in a lane of their own', async () => {

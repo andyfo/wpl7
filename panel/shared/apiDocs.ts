@@ -2396,7 +2396,7 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
         method: 'PUT',
         path: '/api/settings',
         summary: 'Change settings: schedules, retentions, limits, site defaults',
-        input: 'any subset of the settings object; remoteBackupRetention and remoteBackupKeepDays take null = as on the server; backupRetention 0 keeps no backups on the server once copied, and needs a remote destination and a number in remoteBackupRetention',
+        input: 'any subset of the settings object; remoteBackupRetention and remoteBackupKeepDays take null = as on the server; backupRetention 0 keeps no backups on the server once copied, and needs a destination that copies scheduled backups and a number in remoteBackupRetention; a change that leaves a site with nowhere to keep its backups is refused (400), naming it',
         // Not `job: true`: the answer is a 200, and usually with no jobs in it.
         returns: '{settings, jobs[]} - jobs: one per server when a site container limit changed',
         danger: true,

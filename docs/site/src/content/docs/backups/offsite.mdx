@@ -14,6 +14,8 @@ sources:
   - panel/web/src/pages/BackupStorage.tsx
   - panel/web/src/components/backups/BackupParts.tsx
   - panel/web/src/pages/SiteDetail.tsx
+  - panel/src/services/backupPolicy.ts
+  - panel/web/src/components/backups/SiteBackupSettings.tsx
 ---
 
 import Screenshot from '~/components/Screenshot.astro';
@@ -99,7 +101,9 @@ you saved, open **I already have a passphrase for this bucket** and paste both h
 beside **On the server**. It sets how long the copies are kept, at every destination. A field left
 empty shows **Same**, and keeps the copies as long as the server keeps the backup, a site's own
 keep period included. A number applies to every site's copies instead, and a count is of the copies
-each destination holds:
+each destination holds. A site's **Kept remotely** on its **Backups** tab is its own count, as
+[Give one site settings of its own](/docs/backups/overview/#give-one-site-settings-of-its-own)
+shows:
 
 | Row | Keeps, at each destination |
 |---|---|
@@ -119,9 +123,10 @@ Pair it with lifecycle rules, Object Lock or a key that cannot delete.
 
 <Since v="0.6.0" /> In **Settings → Backups**, set **On the server** to 0 in the row **Scheduled,
 and the panel's own**. Enter how many to keep under **Remote copies** beside it, and choose **Save
-settings**. **Same** is refused there, as it would be none. Once every copy of a backup is done,
-its files leave the server, and it is listed as **remote only**. To restore it, choose **Fetch
-back** first.
+settings**. **Same** is refused there, as it would be none. For one site, set **Kept on this
+server** to 0 on its **Backups** tab instead. Either way it takes a destination that copies
+scheduled backups. Once every copy of a backup is done, its files leave the server, and it is listed
+as **remote only**. To restore it, choose **Fetch back** first.
 
 A copy counts only if **Fetch back** could use it: its `manifest.json` and `sha256sums` are there,
 and every file `sha256sums` lists is there and matches. No copy is made of a backup whose files on the
@@ -145,7 +150,7 @@ These stay on the server too:
 - The panel's newest database backup. It is what the panel is restored from when its database is
   lost. Its older ones leave once copied.
 - A backup no copy is made of, such as one whose copy failed for good. Each site keeps as many of
-  those as **Remote copies** says. The kinds a destination does not copy, by default the ones taken
+  those as its remote count says. The kinds a destination does not copy, by default the ones taken
   before an update or a restore, at a move or on import, go by days as usual.
 - A site's newest backup, until its copy at a destination without **Retention is managed by the
   provider** has compared with it. The panel cannot tell how long a provider keeps the others.

@@ -13,6 +13,8 @@ sources:
   - panel/web/src/components/backups/KeepDays.tsx
   - panel/web/src/lib/backupFilters.ts
   - panel/web/src/pages/Backups.tsx
+  - panel/src/services/backupPolicy.ts
+  - panel/web/src/components/backups/SiteBackupSettings.tsx
 ---
 
 import Screenshot from '~/components/Screenshot.astro';
@@ -83,11 +85,10 @@ again as it goes: if a site's newest was deleted meanwhile, the next newest stay
 
 ## Limits
 
-- A number in the **Remote copies** column applies to every site's copies. A site's own keep period
-  then applies to its backups on the server only.
-- A site cannot keep a number of scheduled backups of its own. **Scheduled, and the panel's own**
-  in **Settings → Backups** applies to every site.
-- A deleted site's scheduled backups do not go by age: its newest ones stay, as many as the count.
+- A number in the **Remote copies** column applies to every site's copies, but a site's own
+  **Kept remotely**. A site's own keep period then applies to its backups on the server only.
+- A deleted site's backups follow **Settings → Backups**, also once another site has taken its
+  name. Its scheduled backups do not go by age: its newest ones stay, as many as the count.
   **Delete old backups** with **Deleted sites** removes them.
 - One deletion takes at most 5,000 backups. **Delete old backups** asks for fewer when more match.
 

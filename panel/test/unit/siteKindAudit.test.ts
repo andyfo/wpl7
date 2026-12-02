@@ -70,9 +70,8 @@ const SITE_QUERY_REVIEW: Record<string, Record<string, Verdict>> = {
   'services/alerts.ts': { vulnerabilities: both('alerts are for every site') },
   'services/backupPolicy.ts': {
     everySitesOwnCounts: both('backup counts, which sites of either kind have'),
-    countsForSlug: both('backup counts, which sites of either kind have'),
     countsForBackup: both('backup counts, which sites of either kind have'),
-    anyLeavesServer: both('backup counts, which sites of either kind have'),
+    leavingBackups: both('backup counts, which sites of either kind have'),
   },
   'services/backup.ts': {
     expire: both("reads each site's own keep period: the backups of either kind are deleted by age"),
@@ -243,7 +242,7 @@ const SITE_APP_REVIEW: Record<string, Record<string, AppVerdict>> = {
   'services/reminders.ts': { siteRows: apps('domain and PHP reminders are for PHP sites too') },
   'services/alerts.ts': { vulnerabilities: apps('the WordPress inventory, which has no rows for a PHP site') },
   'services/backup.ts': { expire: EITHER_BACKUP, keepDaysOf: EITHER_BACKUP },
-  'services/backupPolicy.ts': { everySitesOwnCounts: EITHER_BACKUP, countsForSlug: EITHER_BACKUP, countsForBackup: EITHER_BACKUP, anyLeavesServer: EITHER_BACKUP },
+  'services/backupPolicy.ts': { everySitesOwnCounts: EITHER_BACKUP, countsForBackup: EITHER_BACKUP, leavingBackups: EITHER_BACKUP },
   'services/blocklist.ts': { block: APP_NAMES, toDto: APP_NAMES },
   'services/connections.ts': {
     enroll: EXTERNAL_ONLY,
@@ -415,9 +414,8 @@ const SITE_IMAGE_REVIEW: Record<string, Record<string, ImageVerdict>> = {
     keepDaysOf: images('backups of every app'),
   },
   'services/backupPolicy.ts': {
-    anyLeavesServer: images('backup counts, which every app has'),
+    leavingBackups: images('backup counts, which every app has'),
     countsForBackup: images('backup counts, which every app has'),
-    countsForSlug: images('backup counts, which every app has'),
     everySitesOwnCounts: images('backup counts, which every app has'),
   },
   'services/blocklist.ts': {

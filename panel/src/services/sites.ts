@@ -474,22 +474,9 @@ export class SitesService {
   }
 
   /**
-   * Take one site in or out of the scheduled backup run. Not a job: nothing on the server
-   * changes, only whether the cron enqueues this site - so it applies the moment it returns.
-   */
-  setBackupsEnabled(slug: string, enabled: boolean): SiteRow {
-    const site = this.bySlug(slug, { kinds: 'any' });
-    return this.db
-      .update(sites)
-      .set({ backupsEnabled: enabled ? 1 : 0, updatedAt: Date.now() })
-      .where(eq(sites.id, site.id))
-      .returning()
-      .get();
-  }
-
-  /**
-   * After how many days this site's backups are deleted: null follows the panel's setting, 0 keeps
-   * them. Not a job either: the nightly housekeeping reads it when it deletes old backups.
+   * After how many days this site's backups taken before an update or a restore, at a move or on
+   * import are deleted: null follows the panel's setting, 0 keeps them. Not a job either: the nightly
+   * housekeeping reads it when it deletes old backups.
    */
   setBackupKeepDays(slug: string, days: number | null): SiteRow {
     const site = this.bySlug(slug, { kinds: 'any' });
@@ -623,20 +610,6 @@ export class SitesService {
         onServer: s.backupRetention,
         remoteCopies: s.offsiteEnabled === 0 ? 'none' : s.remoteBackupRetention,
       }));
-  }
-
-  /**
-   * Take one site in or out of the offsite copies. Existing copies are kept: switching this
-   * off means "stop sending new ones", not "delete what is already in the bucket".
-   */
-  setOffsiteEnabled(slug: string, enabled: boolean): SiteRow {
-    const site = this.bySlug(slug, { kinds: 'any' });
-    return this.db
-      .update(sites)
-      .set({ offsiteEnabled: enabled ? 1 : 0, updatedAt: Date.now() })
-      .where(eq(sites.id, site.id))
-      .returning()
-      .get();
   }
 
   /**

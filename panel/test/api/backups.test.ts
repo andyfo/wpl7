@@ -537,7 +537,7 @@ describe('PUT /api/settings: how long backups are kept', () => {
     // None on the server: not without a destination to keep them at...
     const nowhere = await settings({ backupRetention: 0, remoteBackupRetention: 5 });
     expect(nowhere.statusCode).toBe(400);
-    expect(nowhere.body).toMatch(/add a remote destination first/);
+    expect(nowhere.body).toMatch(/add a remote destination that copies scheduled backups first/);
     const dest = ctx.world.offsite.create({
       name: 'bucket',
       provider: 's3',
@@ -564,7 +564,7 @@ describe('PUT /api/settings: how long backups are kept', () => {
     const meta = async () => (await ctx.app.inject({ method: 'GET', url: '/api/meta', headers: ctx.headers })).json();
     const settings = async (payload: unknown) =>
       ctx.app.inject({ method: 'PUT', url: '/api/settings', headers: ctx.headers, payload });
-    expect(await meta()).toMatchObject({ backupRetention: 10 });
+    expect(await meta()).toMatchObject({ backupRetention: 10, remoteBackupRetention: null, remoteBackupKeepDays: null });
     for (const gone of ['backupKeepLocal', 'remoteRetentionOwn']) expect(await meta()).not.toHaveProperty(gone);
     ctx.world.offsite.create({
       name: 'bucket',
@@ -572,8 +572,8 @@ describe('PUT /api/settings: how long backups are kept', () => {
       config: { accessKeyId: 'AKIA', region: 'eu-central-1', bucket: 'b', prefix: 'p' },
       secrets: { secretAccessKey: 'sekrit' },
     });
-    expect((await settings({ backupRetention: 0, remoteBackupRetention: 5 })).statusCode).toBe(200);
-    expect(await meta()).toMatchObject({ backupRetention: 0 });
+    expect((await settings({ backupRetention: 0, remoteBackupRetention: 5, remoteBackupKeepDays: 90 })).statusCode).toBe(200);
+    expect(await meta()).toMatchObject({ backupRetention: 0, remoteBackupRetention: 5, remoteBackupKeepDays: 90 });
     expect((await settings({ backupRetention: 3, remoteBackupRetention: null })).statusCode).toBe(200);
     expect(await meta()).toMatchObject({ backupRetention: 3 });
   });
@@ -684,9 +684,19 @@ describe("PUT /api/sites/:slug/backup-settings: a site's own backup settings", (
     // The old switch goes the same way.
     const off = await ctx.app.inject({ method: 'PUT', url: '/api/sites/alpha/offsite-enabled', headers: ctx.headers, payload: { enabled: false } });
     expect(off.statusCode).toBe(400);
-    // A destination removed since blocks no other change.
+    // A destination removed since blocks no change that leaves its counts as they are, from here or
+    // from Settings, nor the old switch sent again.
     ctx.world.db.delete(backupDestinations).where(eq(backupDestinations.id, dest.id)).run();
     expect((await put({ schedule: '0 4 * * *' })).statusCode).toBe(200);
+    expect((await put({ onServer: 0, remoteCopies: 5 })).statusCode).toBe(200);
+    const again = await ctx.app.inject({ method: 'PUT', url: '/api/sites/alpha/offsite-enabled', headers: ctx.headers, payload: { enabled: true } });
+    expect(again.statusCode, again.body).toBe(200);
+    const settings = await ctx.app.inject({ method: 'PUT', url: '/api/settings', headers: ctx.headers, payload: { backupRetention: 20 } });
+    expect(settings.statusCode, settings.body).toBe(200);
+    // A paused destination copies nothing: none on the server is refused while it is the only one.
+    const paused = bucket(ctx);
+    ctx.world.offsite.update(paused.id, { enabled: false });
+    await refused({ onServer: 0, remoteCopies: 6 }, /needs a remote destination that copies scheduled backups/);
   });
 
   it("refuses Settings' defaults that a site's own settings could not keep", async () => {

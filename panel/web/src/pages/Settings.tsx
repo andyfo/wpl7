@@ -582,7 +582,7 @@ function BackupsTab({ s, set, meta, ownBackupKeepDays, ownBackupSettings, ownBac
             sites={ownBackupSettings.flatMap((site) =>
               site.schedule === null
                 ? []
-                : [{ slug: site.slug, label: site.schedule === 'off' ? 'off' : (describeCron(site.schedule) ?? site.schedule).replace(/\.$/, '').toLowerCase() }],
+                : [{ slug: site.slug, label: site.schedule === 'off' ? 'off' : (describeCron(site.schedule) ?? site.schedule).replace(/\.$/, '').replace(/^./, (c) => c.toLowerCase()) }],
             )}
           />
         </div>

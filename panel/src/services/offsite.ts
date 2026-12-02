@@ -1,7 +1,7 @@
 // @docs backups/offsite, help/troubleshooting, reference/manual-recovery
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { and, asc, desc, eq, inArray, isNotNull, lt, ne, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNotNull, isNull, lt, ne, sql } from 'drizzle-orm';
 import type { Db } from '../db/index.js';
 import {
   backupCopies,
@@ -39,8 +39,8 @@ import {
 import { shellQuote } from '../servers/sshExec.js';
 import type { ServerHandle, ServerRegistry } from '../servers/registry.js';
 import type { JobWorker } from '../jobs/worker.js';
-import { EXPIRING_BACKUP_TYPES, PRUNED_BACKUP_TYPES, type BackupService, type LogFn } from './backup.js';
-import { anyLeavesServer, countsForBackup, countsForSlug } from './backupPolicy.js';
+import { EXPIRING_BACKUP_TYPES, PRUNED_BACKUP_TYPES, type BackupService, type BackupSite, type LogFn } from './backup.js';
+import { countsForBackup, leavingBackups } from './backupPolicy.js';
 import type { SettingsService } from './settings.js';
 import type { MailService } from './mail.js';
 import type { Logger } from './index.js';
@@ -208,7 +208,7 @@ export interface RemoteRetention {
    * Otherwise each destination keeps its own newest `count` copies of the site, so one that missed
    * backups - paused, or failing - keeps as many recovery points as the others.
    */
-  countFor(slug: string): { count: number; isServers: boolean };
+  countFor(site: BackupSite): { count: number; isServers: boolean };
   /** After how many days this backup's copies go; 0 = not by age. */
   daysFor(backup: BackupRow): number;
   /** The shortest period daysFor gives any backup, above 0; Infinity when none goes by age. */
@@ -300,6 +300,14 @@ export class OffsiteService {
     const key = this.cryptOf(this.byId(id));
     if (!key) throw badRequest('This destination is not encrypted');
     return key;
+  }
+
+  /**
+   * Whether a destination copies scheduled backups now: not paused, and taking them. What keeping
+   * none on the server needs, or nothing would leave it (services/backupPolicy.ts countsProblem).
+   */
+  copiesScheduledBackups(): boolean {
+    return this.list().some((d) => d.enabled === 1 && this.copyTypesOf(d).includes('scheduled'));
   }
 
   anyConfigured(): boolean {
@@ -1149,10 +1157,11 @@ export class OffsiteService {
     return {
       // A site that keeps none on the server has a remote count of its own or Settings' (refused
       // otherwise, PUT /api/settings and the site's); were it "as on the server" anyway, it would be
-      // 0, which keeps every copy. A site that copies none now keeps the copies it has by its count.
-      countFor(slug: string) {
-        const counts = countsForSlug(db, settings, slug);
-        return { count: counts.remote, isServers: counts.remoteIsServers };
+      // 0, which keeps every copy. A site that copies none now keeps the copies it has, its count of
+      // them at each destination: the server's ranking holds backups that will never be copied.
+      countFor(site: BackupSite) {
+        const counts = countsForBackup(db, settings, site);
+        return { count: counts.remote, isServers: counts.remoteIsServers && counts.copied };
       },
       daysFor(row: BackupRow) {
         return own('remoteBackupKeepDays') ?? backup.keepDaysOf(row, server);
@@ -1193,19 +1202,20 @@ export class OffsiteService {
 
   /** The copies here past their site's newest `count`: of its backups as the server ranks them, or of the copies here. */
   private async pruneCopies(dest: BackupDestinationRow, policy: RemoteRetention, ctx: CopyLog): Promise<number> {
-    const slugs = this.db
-      .selectDistinct({ slug: backups.siteSlug })
+    // Per site as the server ranks them (BackupService.prunedSites): a deleted site's apart.
+    const sitesHere = this.db
+      .selectDistinct({ slug: backups.siteSlug, siteId: backups.siteId })
       .from(backupCopies)
       .innerJoin(backups, eq(backups.id, backupCopies.backupId))
       .where(and(eq(backupCopies.destinationId, dest.id), eq(backupCopies.status, 'complete'), inArray(backups.type, [...PRUNED_BACKUP_TYPES])))
-      .orderBy(asc(backups.siteSlug))
-      .all()
-      .map((r) => r.slug);
+      .orderBy(asc(backups.siteSlug), asc(backups.siteId))
+      .all();
     let removed = 0;
-    for (const slug of slugs) {
+    for (const site of sitesHere) {
+      const { slug } = site;
       // Read for each site as it is reached, like the server's prune: a setting changed or a
       // deletion queued while the sites before it were pruned counts too.
-      const { count: keep, isServers } = policy.countFor(slug);
+      const { count: keep, isServers } = policy.countFor(site);
       if (keep <= 0) continue;
       const away = this.backup.goingAway();
       // Oldest first, newest last: the ranking of the copies here, when that is what the count is of.
@@ -1218,6 +1228,7 @@ export class OffsiteService {
             eq(backupCopies.destinationId, dest.id),
             eq(backupCopies.status, 'complete'),
             eq(backups.siteSlug, slug),
+            site.siteId === null ? isNull(backups.siteId) : eq(backups.siteId, site.siteId),
             eq(backups.status, 'complete'),
             inArray(backups.type, [...PRUNED_BACKUP_TYPES]),
           ),
@@ -1225,7 +1236,7 @@ export class OffsiteService {
         .orderBy(asc(backups.createdAt), asc(backups.id))
         .all();
       const ranked = isServers
-        ? this.backup.prunedRanking(slug, away).map((b) => b.id)
+        ? this.backup.prunedRanking(slug, away, site.siteId).map((b) => b.id)
         : copies.map((c) => c.backupId).filter((id) => !away.has(id)).reverse();
       const staying = new Set(ranked.slice(0, keep));
       for (const { id } of copies) removed += await this.retireCopy(id, dest.id, (b) => !staying.has(b.id), ctx);
@@ -1481,13 +1492,17 @@ export class OffsiteService {
    * fetches of the server's offsite lane never wait behind them.
    */
   private enqueueLeaving(doomed: ReadonlyMap<number, unknown>): number {
-    if (!this.worker || !anyLeavesServer(this.db, this.settings)) return 0;
+    // Only the sites that keep none on the server: every other site's backups stay, and a look at
+    // each of them would be a few queries every tick for nothing.
+    if (!this.worker) return 0;
+    const leaving = leavingBackups(this.db, this.settings);
+    if (!leaving) return 0;
     const copied = sql`exists (select 1 from ${backupCopies} where ${backupCopies.backupId} = ${backups.id})`;
     const undone = sql`exists (select 1 from ${backupCopies} where ${backupCopies.backupId} = ${backups.id} and ${backupCopies.status} <> 'complete')`;
     const candidates = this.db
       .select({ id: backups.id, serverId: backups.serverId, siteSlug: backups.siteSlug })
       .from(backups)
-      .where(and(eq(backups.status, 'complete'), eq(backups.filesPresent, 1), copied, sql`not ${undone}`))
+      .where(and(eq(backups.status, 'complete'), eq(backups.filesPresent, 1), leaving, copied, sql`not ${undone}`))
       .orderBy(asc(backups.createdAt), asc(backups.id))
       .all();
     if (candidates.length === 0) return 0;
