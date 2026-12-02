@@ -1,0 +1,13 @@
+# /etc/wp-cli/config.yml: WP-CLI 3's system-wide config, read before any other. It keeps two of
+# WP-CLI 2's defaults for every command run in a site's container, the panel's and anyone's.
+# A site's own wp-cli.yml, or a flag such as --context=admin, still decides for itself.
+# @docs get-started/how-it-works, reference/third-party
+
+# WP-CLI 3 runs `wp plugin` and `wp theme` inside wp-admin: admin_init fires, as an administrator,
+# and a plugin that redirects there (a welcome page) ends the command with no output.
+context: cli
+
+# WP-CLI 3 no longer lifts memory_limit, so a command would get the site's own limit
+# (uploads.ini). WP-CLI 2 ran every command without one; the container's memory limit holds.
+require:
+  - /etc/wp-cli/unlimited-memory.php

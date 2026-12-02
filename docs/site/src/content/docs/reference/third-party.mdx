@@ -38,7 +38,7 @@ when these pages were built, read from the files in the last column.
 | phpredis | The client PHP talks to Redis with | 6.3.0, from PECL | PHP-3.01 | `deploy/wordpress-image/Dockerfile` |
 | Redis Object Cache plugin | Connects WordPress to Redis. Installed on a WordPress site when its object cache is switched on | The latest release on wordpress.org | GPL-3.0 | `panel/src/jobs/handlers/caches.ts` |
 | tini | Process 1 in each site's container | Debian's package, in the site image | MIT | `deploy/wordpress-image/Dockerfile` |
-| WP-CLI | WordPress commands inside each site | The latest stable release when the site image is built | MIT | `deploy/wordpress-image/Dockerfile` |
+| WP-CLI | WordPress commands inside each site | 3.0.1, checked by SHA-512, with two of WP-CLI 2's defaults kept | MIT | `deploy/wordpress-image/Dockerfile`, `deploy/wordpress-image/wp-cli-config.yml` |
 | msmtp | Hands PHP's `mail()` and `sendmail` to the relay, through WPL7's `wpl7-sendmail` | Debian's package, in the site image | GPL-3.0 | `deploy/wordpress-image/Dockerfile` |
 | Node.js | Runs the panel | 22, from `node:22-bookworm-slim` | MIT | `panel/Dockerfile` |
 | Inter | The panel's typeface, served by the panel itself | 4.001 | SIL Open Font License 1.1 | `panel/web/src/fonts/` |
@@ -51,6 +51,9 @@ when these pages were built, read from the files in the last column.
   the Redis Object Cache plugin either. Redis has no network port, and runs as a separate process.
 - msmtp is Debian's package, unmodified. WPL7's `wpl7-sendmail` runs it, and gives it one sender for
   each message.
+- WP-CLI runs unmodified. The site image's `/etc/wp-cli/config.yml` keeps two of WP-CLI 2's
+  defaults: commands run outside wp-admin, and without a memory limit. A site's own `wp-cli.yml`,
+  or a flag, still decides for itself.
 - SFTPGo is the one modified component. WPL7 builds it from a fixed upstream commit with one
   patch: an overwrite keeps the old file until the new one is complete. The patch ships inside
   the image, in `/usr/share/doc/wpl7-sftpgo/`.
