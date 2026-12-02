@@ -826,8 +826,9 @@ export class BackupService {
    * With none kept on the server (`serverCount` 0), backups leave it once copied, after a copy has
    * compared (OffsiteService.removeLocalOnceCopied), but the panel's newest snapshot, which
    * recovering the panel by hand starts from. The count here is then the remote one
-   * (`remoteCount`, 0 = every one): what is past it goes, and a backup no copy was made of stays
-   * until it is.
+   * (`remoteCount`, 0 = every one), and only for what no copy was made of: it stays until it is past
+   * the count, then goes. One with a copy leaves through the compare whatever its place: the copy
+   * is what it is left with, and the remote count can keep a copy the server's ranking is past.
    *
    * A failed one holds nothing: it goes once that many newer ones are there, failed or not.
    */
@@ -853,7 +854,7 @@ export class BackupService {
       const rows = this.prunedRanking(slug, this.goingAway());
       for (const row of rows.slice(keep)) {
         opts.checkCanceled?.();
-        tally(await this.retire(row));
+        tally(await this.retire(row, { uncopiedOnly: serverCount === 0 }));
       }
       for (const row of this.failedPast(slug, keep)) {
         opts.checkCanceled?.();
@@ -907,10 +908,12 @@ export class BackupService {
    *
    * Like `prune`, this is local retention: a backup with a complete offsite copy only gives up
    * its files here, and its copies follow the remote retention (OffsiteService.applyRetention).
+   * `uncopiedOnly`, with none kept on the server: one with a copy is left to leave through the
+   * compare (OffsiteService.removeLocalOnceCopied), as `prune` leaves it.
    */
   async expire(
     keep: KeepDays,
-    opts: { now?: number; checkCanceled?: () => void } = {},
+    opts: { now?: number; checkCanceled?: () => void; uncopiedOnly?: boolean } = {},
   ): Promise<{ deleted: number; offsiteOnly: number }> {
     const now = opts.now ?? Date.now();
     const out = { deleted: 0, offsiteOnly: 0 };
@@ -946,7 +949,7 @@ export class BackupService {
       opts.checkCanceled?.();
       const days = daysFor(row);
       if (days <= 0 || row.createdAt >= now - days * DAY_MS) continue;
-      const done = await this.retire(row);
+      const done = await this.retire(row, { uncopiedOnly: opts.uncopiedOnly });
       if (done) out[done]++;
     }
     return out;
@@ -1060,8 +1063,9 @@ export class BackupService {
   /**
    * Retention's part in one backup past it: deleted, or - with a complete offsite copy - its local
    * files removed, the row staying as offsite-only. Null when it is left for the next run.
+   * `uncopiedOnly`: one with a complete copy is left as it is, for the compare to take its files.
    */
-  private async retire(listed: BackupRow): Promise<'deleted' | 'offsiteOnly' | null> {
+  private async retire(listed: BackupRow, opts: { uncopiedOnly?: boolean } = {}): Promise<'deleted' | 'offsiteOnly' | null> {
     // Everything here is read as each backup is reached, not once for the run: taking the ones
     // before it took a while, and a backup deleted, fetched back or on its way out meanwhile
     // changes what may be taken.
@@ -1076,6 +1080,7 @@ export class BackupService {
     const copies = this.copiesOf(row.id);
     const copied = copies.some((c) => c.status === 'complete');
     if (row.filesPresent === 0 && copied) return null; // offsite-only already
+    if (copied && opts.uncopiedOnly) return null; // OffsiteService.removeLocalOnceCopied compares a copy first
     if (row.filesPresent === 1 && this.fetchedLately(row.id)) return null;
     if (this.activeJobFor(row)) return null; // a restore/move/backup of this site is in flight; next run
     if (row.filesPresent === 1 && this.isBeingRead(row.id)) return null; // a download is streaming it

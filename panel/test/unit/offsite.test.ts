@@ -820,6 +820,50 @@ describe('Settings -> Backups, for the remote copies', () => {
     expect(await removeOnce(w, first.id)).toBe(true);
   });
 
+  it("leaves a copied backup's files to the compare when the server keeps none, past the remote count too", async () => {
+    // The remote count keeps 1, and the newer backups have no copy yet: the server's ranking is past
+    // the older ones, but their copies are the newest the destination has, and stay. Their files
+    // are the way back if those copies are not what they should be.
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.update({ backupRetention: 0, remoteBackupRetention: 1, backupKeepDays: 30 });
+    const dest = addDestination(w);
+    const snapshotNow = async () => {
+      const job = w.worker.enqueue('panel.snapshot', {}, undefined, { serverId: 1 });
+      await panelSnapshot(new JobContext(job.id, {}, w.db) as never, w.core);
+      const snapshot = w.db.select().from(backups).where(eq(backups.type, 'panel')).orderBy(desc(backups.id)).get()!;
+      w.db.delete(backupCopies).where(eq(backupCopies.backupId, snapshot.id)).run(); // its kick's pending copy
+      w.db.update(jobs).set({ status: 'succeeded' }).run();
+      await new Promise((r) => setTimeout(r, 5));
+      return snapshot;
+    };
+    const olderSnapshot = await snapshotNow();
+    await snapshotNow();
+    const site = makeSite(w);
+    // Past the 30 days, and copied: the days leave it to the compare as well.
+    const beforeUpdate = await w.core.backup.create(site, 'pre_update', {});
+    w.db.update(backups).set({ createdAt: Date.now() - 40 * DAY }).where(eq(backups.id, beforeUpdate.id)).run();
+    const olderBackup = await w.core.backup.create(site, 'scheduled', {});
+    await new Promise((r) => setTimeout(r, 5));
+    await w.core.backup.create(site, 'scheduled', {});
+    // Only the older ones have reached the destination.
+    w.db.delete(backupCopies).run();
+    w.db.update(jobs).set({ status: 'succeeded' }).run();
+    for (const row of [olderSnapshot, beforeUpdate, olderBackup]) copyAt(w, row, dest);
+
+    await runHousekeeping(w.core, log);
+    for (const row of [olderSnapshot, beforeUpdate, olderBackup]) {
+      expect(rowOf(w, row.id)!.filesPresent, row.type).toBe(1);
+      expect(copiesOf(w, row.id)[0]!.status, row.type).toBe('complete');
+    }
+    // The compare: a copy that is not whole keeps the files, and one that is lets them go.
+    w.docker.ephemeral = (opts) => (opts.cmd.join(' ').includes(' check ') ? missingFile : ok);
+    expect(await removeOnce(w, olderSnapshot.id).catch(() => false)).toBe(false);
+    expect(rowOf(w, olderSnapshot.id)!.filesPresent).toBe(1);
+    w.docker.ephemeral = null;
+    expect(await removeOnce(w, olderBackup.id)).toBe(true);
+    expect(rowOf(w, olderBackup.id)!.filesPresent).toBe(0);
+  });
+
   it('queues the ones copied before the server kept none, one at a time per server, in a lane of their own', async () => {
     const w = await makeWorld({ exec: hostExec });
     const { made } = await fourCopied(w);

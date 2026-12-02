@@ -63,7 +63,8 @@ export async function runHousekeeping(
       return s.settings.get('backupKeepDays') || 0;
     },
   };
-  const aged = await s.backup.expire(keepDays, { checkCanceled });
+  // None kept on the server: a copied backup leaves through the compare, not here.
+  const aged = await s.backup.expire(keepDays, { checkCanceled, uncopiedOnly: s.settings.backupsLeaveServer() });
   result.oldBackupsDeleted = aged.deleted;
   if (aged.deleted > 0) log.info(`Backup age: deleted ${aged.deleted} backup(s) older than their keep period`);
   else if (keepDays.sites > 0) log.info('Backup age: nothing older than its keep period');

@@ -615,33 +615,30 @@ describe('keeping scheduled backups by the count', () => {
     const w = await makeWorld({ exec: hostExec });
     const site = await makeSite(w);
     const lost = await backup(w, site, 5); // never copied, past the remote count: nowhere is it kept
-    const goesRemote = await backup(w, site, 4);
+    const pastCount = await backup(w, site, 4);
     const leaves = await backup(w, site, 3);
     const stay = [await backup(w, site, 2), await backup(w, site, 1)];
-    copied(w, goesRemote, leaves);
+    copied(w, pastCount, leaves);
 
-    // The remote count keeps every one: nothing goes by the count, and the copied ones leave
-    // through OffsiteService.removeLocalOnceCopied, which compares a copy first.
+    // The remote count keeps every one: nothing goes by the count. The copied ones leave through
+    // OffsiteService.removeLocalOnceCopied, which compares a copy first, past the count too: the
+    // remote count can keep a copy the server's ranking is past, and the files are its way back.
     expect(await w.core.backup.prune(0, 0)).toEqual({ deleted: 0, offsiteOnly: 0 });
-    expect(await w.core.backup.prune(0, 3)).toEqual({ deleted: 1, offsiteOnly: 1 });
+    expect(await w.core.backup.prune(0, 3)).toEqual({ deleted: 1, offsiteOnly: 0 });
     expect(filesOf(w, lost)).toBeUndefined();
-    expect(filesOf(w, goesRemote)).toBe(0);
-    expect(filesOf(w, leaves)).toBe(1);
-    for (const row of stay) expect(filesOf(w, row)).toBe(1);
+    for (const row of [pastCount, leaves, ...stay]) expect(filesOf(w, row)).toBe(1);
   });
 
   it("counts the panel's snapshots as a site's: with 0, the remote count's, and the leave path takes the rest", async () => {
     const w = await makeWorld({ exec: hostExec });
     const lost = panelSnapshot(w, 5); // not copied, past the remote count
-    const goesRemote = panelSnapshot(w, 4);
-    const leaving = [panelSnapshot(w, 3), panelSnapshot(w, 2), panelSnapshot(w, 1)];
-    copied(w, goesRemote, ...leaving);
+    const leaving = [panelSnapshot(w, 4), panelSnapshot(w, 3), panelSnapshot(w, 2), panelSnapshot(w, 1)];
+    copied(w, ...leaving);
 
-    // Within the count, a copied one is the leave path's (OffsiteService.removeLocalOnceCopied), which
-    // compares a copy first and keeps the newest.
-    expect(await w.core.backup.prune(0, 3)).toEqual({ deleted: 1, offsiteOnly: 1 });
+    // A copied one is the leave path's (OffsiteService.removeLocalOnceCopied), which compares a copy
+    // first and keeps the newest, also past the count.
+    expect(await w.core.backup.prune(0, 3)).toEqual({ deleted: 1, offsiteOnly: 0 });
     expect(filesOf(w, lost)).toBeUndefined();
-    expect(filesOf(w, goesRemote)).toBe(0);
     for (const row of leaving) expect(filesOf(w, row)).toBe(1);
     // With a count on the server, the panel keeps that many there, as a site does.
     const w2 = await makeWorld({ exec: hostExec });
