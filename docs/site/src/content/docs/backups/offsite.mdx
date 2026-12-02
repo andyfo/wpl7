@@ -94,16 +94,15 @@ you saved, open **I already have a passphrase for this bucket** and paste both h
 ## Choose how long copies are kept
 
 <Since v="0.6.0" /> With a destination added, **Settings → Backups** has a **Remote copies** column
-beside the server's retention. It sets how long the copies are kept, at every destination. A field
-left empty shows **Same**, and keeps the copies as long as the server keeps the backup, a site's own
+beside **On the server**. It sets how long the copies are kept, at every destination. A field left
+empty shows **Same**, and keeps the copies as long as the server keeps the backup, a site's own
 keep period included. A number applies to every site's copies instead, and a count is of the copies
 each destination holds:
 
-| Field | Keeps, at each destination |
+| Row | Keeps, at each destination |
 |---|---|
-| **Keep last N scheduled backups per site** | That many scheduled backups and panel snapshots per site. 0 keeps every one. |
-| **Delete site backups after (days)** | Site backups, for that many days. 0 keeps them. |
-| **Delete panel backups after (days)** | The panel's own database backups, for that many days. 0 keeps them. |
+| **Scheduled, and the panel's own** | That many per site, and of the panel's. 0 keeps every one. |
+| **Before an update or a restore, at a move or an import** | Those copies, for that many days. 0 keeps them. |
 
 As on the server, manual and final backups stay, and so does the newest copy of each site at each
 destination. The nightly [housekeeping](/docs/reference/glossary/#housekeeping) deletes the others,
@@ -116,16 +115,18 @@ Pair it with lifecycle rules, Object Lock or a key that cannot delete.
 
 ## Keep backups only remotely
 
-<Since v="0.6.0" /> Switch off **Keep backups on the server too** in **Settings → Backups** and
-choose **Save settings**. Once every copy of a backup is done, its files leave the server, and it
-is listed as **remote only**. To restore it, choose **Fetch back** first.
+<Since v="0.6.0" /> In **Settings → Backups**, set **On the server** to 0 in the row **Scheduled,
+and the panel's own**. Enter how many to keep under **Remote copies** beside it, and choose **Save
+settings**. **Same** is refused there, as it would be none. Once every copy of a backup is done,
+its files leave the server, and it is listed as **remote only**. To restore it, choose **Fetch
+back** first.
 
 A copy counts only if **Fetch back** could use it: its `manifest.json` and `sha256sums` are there,
 and every file `sha256sums` lists is there and matches. No copy is made of a backup whose files on the
 server fall short of that. It stays on the server for a week, and the job says why.
 
-Backups copied before the switch went off follow, one at a time on each server, beside its uploads
-and fetches. Before their files go, one copy is compared with them, or the next one if a destination
+Backups copied before you set 0 follow, one at a time on each server, beside its uploads and
+fetches. Before their files go, one copy is compared with them, or the next one if a destination
 cannot be reached. A copy that differs counts as failed until it is put right, so retention keeps the
 files meanwhile. It is made again from the files, if the checksums taken with the backup still cover
 and match them all. A `manifest.json` missing from the copy is put back. If the checksums don't
@@ -139,8 +140,11 @@ ends.
 
 These stay on the server too:
 
-- The panel's own database backups. They are what the panel is restored from when its database is
-  lost.
+- The panel's newest database backup. It is what the panel is restored from when its database is
+  lost. Its older ones leave once copied.
+- A backup no copy is made of, such as one whose copy failed for good. Each site keeps as many of
+  those as **Remote copies** says. The kinds a destination does not copy, by default the ones taken
+  before an update or a restore, at a move or on import, go by days as usual.
 - A site's newest backup, until its copy at a destination without **Retention is managed by the
   provider** has compared with it. The panel cannot tell how long a provider keeps the others.
 

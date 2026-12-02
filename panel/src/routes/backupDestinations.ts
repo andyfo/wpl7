@@ -51,7 +51,7 @@ function refuseOwnRetention(body: Record<string, unknown>): void {
   if (body.retentionScheduled === undefined) return;
   throw badRequest(
     'retentionScheduled is no longer a destination setting: how long remote copies are kept is set for every destination, ' +
-      'as remoteBackupRetention, remoteBackupKeepDays and remotePanelBackupKeepDays in PUT /api/settings',
+      'as remoteBackupRetention and remoteBackupKeepDays in PUT /api/settings',
   );
 }
 

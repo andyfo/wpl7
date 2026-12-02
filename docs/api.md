@@ -309,11 +309,13 @@ takes are defined in `panel/shared/backupProviders.ts`, which also drives the fo
 
 How long copies are kept is one set of settings for every destination whose `retentionMode` is
 `panel` (`external` = the panel deletes nothing there): `remoteBackupRetention` (scheduled backups
-and panel snapshots per site, `0` = every one), `remoteBackupKeepDays` and `remotePanelBackupKeepDays`
-(`0` = not by age) in `PUT /settings`, each `null` = as on the server (`backupRetention`, the
-backup's keep period). `backupKeepLocal: false` removes a site backup's files from its server once
-every copy of it is complete and one compares with them. A destination body with `retentionScheduled`, the old per-destination count,
-gets `400`.
+and panel snapshots per site, `0` = every one) and `remoteBackupKeepDays` (the backups taken before
+an update or a restore, at a move or on import, `0` = not by age) in `PUT /settings`, each `null` =
+as on the server (`backupRetention`, the backup's keep period). `backupRetention: 0` keeps none on
+the server: a site backup's files leave it once every copy of it is complete and one compares with
+them. It needs a destination and a number in `remoteBackupRetention`, or gets `400`. A destination
+body with `retentionScheduled`, the old per-destination count, gets `400`, and so does a settings body
+with `backupKeepLocal`, `panelBackupKeepDays` or `remotePanelBackupKeepDays`.
 
 `encryption` defaults to `none`. With `crypt`, contents and file names are encrypted on the server
 before upload (rclone's crypt backend) and the setting is fixed from the first copy onwards — see

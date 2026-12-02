@@ -29,18 +29,19 @@ export type LogFn = (level: 'info' | 'warn' | 'error', message: string) => void;
 const noopLog: LogFn = () => undefined;
 
 /**
- * Backup kinds the retention setting - the newest N - applies to. Everything else is kept
- * until it is past its keep period (EXPIRING_BACKUP_TYPES) or somebody deletes it.
+ * Backup kinds the count - the newest N - applies to, and nothing else does: they come on a
+ * schedule, so a count is how long they stay. The others are kept until they are past their keep
+ * period (EXPIRING_BACKUP_TYPES) or somebody deletes them.
  */
 export const PRUNED_BACKUP_TYPES = ['scheduled', 'panel'] as const;
 
 /**
- * Backup kinds deleted once they are older than their keep period: `backupKeepDays` for a
- * site's, unless the site sets its own, and `panelBackupKeepDays` for the panel's. Manual and
- * final backups are not among them: a person asked for each of those, and keeps it until they
- * delete it.
+ * Backup kinds deleted once they are older than their keep period: `backupKeepDays`, unless their
+ * site sets its own. They come when something happens to a site, any number a day or none for
+ * months, so a number of days is how long they stay. Manual and final backups are not among them:
+ * a person asked for each of those, and keeps it until they delete it.
  */
-export const EXPIRING_BACKUP_TYPES = ['scheduled', 'pre_update', 'pre_restore', 'move', 'import', 'panel'] as const;
+export const EXPIRING_BACKUP_TYPES = ['pre_update', 'pre_restore', 'move', 'import'] as const;
 
 const DAY_MS = 24 * 3600_000;
 
@@ -48,10 +49,9 @@ const DAY_MS = 24 * 3600_000;
 const copyOnItsWay = (c: BackupCopyRow): boolean =>
   c.status === 'pending' || c.status === 'uploading' || (c.status === 'failed' && c.nextAttemptAt !== null);
 
-/** The keep periods, in days, that expire() goes by; 0 = never. May be getters. */
+/** The keep period, in days, that expire() goes by where a site sets none of its own; 0 = never. May be a getter. */
 export interface KeepDays {
   readonly sites: number;
-  readonly panel: number;
 }
 
 /** How long a backup brought back with Fetch back keeps its files, whatever retention says. */
@@ -814,32 +814,65 @@ export class BackupService {
   }
 
   /**
-   * Apply retention to scheduled backups: the newest N of each site stay. The other kinds are
-   * left to `expire` and to whoever deletes them.
+   * Apply the count to scheduled backups and panel snapshots: each site's newest `serverCount` stay
+   * on their server, and so do the panel's. The other kinds are left to `expire` and to whoever
+   * deletes them.
    *
    * Local retention never destroys the last copy of anything: a backup that already exists
    * at an offsite destination gives up its local files and stays listed as offsite-only,
    * so a short local retention next to a long offsite one is a sensible thing to configure
    * rather than a way to lose last month.
+   *
+   * With none kept on the server (`serverCount` 0), a site's backups leave it once copied, after a
+   * copy has compared (OffsiteService.removeLocalOnceCopied), and this keeps what cannot leave: the
+   * panel's newest snapshot, which recovering the panel by hand starts from, and the backups no
+   * copy was made of, as many as the remote count keeps (`remoteCount`, 0 = every one).
+   *
+   * A failed one holds nothing: it goes once it is older than every backup the count keeps.
    */
-  async prune(retention: number): Promise<{ deleted: number; offsiteOnly: number }> {
+  async prune(serverCount: number, remoteCount = 0): Promise<{ deleted: number; offsiteOnly: number }> {
     const out = { deleted: 0, offsiteOnly: 0 };
+    const tally = (done: 'deleted' | 'offsiteOnly' | null) => {
+      if (done) out[done]++;
+    };
     const slugs = this.db
       .selectDistinct({ slug: backups.siteSlug })
       .from(backups)
       .orderBy(asc(backups.siteSlug))
       .all()
       .map((r) => r.slug);
+    const keep = serverCount > 0 ? serverCount : remoteCount > 0 ? remoteCount : Infinity;
     for (const slug of slugs) {
       // Read for each site as it is reached: a deletion queued while the sites before it were
       // pruned counts too. The ones it names are its to remove, and not among the newest N.
       const rows = this.prunedRanking(slug, this.goingAway());
-      for (const row of rows.slice(retention)) {
-        const done = await this.retire(row);
-        if (done) out[done]++;
+      for (const [rank, row] of rows.entries()) {
+        if (rank >= keep) tally(await this.retire(row));
+        // None kept here: the panel's snapshots leave once copied, but its newest (retire).
+        else if (serverCount === 0 && row.type === 'panel') tally(await this.retire(row, { onlyIfCopied: true }));
+      }
+      if (rows.length >= keep) {
+        for (const row of this.failedBefore(slug, rows[keep - 1]!.createdAt)) tally(await this.retire(row));
       }
     }
     return out;
+  }
+
+  /** A site's failed scheduled backups, or the panel's failed snapshots, from before `before`; oldest first. */
+  private failedBefore(slug: string, before: number): BackupRow[] {
+    return this.db
+      .select()
+      .from(backups)
+      .where(
+        and(
+          eq(backups.siteSlug, slug),
+          inArray(backups.type, [...PRUNED_BACKUP_TYPES]),
+          eq(backups.status, 'failed'),
+          lt(backups.createdAt, before),
+        ),
+      )
+      .orderBy(asc(backups.createdAt), asc(backups.id))
+      .all();
   }
 
   /**
@@ -858,16 +891,16 @@ export class BackupService {
   }
 
   /**
-   * Delete the backups that are older than their keep period, in days: `keep.sites` for a site's,
-   * unless the site sets its own, and `keep.panel` for the panel's. 0 keeps them. Only the kinds
-   * EXPIRING_BACKUP_TYPES names, failed ones included, which hold nothing.
+   * Delete the backups that are older than their keep period, in days: `keep.sites`, unless their
+   * site sets its own. 0 keeps them. Only the kinds EXPIRING_BACKUP_TYPES names, failed ones
+   * included, which hold nothing.
    *
    * A site's own keep period is its own backups', by site id: the ones a deleted site left behind
    * follow `keep.sites`, also once another site has taken its name.
    *
-   * The newest complete backup of each site - deleted ones included - and of the panel stays
-   * whatever its age (retire). A site that is stopped, or whose backups keep failing, takes no new
-   * ones, and would otherwise lose its last a few weeks later with nobody having asked for that.
+   * The newest complete backup of each site - deleted ones included - stays whatever its age
+   * (retire). A site that is stopped, or whose backups keep failing, takes no new ones, and would
+   * otherwise lose its last a few weeks later with nobody having asked for that.
    *
    * Like `prune`, this is local retention: a backup with a complete offsite copy only gives up
    * its files here, and its copies follow the remote retention (OffsiteService.applyRetention).
@@ -884,7 +917,7 @@ export class BackupService {
       .where(isNotNull(sites.backupKeepDays))
       .all()
       .flatMap((site) => (site.days === null ? [] : [site.days]));
-    const shortest = Math.min(...[keep.sites, keep.panel, ...own].filter((days) => days > 0));
+    const shortest = Math.min(...[keep.sites, ...own].filter((days) => days > 0));
     if (!Number.isFinite(shortest)) return out; // nothing is ever deleted by age
     // Read as each backup is reached, like everything retire() asks: a keep period changed while
     // the run is going - a site set to Never, say - counts from the next backup on. `keep` may
@@ -917,12 +950,11 @@ export class BackupService {
   }
 
   /**
-   * This backup's keep period on the server, in days, 0 = never: `keep.panel` for the panel's,
-   * its site's own, or `keep.sites`. A site's own is its own backups', by site id: the ones a
-   * deleted site left behind follow `keep.sites`, also once another site has taken its name.
+   * This backup's keep period on the server, in days, 0 = never: its site's own, or `keep.sites`.
+   * A site's own is its own backups', by site id: the ones a deleted site left behind follow
+   * `keep.sites`, also once another site has taken its name.
    */
   keepDaysOf(row: BackupRow, keep: KeepDays): number {
-    if (row.type === 'panel') return keep.panel;
     if (row.siteId === null) return keep.sites;
     const site = this.db.select({ days: sites.backupKeepDays }).from(sites).where(eq(sites.id, row.siteId)).get();
     return site?.days ?? keep.sites;
@@ -1025,8 +1057,9 @@ export class BackupService {
   /**
    * Retention's part in one backup past it: deleted, or - with a complete offsite copy - its local
    * files removed, the row staying as offsite-only. Null when it is left for the next run.
+   * `onlyIfCopied`: one without a complete copy stays as it is.
    */
-  private async retire(listed: BackupRow): Promise<'deleted' | 'offsiteOnly' | null> {
+  private async retire(listed: BackupRow, opts: { onlyIfCopied?: boolean } = {}): Promise<'deleted' | 'offsiteOnly' | null> {
     // Everything here is read as each backup is reached, not once for the run: taking the ones
     // before it took a while, and a backup deleted, fetched back or on its way out meanwhile
     // changes what may be taken.
@@ -1041,6 +1074,7 @@ export class BackupService {
     const copies = this.copiesOf(row.id);
     const copied = copies.some((c) => c.status === 'complete');
     if (row.filesPresent === 0 && copied) return null; // offsite-only already
+    if (!copied && opts.onlyIfCopied) return null;
     if (row.filesPresent === 1 && this.fetchedLately(row.id)) return null;
     if (this.activeJobFor(row)) return null; // a restore/move/backup of this site is in flight; next run
     if (row.filesPresent === 1 && this.isBeingRead(row.id)) return null; // a download is streaming it

@@ -10,9 +10,10 @@ type Mode = 'default' | 'never' | 'days';
 const modeOf = (days: number | null): Mode => (days === null ? 'default' : days === 0 ? 'never' : 'days');
 
 /**
- * After how many days one site's backups are deleted: as Settings says for every site, never, or a
- * number of its own. The first two save as they are picked; a number waits for Save. What it
- * shows is what is stored: a save that fails puts the choice back.
+ * After how many days one site's backups taken before an update or a restore, at a move or on
+ * import are deleted: as Settings says for every site, never, or a number of its own. The first two
+ * save as they are picked; a number waits for Save. What it shows is what is stored: a save that
+ * fails puts the choice back.
  */
 export function KeepDaysSetting({
   slug,
@@ -56,10 +57,10 @@ export function KeepDaysSetting({
 
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm text-neutral-700">
-      <span>Delete backups after</span>
+      <span>Delete update and restore backups after</span>
       <select
         className={compactInputClass}
-        aria-label="Delete backups after"
+        aria-label="Delete update and restore backups after"
         value={mode}
         disabled={busy}
         onChange={(e) => {

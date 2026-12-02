@@ -2031,7 +2031,7 @@ for a reason; remove one once there is nothing left to watch.
   "plain WebDAV does not support hashes". The [overview](https://rclone.org/overview/) lists no hash
   for FTP.
 - **The problem:** `rclone check` compares sizes only where a destination keeps no checksum, and
-  still succeeds. With **Keep backups on the server too** off (`backup.keepLocal`), that check is the
+  still succeeds. With none kept on the server (`backup.retention` 0), that check is the
   last one before a backup's files leave its server, so a damaged copy of the right size would be
   found only at Fetch back. Where something is already at a copy's path (an earlier attempt, a
   destination added again), `rclone copy` skips an object of the right size there too: rclone 1.71

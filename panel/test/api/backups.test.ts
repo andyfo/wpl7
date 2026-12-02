@@ -488,53 +488,95 @@ describe('PUT /api/sites/:slug/backups-keep-days', () => {
 });
 
 describe('PUT /api/settings: how long backups are kept', () => {
-  it('takes days for sites and for the panel, 0 for never', async () => {
+  it('takes days for the backups before an update or a restore, 0 for never, and refuses the settings that are gone', async () => {
     const ctx = await authedApp();
     const settings = async (payload: unknown) =>
       ctx.app.inject({ method: 'PUT', url: '/api/settings', headers: ctx.headers, payload });
     // Off until somebody sets it: an update must not start deleting backups.
-    const before = await ctx.app.inject({ method: 'GET', url: '/api/settings', headers: ctx.headers });
-    expect(before.json().settings).toMatchObject({ backupKeepDays: 0, panelBackupKeepDays: 0 });
+    const before = (await ctx.app.inject({ method: 'GET', url: '/api/settings', headers: ctx.headers })).json().settings;
+    expect(before).toMatchObject({ backupKeepDays: 0 });
+    for (const gone of ['backupKeepLocal', 'panelBackupKeepDays', 'remotePanelBackupKeepDays']) expect(before).not.toHaveProperty(gone);
 
-    const res = await settings({ backupKeepDays: 30, panelBackupKeepDays: 14 });
+    const res = await settings({ backupKeepDays: 30 });
     expect(res.statusCode, res.body).toBe(200);
-    expect(res.json().settings).toMatchObject({ backupKeepDays: 30, panelBackupKeepDays: 14 });
-    for (const payload of [{ backupKeepDays: -1 }, { panelBackupKeepDays: 3651 }, { backupKeepDays: 2.5 }]) {
+    expect(res.json().settings).toMatchObject({ backupKeepDays: 30 });
+    for (const payload of [{ backupKeepDays: -1 }, { backupKeepDays: 3651 }, { backupKeepDays: 2.5 }]) {
       expect((await settings(payload)).statusCode, JSON.stringify(payload)).toBe(400);
     }
+    // Refused rather than dropped: a client that sets one learns that it does nothing now.
+    for (const [payload, instead] of [
+      [{ backupKeepLocal: false }, /backupRetention 0 keeps no backups on the server/],
+      [{ panelBackupKeepDays: 14 }, /kept by backupRetention/],
+      [{ remotePanelBackupKeepDays: 90 }, /kept by remoteBackupRetention/],
+    ] as const) {
+      const refused = await settings(payload);
+      expect(refused.statusCode, JSON.stringify(payload)).toBe(400);
+      expect(refused.body).toMatch(instead);
+    }
+    expect((await settings({ backupKeepLocal: false, backupKeepDays: 7 })).statusCode).toBe(400);
+    expect(ctx.world.deps.settings.get('backupKeepDays')).toBe(30);
   });
 
-  it('keeps remote copies as on the server, and the server its files, until told otherwise', async () => {
+  it('keeps remote copies as on the server until told otherwise, and none on the server only with somewhere to keep them', async () => {
     const ctx = await authedApp();
     const settings = async (payload: unknown) =>
       ctx.app.inject({ method: 'PUT', url: '/api/settings', headers: ctx.headers, payload });
     const before = await ctx.app.inject({ method: 'GET', url: '/api/settings', headers: ctx.headers });
-    expect(before.json().settings).toMatchObject({
-      backupKeepLocal: true,
-      remoteBackupRetention: null,
-      remoteBackupKeepDays: null,
-      remotePanelBackupKeepDays: null,
-    });
+    expect(before.json().settings).toMatchObject({ backupRetention: 10, remoteBackupRetention: null, remoteBackupKeepDays: null });
 
-    const set = await settings({ backupKeepLocal: false, remoteBackupRetention: 0, remoteBackupKeepDays: 365, remotePanelBackupKeepDays: 90 });
+    const set = await settings({ remoteBackupRetention: 0, remoteBackupKeepDays: 365 });
     expect(set.statusCode, set.body).toBe(200);
-    expect(set.json().settings).toMatchObject({ backupKeepLocal: false, remoteBackupRetention: 0, remoteBackupKeepDays: 365, remotePanelBackupKeepDays: 90 });
+    expect(set.json().settings).toMatchObject({ remoteBackupRetention: 0, remoteBackupKeepDays: 365 });
     // null is "as on the server" again.
     const cleared = await settings({ remoteBackupRetention: null, remoteBackupKeepDays: null });
-    expect(cleared.json().settings).toMatchObject({ remoteBackupRetention: null, remoteBackupKeepDays: null, remotePanelBackupKeepDays: 90 });
-    for (const payload of [{ remoteBackupRetention: -1 }, { remoteBackupRetention: 10_001 }, { remoteBackupKeepDays: 3651 }, { backupKeepLocal: 'no' }]) {
+    expect(cleared.json().settings).toMatchObject({ remoteBackupRetention: null, remoteBackupKeepDays: null });
+    for (const payload of [{ remoteBackupRetention: -1 }, { remoteBackupRetention: 10_001 }, { remoteBackupKeepDays: 3651 }, { backupRetention: 366 }, { backupRetention: -1 }]) {
       expect((await settings(payload)).statusCode, JSON.stringify(payload)).toBe(400);
     }
+
+    // None on the server: not without a destination to keep them at...
+    const nowhere = await settings({ backupRetention: 0, remoteBackupRetention: 5 });
+    expect(nowhere.statusCode).toBe(400);
+    expect(nowhere.body).toMatch(/add a remote destination first/);
+    const dest = ctx.world.offsite.create({
+      name: 'bucket',
+      provider: 's3',
+      config: { accessKeyId: 'AKIA', region: 'eu-central-1', bucket: 'b', prefix: 'p' },
+      secrets: { secretAccessKey: 'sekrit' },
+    });
+    // ...nor with the remote count as on the server, which would be none too.
+    const same = await settings({ backupRetention: 0 });
+    expect(same.statusCode).toBe(400);
+    expect(same.body).toMatch(/needs a number in remoteBackupRetention/);
+    const none = await settings({ backupRetention: 0, remoteBackupRetention: 5 });
+    expect(none.statusCode, none.body).toBe(200);
+    expect(none.json().settings).toMatchObject({ backupRetention: 0, remoteBackupRetention: 5 });
+    expect((await settings({ remoteBackupRetention: null })).statusCode).toBe(400);
+    expect((await settings({ remoteBackupRetention: 0 })).statusCode).toBe(200);
+    // A destination removed since blocks no other setting.
+    ctx.world.db.delete(backupDestinations).where(eq(backupDestinations.id, dest.id)).run();
+    expect((await settings({ backupKeepDays: 7 })).statusCode).toBe(200);
+    expect((await settings({ backupRetention: 3, remoteBackupRetention: null })).statusCode).toBe(200);
   });
 
   it("tells a site's Backups tab whether backups leave the server and whether the copies have retention of their own", async () => {
     const ctx = await authedApp();
     const meta = async () => (await ctx.app.inject({ method: 'GET', url: '/api/meta', headers: ctx.headers })).json();
-    expect(await meta()).toMatchObject({ backupKeepLocal: true, remoteRetentionOwn: false });
-    await ctx.app.inject({ method: 'PUT', url: '/api/settings', headers: ctx.headers, payload: { backupKeepLocal: false, remoteBackupKeepDays: 365 } });
-    expect(await meta()).toMatchObject({ backupKeepLocal: false, remoteRetentionOwn: true });
-    // The panel's own snapshots are not a site's: their remote keep period says nothing here.
-    await ctx.app.inject({ method: 'PUT', url: '/api/settings', headers: ctx.headers, payload: { remoteBackupKeepDays: null, remotePanelBackupKeepDays: 30 } });
+    const settings = async (payload: unknown) =>
+      ctx.app.inject({ method: 'PUT', url: '/api/settings', headers: ctx.headers, payload });
+    expect(await meta()).toMatchObject({ backupRetention: 10, remoteRetentionOwn: false });
+    expect(await meta()).not.toHaveProperty('backupKeepLocal');
+    ctx.world.offsite.create({
+      name: 'bucket',
+      provider: 's3',
+      config: { accessKeyId: 'AKIA', region: 'eu-central-1', bucket: 'b', prefix: 'p' },
+      secrets: { secretAccessKey: 'sekrit' },
+    });
+    expect((await settings({ backupRetention: 0, remoteBackupRetention: 5 })).statusCode).toBe(200);
+    expect(await meta()).toMatchObject({ backupRetention: 0, remoteRetentionOwn: true });
+    expect((await settings({ backupRetention: 3, remoteBackupRetention: null, remoteBackupKeepDays: 365 })).statusCode).toBe(200);
+    expect(await meta()).toMatchObject({ backupRetention: 3, remoteRetentionOwn: true });
+    expect((await settings({ remoteBackupKeepDays: null })).statusCode).toBe(200);
     expect(await meta()).toMatchObject({ remoteRetentionOwn: false });
   });
 

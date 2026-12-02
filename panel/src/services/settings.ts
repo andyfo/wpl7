@@ -14,29 +14,27 @@ import type {
 
 export interface PanelSettings {
   backupCron: string;
+  /**
+   * Each site's newest scheduled backups, and the panel's newest snapshots, kept on their server
+   * (BackupService.prune). 0 = none: a backup leaves its server once copied
+   * (OffsiteService.removeLocalOnceCopied), which takes a remote destination and a remote count of
+   * its own. Read it with `backupCountOnServer()`.
+   */
   backupRetention: number;
   /**
-   * Sites' backups are deleted after this many days, the kinds BackupService.expire names; a site
-   * can say otherwise (`sites.backup_keep_days`). 0 = never.
+   * The backups taken before an update or a restore, at a server move or on import are deleted
+   * after this many days (BackupService.expire); a site can say otherwise (`sites.backup_keep_days`).
+   * 0 = never. Scheduled backups and panel snapshots go by the count alone.
    */
   backupKeepDays: number;
-  /** The same for the panel's own database backups. 0 = never. */
-  panelBackupKeepDays: number;
-  /**
-   * Whether a backup keeps its files on its server once every remote copy of it is done. False =
-   * they are removed then, and the backup is listed as remote only (OffsiteService.removeLocalOnceCopied).
-   */
-  backupKeepLocal: boolean;
   /**
    * The remote copies' retention, kept by OffsiteService.applyRetention at every destination the
-   * panel prunes: scheduled backups and panel snapshots kept per site, 0 = every one; and the
-   * days a site's or the panel's backups are kept, 0 = not by age. Null = as on the server:
-   * `backupRetention`, and the backup's own keep period (`backupKeepDays`, a site's own, or
-   * `panelBackupKeepDays`).
+   * panel prunes: scheduled backups and panel snapshots kept per site, 0 = every one; and the days
+   * the other kinds' copies are kept, 0 = not by age. Null = as on the server: `backupRetention`,
+   * and the backup's own keep period (`backupKeepDays`, or its site's own).
    */
   remoteBackupRetention: number | null;
   remoteBackupKeepDays: number | null;
-  remotePanelBackupKeepDays: number | null;
   /**
    * Whether an update backs a site up first: always, never, or `ask` whoever starts it. A site can
    * say otherwise (`sites.backup_before_updates`). Schedules have a switch of their own.
@@ -192,11 +190,8 @@ const KEY_MAP: Record<keyof PanelSettings, string> = {
   backupCron: 'backup.cron',
   backupRetention: 'backup.retention',
   backupKeepDays: 'backup.keepDays',
-  panelBackupKeepDays: 'backup.panelKeepDays',
-  backupKeepLocal: 'backup.keepLocal',
   remoteBackupRetention: 'backup.remoteRetention',
   remoteBackupKeepDays: 'backup.remoteKeepDays',
-  remotePanelBackupKeepDays: 'backup.remotePanelKeepDays',
   backupBeforeUpdates: 'backup.beforeUpdates',
   monitorUptimeIntervalSec: 'monitor.uptimeIntervalSec',
   monitorStatsIntervalSec: 'monitor.statsIntervalSec',
@@ -295,6 +290,20 @@ export class SettingsService {
       out[key] = this.getRaw(KEY_MAP[key]);
     }
     return out as unknown as PanelSettings;
+  }
+
+  /**
+   * How many of each site's scheduled backups, and of the panel's snapshots, their server keeps:
+   * `backupRetention`, where 0 is a value - none there once copied. 10 when it was never set.
+   */
+  backupCountOnServer(): number {
+    const count = this.get('backupRetention');
+    return Number.isInteger(count) && count >= 0 ? count : 10;
+  }
+
+  /** None kept on the server: a backup leaves it once its remote copies are done. */
+  backupsLeaveServer(): boolean {
+    return this.backupCountOnServer() === 0;
   }
 
   update(patch: Partial<PanelSettings>): PanelSettings {
