@@ -674,7 +674,8 @@ emit(['t' => 'tuning', 'applied' => $applied, 'skipped' => $skipped]);
  *   - presence checks at the warning level - a call to eval(), exec() and the like, or to a
  *     framework's process runner: what plugins do; counted, not reported
  *   - oversized scripts - files only partly read: listed in the summary, not findings
- *   - inert signatures, by the signature's own id
+ *   - inert signatures, by the signature's own id: every match of one, or only the matches of
+ *     it the tuning describes
  *
  * A signature finding is renamed after the signature that matched (signature:<id>): AMWScan
  * names it after its place in a merged list of regexes, which moves whenever its definitions
@@ -712,7 +713,12 @@ $exit = (int) ($argv[2] ?? 2);
 $peak = (int) ($argv[3] ?? 0);
 $said = tail_of($argv[4] ?? '', 600);
 $tuning = json_decode((string) ($argv[5] ?? ''), true);
-$inert = array_fill_keys(array_filter(is_array($tuning['inert'] ?? null) ? $tuning['inert'] : [], 'is_string'), true);
+// Inert signatures by id: true drops every match of one, a pattern only the matches it fits. A
+// pattern that does not compile drops nothing.
+$inert = [];
+foreach (is_array($tuning['inert'] ?? null) ? $tuning['inert'] : [] as $s) {
+    if (is_array($s) && is_string($s['id'] ?? null)) $inert[$s['id']] = is_string($s['matching'] ?? null) ? $s['matching'] : true;
+}
 $scanner = (string) ($argv[6] ?? '');
 $raw = @file_get_contents($argv[1] ?? '');
 $report = $raw === false ? null : json_decode($raw, true);
@@ -774,10 +780,12 @@ foreach (is_array($report['findings'] ?? null) ? $report['findings'] : [] as $f)
         continue;
     }
     if ($family === 'sign') {
-        $id = $signatureOf($rule, is_string($evidence['match'] ?? null) ? $evidence['match'] : '');
+        $match = is_string($evidence['match'] ?? null) ? $evidence['match'] : '';
+        $id = $signatureOf($rule, $match);
+        $how = $id === null ? false : ($inert[$id] ?? false);
         if ($id === null) {
             $unnamed++;
-        } elseif (isset($inert[$id])) {
+        } elseif ($how === true || (is_string($how) && @preg_match($how, $match) === 1)) {
             $dropped++;
             continue;
         } else {
