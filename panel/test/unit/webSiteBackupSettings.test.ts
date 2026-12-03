@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MetaDto } from '../../shared/types.js';
-import { bodyOf, problemOf, type SiteBackupDraft } from '../../web/src/lib/siteBackupSettings.js';
+import { EXPIRING_BACKUP_TYPES } from '../../shared/schemas.js';
+import { bodyOf, problemOf, remoteCopiesText, type SiteBackupDraft } from '../../web/src/lib/siteBackupSettings.js';
 
 /**
  * A site's backup settings sheet: Save sends what changed and nothing else, and says what the panel
@@ -79,5 +80,33 @@ describe('problemOf: what the sheet refuses before Save', () => {
     const settings = meta({ offsiteCopyTypes: [], backupRetention: 0, remoteBackupRetention: 5 });
     expect(problemOf({ ...short, onServer: null, remoteCount: null }, short, settings)).toBeNull();
     expect(problemOf({ ...short, remoteCount: 6 }, short, settings)).toMatch(/remote destination that copies scheduled/);
+  });
+});
+
+describe("remoteCopiesText: what a site's Backups tab says of the remote copies", () => {
+  const coverage = (pruned: string[], provider: string[]) =>
+    ({ offsitePrunedCopyTypes: pruned, offsiteProviderCopyTypes: provider }) as Pick<MetaDto, 'offsitePrunedCopyTypes' | 'offsiteProviderCopyTypes'>;
+
+  it("promises the panel's rule only for the copies it prunes", () => {
+    // Pre-update backups at a destination the panel prunes, pre-restore ones only at one whose
+    // provider keeps its own: "kept" holds for the first alone.
+    expect(remoteCopiesText(EXPIRING_BACKUP_TYPES, coverage(['scheduled', 'pre_update'], ['pre_restore']), 'remote copies kept')).toEqual({
+      text: "remote copies kept, or by a provider's rules",
+      byPanel: true,
+    });
+    // The same kind at both: its copies at the provider's go by its rules.
+    expect(remoteCopiesText(['scheduled'], coverage(['scheduled'], ['scheduled']), 'newest 30 remotely')?.text).toBe("newest 30 remotely, or by a provider's rules");
+    expect(remoteCopiesText(EXPIRING_BACKUP_TYPES, coverage(['pre_update', 'move'], []), 'remote copies after 90 days')).toEqual({
+      text: 'remote copies after 90 days',
+      byPanel: true,
+    });
+  });
+
+  it("says a provider's rules where only such a destination copies them, and nothing where none does", () => {
+    expect(remoteCopiesText(['scheduled'], coverage(['manual'], ['scheduled']), 'newest 30 remotely')).toEqual({
+      text: "remotely by each provider's rules",
+      byPanel: false,
+    });
+    expect(remoteCopiesText(EXPIRING_BACKUP_TYPES, coverage(['scheduled', 'manual'], ['final']), 'remote copies kept')).toBeNull();
   });
 });

@@ -3,12 +3,12 @@ import { useState } from 'react';
 import { Link } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import { describeCron } from '../../../../shared/cron';
-import { EXPIRING_BACKUP_TYPES } from '../../../../shared/schemas';
+import { EXPIRING_BACKUP_TYPES, type BackupType } from '../../../../shared/schemas';
 import { backupBeforeUpdatesOf } from '../../../../shared/updateBackups';
 import type { MetaDto, SiteDetail } from '../../../../shared/types';
 import { api } from '../../api/client';
 import { useMeta, useSchedules, useSite } from '../../api/hooks';
-import { bodyOf, draftOf, problemOf, type SiteBackupDraft } from '../../lib/siteBackupSettings';
+import { bodyOf, draftOf, problemOf, remoteCopiesText, type SiteBackupDraft } from '../../lib/siteBackupSettings';
 import { Icon } from '../Icon';
 import { Button, ErrorNote, Modal, Spinner } from '../ui';
 import { BACKUP_BEFORE_UPDATES_LABELS } from '../wp/BulkRunOptions';
@@ -173,13 +173,17 @@ export function BackupSettingsSummary({ site, meta, onEdit }: { site: SiteDetail
   const days = site.backupKeepDays ?? meta?.backupKeepDays ?? 0;
   const remoteDays = site.remoteBackupKeepDays ?? meta?.remoteBackupKeepDays ?? null;
   const before = backupBeforeUpdatesOf(site.backupBeforeUpdates, meta?.backupBeforeUpdates);
-  // What the remote copies of each kind are: none where nothing copies them, kept by the counts and
-  // days only where a destination the panel prunes copies them, and else by the providers' own rules.
-  const kinds = meta?.offsiteCopyTypes ?? [];
-  const pruned = meta?.offsitePrunedCopyTypes ?? [];
-  const scheduledCopied = site.offsiteEnabled && kinds.includes('scheduled');
-  const scheduledPruned = site.offsiteEnabled && pruned.includes('scheduled');
-  const daysPruned = site.offsiteEnabled && pruned.some((t) => (EXPIRING_BACKUP_TYPES as readonly string[]).includes(t));
+  const scheduledCopied = site.offsiteEnabled && (meta?.offsiteCopyTypes ?? []).includes('scheduled');
+  // The remote copies of each row's kinds: by the panel's counts and days where a destination it
+  // prunes copies them, by a provider's own rules where one that keeps its own does, both where each
+  // does (remoteCopiesText). None of the site's is copied with its copies off.
+  const coverage = { offsitePrunedCopyTypes: meta?.offsitePrunedCopyTypes ?? [], offsiteProviderCopyTypes: meta?.offsiteProviderCopyTypes ?? [] };
+  const copies = (kinds: readonly BackupType[], panel: string) => (site.offsiteEnabled ? remoteCopiesText(kinds, coverage, panel) : null);
+  const scheduledRemote = copies(['scheduled'], remoteCount === null ? 'the same remotely' : remoteCount === 0 ? 'every one remotely' : `newest ${remoteCount} remotely`);
+  const daysRemote = copies(
+    EXPIRING_BACKUP_TYPES,
+    remoteDays === null ? 'the same remotely' : remoteDays === 0 ? 'remote copies kept' : `remote copies after ${remoteDays} days`,
+  );
 
   const part = (text: string, own: boolean) => <b className={`font-semibold ${own ? OWN : 'text-neutral-900'}`}>{text}</b>;
   const source = (own: boolean) => (own ? <span className={OWN}> - changed for this site</span> : <span> - the default</span>);
@@ -189,22 +193,10 @@ export function BackupSettingsSummary({ site, meta, onEdit }: { site: SiteDetail
   const kept = remoteCount ?? server;
   const serverWords =
     server !== 0 ? `Newest ${server} on the server` : scheduledCopied ? 'None on the server once copied' : kept === 0 ? 'Every one on the server' : `Newest ${kept} on the server`;
-  const remoteWords = !site.offsiteEnabled
-    ? meta?.offsiteConfigured
-      ? 'not copied'
-      : null
-    : !scheduledCopied
-      ? null
-      : !scheduledPruned
-        ? 'remotely as each provider keeps them'
-        : remoteCount === null
-          ? 'the same remotely'
-          : remoteCount === 0
-            ? 'every one remotely'
-            : `newest ${remoteCount} remotely`;
-  const remoteOwn = !site.offsiteEnabled || (scheduledPruned && site.remoteBackupRetention !== null);
+  const remoteWords = !site.offsiteEnabled ? (meta?.offsiteConfigured ? 'not copied' : null) : (scheduledRemote?.text ?? null);
+  const remoteOwn = !site.offsiteEnabled || (scheduledRemote?.byPanel === true && site.remoteBackupRetention !== null);
   const serverOwn = site.backupRetention !== null || (server === 0 && !scheduledCopied && site.remoteBackupRetention !== null);
-  const daysRemote = daysPruned && remoteDays !== null;
+  const daysRemoteOwn = daysRemote?.byPanel === true && site.remoteBackupKeepDays !== null;
 
   return (
     <div className="panel-card flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-[22px] py-4">
@@ -248,10 +240,10 @@ export function BackupSettingsSummary({ site, meta, onEdit }: { site: SiteDetail
           {daysRemote && (
             <>
               {', '}
-              {part(remoteDays === 0 ? 'remote copies kept' : `remote copies after ${remoteDays} days`, site.remoteBackupKeepDays !== null)}
+              {part(daysRemote.text, daysRemoteOwn)}
             </>
           )}
-          {source(site.backupKeepDays !== null || (daysRemote && site.remoteBackupKeepDays !== null))}
+          {source(site.backupKeepDays !== null || daysRemoteOwn)}
         </dd>
         {site.app !== 'php' && (
           <>

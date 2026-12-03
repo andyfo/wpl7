@@ -4,7 +4,7 @@
  * sends, and what it refuses before the panel would. components/backups/SiteBackupSettings.tsx is
  * the sheet.
  */
-import type { SiteBackupSettingsBody } from '../../../shared/schemas';
+import type { BackupType, SiteBackupSettingsBody } from '../../../shared/schemas';
 import type { MetaDto, SiteDetail } from '../../../shared/types';
 import type { BackupFieldValues } from '../components/backups/BackupSettingsFields';
 import { cronPatternError } from './cron';
@@ -80,4 +80,22 @@ export function problemOf(draft: SiteBackupDraft, saved: SiteBackupDraft, meta: 
   if (!meta.offsiteCopyTypes.includes('scheduled')) return 'None on the server needs a remote destination that copies scheduled backups.';
   if (after.remoteIsServers) return 'With none on the server, enter how many to keep remotely.';
   return null;
+}
+
+/**
+ * How a site's Backups tab says the remote copies of some kinds of backup are kept. `panel` is the
+ * panel's rule ("newest 30 remotely"), which holds only for the copies at a destination the panel
+ * prunes: where a destination whose provider keeps its own copies some of these kinds too, the text
+ * says that as well, rather than promise the rule for every copy. Null where no destination copies
+ * them. `byPanel`: the panel's rule is part of it, so a value of the site's own shows there.
+ */
+export function remoteCopiesText(
+  kinds: readonly BackupType[],
+  meta: Pick<MetaDto, 'offsitePrunedCopyTypes' | 'offsiteProviderCopyTypes'>,
+  panel: string,
+): { text: string; byPanel: boolean } | null {
+  const byPanel = kinds.some((kind) => meta.offsitePrunedCopyTypes.includes(kind));
+  const byProvider = kinds.some((kind) => meta.offsiteProviderCopyTypes.includes(kind));
+  if (!byPanel) return byProvider ? { text: "remotely by each provider's rules", byPanel } : null;
+  return { text: byProvider ? `${panel}, or by a provider's rules` : panel, byPanel };
 }

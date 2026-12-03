@@ -31,16 +31,19 @@ const slugParams = z.object({ slug: siteSlugParam });
 function offsiteSummary(destinations: { enabled: boolean; retentionMode: string; copyTypes: string[] }[]): {
   offsiteCopyTypes: BackupType[];
   offsitePrunedCopyTypes: BackupType[];
+  offsiteProviderCopyTypes: BackupType[];
   offsiteRetention: 'panel' | 'provider' | 'mixed' | null;
 } {
   const active = destinations.filter((d) => d.enabled);
   const kinds = new Set(active.flatMap((d) => d.copyTypes));
   const pruned = new Set(active.filter((d) => d.retentionMode !== 'external').flatMap((d) => d.copyTypes));
+  const provider = new Set(active.filter((d) => d.retentionMode === 'external').flatMap((d) => d.copyTypes));
   const external = destinations.filter((d) => d.retentionMode === 'external').length;
   return {
     // In the order the destination form lists them: scheduled, manual, final…
     offsiteCopyTypes: offsiteCopyTypes.filter((t) => kinds.has(t)),
     offsitePrunedCopyTypes: offsiteCopyTypes.filter((t) => pruned.has(t)),
+    offsiteProviderCopyTypes: offsiteCopyTypes.filter((t) => provider.has(t)),
     offsiteRetention: destinations.length === 0 ? null : external === 0 ? 'panel' : external === destinations.length ? 'provider' : 'mixed',
   };
 }
