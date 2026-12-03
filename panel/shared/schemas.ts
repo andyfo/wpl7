@@ -284,6 +284,14 @@ export type JobCategory = (typeof jobCategories)[number];
 
 /** `import`: the first backup of an imported site, taken once it is up. */
 export const backupTypes = ['manual', 'scheduled', 'pre_restore', 'pre_update', 'final', 'move', 'panel', 'import'] as const;
+
+/**
+ * Backup kinds deleted once they are older than their keep period: `backupKeepDays`, unless their
+ * site sets its own. They come when something happens to a site, any number a day or none for
+ * months, so a number of days is how long they stay. Manual and final backups are not among them:
+ * a person asked for each of those, and keeps it until they delete it.
+ */
+export const EXPIRING_BACKUP_TYPES = ['pre_update', 'pre_restore', 'move', 'import'] as const;
 export type BackupType = (typeof backupTypes)[number];
 
 /** Which kinds of backup a destination copies. The transient ones are excluded by default. */
@@ -1800,6 +1808,29 @@ export const backupsEnabledBody = z
     enabled: z.boolean(),
   })
   .strict();
+
+/**
+ * A site's own backup settings, the ones Settings -> Backups has, any of them: what its backup
+ * settings sheet saves in one go. Each null puts it back on Settings; left out, it stays as it is.
+ * What cannot be kept is refused: none on the server needs its copies, and a number of them.
+ */
+export const siteBackupSettingsBody = z
+  .object({
+    /** When its scheduled backups run: a cron expression, 'off' for never, null = Settings' schedule. */
+    schedule: z.union([z.literal('off'), z.string().min(9).max(100)]).nullable().optional(),
+    /** Scheduled backups kept on its server, the newest; 0 = none, each leaves once copied. */
+    onServer: z.number().int().min(0).max(MAX_BACKUP_RETENTION).nullable().optional(),
+    /** Their copies kept at each remote destination; 0 = every one; 'none' = its backups are not copied. */
+    remoteCopies: z.union([z.literal('none'), z.number().int().min(0).max(MAX_REMOTE_BACKUP_RETENTION)]).nullable().optional(),
+    /** After how many days its backups taken before an update or a restore, at a move or on import are deleted; 0 = never. */
+    keepDays: z.number().int().min(0).max(MAX_BACKUP_KEEP_DAYS).nullable().optional(),
+    /** After how many days their remote copies go; 0 = never. Settings' null is with their backups. */
+    remoteKeepDays: z.number().int().min(0).max(MAX_BACKUP_KEEP_DAYS).nullable().optional(),
+    /** Whether an update of it backs it up first. */
+    beforeUpdates: z.enum(backupBeforeUpdatesValues).nullable().optional(),
+  })
+  .strict();
+export type SiteBackupSettingsBody = z.infer<typeof siteBackupSettingsBody>;
 
 export const backupKeepDaysBody = z
   .object({

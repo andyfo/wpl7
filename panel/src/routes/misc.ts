@@ -18,6 +18,7 @@ import { backupBeforeUpdatesOf } from '../../shared/updateBackups.js';
 import { jobToDto, viewerOf } from '../lib/dto.js';
 import { badRequest, conflict, notFound } from '../lib/errors.js';
 import { mcpUnavailableReason } from '../lib/panelUrl.js';
+import { changeProblem, defaultsOf, everySitesOwnCounts, resolveCounts } from '../services/backupPolicy.js';
 import { PANEL_GIT_SHA, PANEL_VERSION } from '../lib/version.js';
 import { ftpPortsProblem } from '../services/ftpConfig.js';
 import type { AppDeps } from './deps.js';
@@ -29,13 +30,20 @@ const slugParams = z.object({ slug: siteSlugParam });
 /** What a site's Backups tab says of the destinations: the kinds they copy, and who deletes the copies. */
 function offsiteSummary(destinations: { enabled: boolean; retentionMode: string; copyTypes: string[] }[]): {
   offsiteCopyTypes: BackupType[];
+  offsitePrunedCopyTypes: BackupType[];
+  offsiteProviderCopyTypes: BackupType[];
   offsiteRetention: 'panel' | 'provider' | 'mixed' | null;
 } {
-  const kinds = new Set(destinations.filter((d) => d.enabled).flatMap((d) => d.copyTypes));
+  const active = destinations.filter((d) => d.enabled);
+  const kinds = new Set(active.flatMap((d) => d.copyTypes));
+  const pruned = new Set(active.filter((d) => d.retentionMode !== 'external').flatMap((d) => d.copyTypes));
+  const provider = new Set(active.filter((d) => d.retentionMode === 'external').flatMap((d) => d.copyTypes));
   const external = destinations.filter((d) => d.retentionMode === 'external').length;
   return {
     // In the order the destination form lists them: scheduled, manual, final…
     offsiteCopyTypes: offsiteCopyTypes.filter((t) => kinds.has(t)),
+    offsitePrunedCopyTypes: offsiteCopyTypes.filter((t) => pruned.has(t)),
+    offsiteProviderCopyTypes: offsiteCopyTypes.filter((t) => provider.has(t)),
     offsiteRetention: destinations.length === 0 ? null : external === 0 ? 'panel' : external === destinations.length ? 'provider' : 'mixed',
   };
 }
@@ -84,13 +92,13 @@ export function registerMiscRoutes(app: FastifyInstance, deps: AppDeps): void {
       // expression the operator can set to anything, not a fixed nightly run.
       backupCron: deps.settings.get('backupCron'),
       backupsPaused: deps.schedulers.backupsPaused(),
-      // What a site's Backups tab offers as its default keep period, and the count of scheduled
-      // backups its server keeps: 0 = none, a backup leaves once copied.
+      // What a site's Backups tab offers as its defaults: the keep period, the count of scheduled
+      // backups its server keeps (0 = none, a backup leaves once copied), and the remote count
+      // (null = as on the server).
       backupKeepDays: deps.settings.get('backupKeepDays') ?? 0,
       backupRetention: deps.settings.backupCountOnServer(),
-      // What a site's Backups tab says of its remote copies: whether they follow the server's
-      // retention or have their own.
-      remoteRetentionOwn: (deps.settings.get('remoteBackupRetention') ?? null) !== null || (deps.settings.get('remoteBackupKeepDays') ?? null) !== null,
+      remoteBackupRetention: deps.settings.get('remoteBackupRetention') ?? null,
+      remoteBackupKeepDays: deps.settings.get('remoteBackupKeepDays') ?? null,
       ...offsiteSummary(deps.offsite.list().map((d) => ({ enabled: d.enabled === 1, retentionMode: d.retentionMode, copyTypes: deps.offsite.copyTypesOf(d) }))),
       // Whether an update backs a site up first, for the sites without a setting of their own:
       // the update buttons ask, or say what happens, from it.
@@ -159,6 +167,7 @@ export function registerMiscRoutes(app: FastifyInstance, deps: AppDeps): void {
     settings: deps.settings.getAll(),
     // Beside the default they differ from, so Settings can name them.
     ownBackupKeepDays: deps.sites.ownBackupKeepDays(),
+    ownBackupSettings: deps.sites.ownBackupSettings(),
     ownBackupBeforeUpdates: deps.sites.ownBackupBeforeUpdates(),
     ownSiteLimits: deps.sites.ownSiteLimits(),
   }));
@@ -192,18 +201,33 @@ export function registerMiscRoutes(app: FastifyInstance, deps: AppDeps): void {
     const ftpChanged = ftpKeys.some((k) => req.body[k] !== undefined);
     const current = deps.settings.getAll();
     // None kept on the server takes somewhere they are kept instead, and a count there: "as on the
-    // server" would be none. Asked only when either changes, so other settings still save.
+    // server" would be none. Every site that follows these defaults has to be able to keep them too.
+    // Asked only when a count changes, so other settings still save.
     const count = req.body.backupRetention ?? deps.settings.backupCountOnServer();
     const remoteCount = req.body.remoteBackupRetention !== undefined ? req.body.remoteBackupRetention : (current.remoteBackupRetention ?? null);
     const countsChanged =
       (req.body.backupRetention !== undefined && req.body.backupRetention !== deps.settings.backupCountOnServer()) ||
       (req.body.remoteBackupRetention !== undefined && req.body.remoteBackupRetention !== (current.remoteBackupRetention ?? null));
-    if (countsChanged && count === 0) {
-      if (!deps.offsite.anyConfigured()) {
-        throw badRequest('backupRetention 0 keeps no backups on the server once they are copied: add a remote destination first');
-      }
-      if (remoteCount === null) {
+    if (countsChanged) {
+      const before = defaultsOf(deps.settings);
+      const after = { server: count, remote: remoteCount };
+      const copying = deps.offsite.copiesScheduledBackups();
+      // The defaults themselves, as a site with nothing of its own goes by them; only a change that
+      // makes them short, so a destination removed since blocks no other change.
+      if (changeProblem(resolveCounts(before, null), resolveCounts(after, null), copying)) {
+        if (!copying) {
+          throw badRequest('backupRetention 0 keeps no backups on the server once they are copied: add a remote destination that copies scheduled backups first');
+        }
         throw badRequest('backupRetention 0 needs a number in remoteBackupRetention: how many backups each site keeps remotely, 0 = every one');
+      }
+      // The sites these defaults leave short, that were not before: a site short already - its
+      // destination removed since - blocks no change that leaves its counts as they are.
+      const stuck = everySitesOwnCounts(deps.db).flatMap((site) => {
+        const problem = changeProblem(resolveCounts(before, site), resolveCounts(after, site), copying);
+        return problem ? [`${site.slug}: ${problem}`] : [];
+      });
+      if (stuck.length > 0) {
+        throw badRequest(`Not with the backup settings these sites have of their own. ${stuck.slice(0, 10).join('; ')}`);
       }
     }
     // Only switching it on is refused: one that is on stays switchable, whatever changed since.

@@ -185,9 +185,20 @@ export interface SiteDetail extends SiteSummary {
   containerState: 'running' | 'created' | 'exited' | 'missing' | 'unknown';
   url: string;
   keepDevAlias: boolean;
-  /** False = the scheduled backup run skips this site; every other kind still runs. */
+  /** False = the site's schedule is off: no scheduled backup runs for it; every other kind still does. */
   backupsEnabled: boolean;
-  /** False = this site's backups are never copied to an offsite destination. */
+  /** The site's own backup schedule, a cron expression; null = Settings -> Backups'. */
+  backupCron: string | null;
+  /** Scheduled backups it keeps on its server; 0 = none, each leaves once copied; null = Settings'. */
+  backupRetention: number | null;
+  /** Copies of its backups kept at each remote destination; 0 = every one; null = Settings'. */
+  remoteBackupRetention: number | null;
+  /**
+   * After how many days the remote copies of its backups taken before an update or a restore, at a
+   * move or on import go; 0 = never; null = Settings'.
+   */
+  remoteBackupKeepDays: number | null;
+  /** False = this site's backups are not copied to the remote destinations: its remote copies are none. */
   offsiteEnabled: boolean;
   /** Set when the relay is refusing this site's outbound mail (abuse guard or an operator). */
   mailSuspended: { since: number; reason: string } | null;
@@ -1770,6 +1781,26 @@ export interface MailOverviewDto {
   mode: 'smarthost' | 'direct';
 }
 
+/** A site's backup settings of its own, as Settings -> Backups lists them; null = Settings'. */
+export interface OwnBackupSettingsDto {
+  slug: string;
+  title: string;
+  /** The server it is on, as the list names it. */
+  serverName: string;
+  /** Its schedule: a cron expression, or 'off'. */
+  schedule: string | 'off' | null;
+  /** Scheduled backups kept on its server; 0 = none, once copied. */
+  onServer: number | null;
+  /** Copies kept at each remote destination; 0 = every one; 'none' = not copied. */
+  remoteCopies: number | 'none' | null;
+  /** Days its update, restore, move and import backups are kept on its server; 0 = never deleted. */
+  keepDays: number | null;
+  /** Days their remote copies are kept; 0 = never deleted. */
+  remoteKeepDays: number | null;
+  /** Whether an update backs it up first. */
+  beforeUpdates: BackupBeforeUpdates | null;
+}
+
 export interface MetaDto {
   phpVersions: string[];
   defaultPhpVersion: string;
@@ -1801,12 +1832,21 @@ export interface MetaDto {
    * import are deleted, unless a site sets its own; 0 = never.
    */
   backupKeepDays: number;
-  /** How many scheduled backups each site keeps on its server, whatever their age. 0 = none: a backup leaves once copied. */
+  /** How many scheduled backups each site keeps on its server, whatever their age, unless it says otherwise. 0 = none: a backup leaves once copied. */
   backupRetention: number;
-  /** Whether the remote copies of sites' backups have a count or a keep period of their own (Settings -> Backups). */
-  remoteRetentionOwn: boolean;
+  /** How many copies of each site's scheduled backups each remote destination keeps, unless it says otherwise; 0 = every one; null = as on the server. */
+  remoteBackupRetention: number | null;
+  /** After how many days the copies of the kinds `backupKeepDays` deletes go; 0 = never; null = with their backups. */
+  remoteBackupKeepDays: number | null;
   /** The kinds of backup the destinations not paused copy, all of them together. */
   offsiteCopyTypes: BackupType[];
+  /**
+   * Of those, the kinds a destination copies whose copies the panel deletes: what the remote counts
+   * and days in Settings -> Backups, and a site's own, apply to. A provider's own rules keep the rest.
+   */
+  offsitePrunedCopyTypes: BackupType[];
+  /** Of those, the kinds a destination copies whose provider keeps them by its own rules: the panel deletes none of those copies. */
+  offsiteProviderCopyTypes: BackupType[];
   /**
    * Who deletes the remote copies: the panel at every destination, each destination's provider
    * ("Retention is managed by the provider"), or some of each. Null without a destination.

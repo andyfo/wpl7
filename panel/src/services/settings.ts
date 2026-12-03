@@ -301,10 +301,6 @@ export class SettingsService {
     return Number.isInteger(count) && count >= 0 ? count : 10;
   }
 
-  /** None kept on the server: a backup leaves it once its remote copies are done. */
-  backupsLeaveServer(): boolean {
-    return this.backupCountOnServer() === 0;
-  }
 
   update(patch: Partial<PanelSettings>): PanelSettings {
     for (const [key, value] of Object.entries(patch)) {

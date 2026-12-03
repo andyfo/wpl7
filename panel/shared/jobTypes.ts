@@ -130,7 +130,7 @@ export const JOB_TYPE_INFO = {
   'backup.offsite': {
     label: 'Offsite copy',
     description:
-      'Uploads a backup to every offsite destination that should hold it. When Settings keeps no backups on the server, it then compares a copy with the backup and removes the backup from the server.',
+      'Uploads a backup to every offsite destination that should hold it. When its site keeps no backups on the server, it then compares a copy with the backup and removes the backup from the server.',
     category: 'backups',
   },
   'backup.fetch': {

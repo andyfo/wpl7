@@ -310,8 +310,19 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
       },
       {
         method: 'PUT',
+        path: '/api/sites/:slug/backup-settings',
+        summary: 'Set this site\'s own backup settings - the ones Settings -> Backups has - or put each back on Settings',
+        input:
+          '{schedule?: cron | "off" | null, onServer?: number | null, remoteCopies?: number | "none" | null, keepDays?: number | null, remoteKeepDays?: number | null, beforeUpdates?: "always" | "ask" | "never" | null} - null = Settings, left out = unchanged; onServer: scheduled backups kept on its server, 0 = none, once copied; remoteCopies: their copies at each destination, 0 = every one, "none" = not copied; keepDays and remoteKeepDays: days its update, restore, move and import backups and their copies are kept, 0 = never deleted. Refused (400) where the backups would be kept nowhere: onServer 0 needs a destination, its copies and a remote number',
+        returns: 'SiteDetail (sync)',
+        danger: true,
+        level: 'full',
+        levelReason: 'Fewer backups, or none on schedule, removes a safety net',
+      },
+      {
+        method: 'PUT',
         path: '/api/sites/:slug/backups-enabled',
-        summary: 'Include or exclude this site from the scheduled backup run',
+        summary: 'Switch this site\'s backup schedule off, or back on (PUT backup-settings with schedule does the same)',
         input: '{enabled}',
         returns: 'SiteDetail (sync)',
         danger: true,
@@ -321,7 +332,7 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
       {
         method: 'PUT',
         path: '/api/sites/:slug/offsite-enabled',
-        summary: 'Stop or resume copying this site\'s backups offsite',
+        summary: 'Stop or resume copying this site\'s backups offsite (PUT backup-settings with remoteCopies does the same)',
         input: '{enabled}',
         returns: 'SiteDetail (sync)',
         danger: true,
@@ -331,7 +342,7 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
       {
         method: 'PUT',
         path: '/api/sites/:slug/backups-keep-days',
-        summary: 'Set after how many days this site\'s update, restore, move and import backups are deleted',
+        summary: 'Set this site\'s keep period for its update, restore, move and import backups (as backup-settings keepDays)',
         input: '{days: number | null} (null = Settings, 0 = never)',
         returns: 'SiteDetail (sync)',
         danger: true,
@@ -341,7 +352,7 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
       {
         method: 'PUT',
         path: '/api/sites/:slug/backup-before-updates',
-        summary: 'Set whether an update backs this site up first, or put it back on the panel\'s setting',
+        summary: 'Set whether an update backs this site up first, or put it back on Settings (as backup-settings beforeUpdates)',
         input: '{value: "always" | "ask" | "never" | null} (null = Settings)',
         returns: 'SiteDetail (sync)',
         danger: true,
@@ -2378,14 +2389,14 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
         path: '/api/settings',
         summary: 'Every panel setting',
         returns:
-          '{settings, ownBackupKeepDays: [{slug, days}], ownBackupBeforeUpdates: [{slug, value}], ownSiteLimits: [{slug, cpuLimit, memoryLimitMb, pidsLimit}]} - the sites with a keep period, a backup-before-updates setting, or container limits of their own (null = Settings\')',
+          '{settings, ownBackupKeepDays: [{slug, days}], ownBackupSettings: [{slug, title, serverName, schedule, onServer, remoteCopies, keepDays, remoteKeepDays, beforeUpdates}], ownBackupBeforeUpdates: [{slug, value}], ownSiteLimits: [{slug, cpuLimit, memoryLimitMb, pidsLimit}]} - the sites with a keep period, backup settings, a backup-before-updates setting, or container limits of their own (null = Settings\')',
         level: 'read',
       },
       {
         method: 'PUT',
         path: '/api/settings',
         summary: 'Change settings: schedules, retentions, limits, site defaults',
-        input: 'any subset of the settings object; remoteBackupRetention and remoteBackupKeepDays take null = as on the server; backupRetention 0 keeps no backups on the server once copied, and needs a remote destination and a number in remoteBackupRetention',
+        input: 'any subset of the settings object; remoteBackupRetention and remoteBackupKeepDays take null = as on the server; backupRetention 0 keeps no backups on the server once copied, and needs a destination that copies scheduled backups and a number in remoteBackupRetention; a change that leaves a site with nowhere to keep its backups is refused (400), naming it',
         // Not `job: true`: the answer is a 200, and usually with no jobs in it.
         returns: '{settings, jobs[]} - jobs: one per server when a site container limit changed',
         danger: true,

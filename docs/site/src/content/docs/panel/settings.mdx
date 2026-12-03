@@ -5,6 +5,7 @@ sidebar:
   order: 1
 sources:
   - panel/web/src/pages/Settings.tsx
+  - panel/web/src/components/backups/BackupSettingsFields.tsx
   - panel/web/src/components/settings/DnsTab.tsx
   - panel/web/src/components/security/SettingsCards.tsx
   - panel/web/src/components/UpdatesCard.tsx
@@ -63,8 +64,10 @@ server's backup location, which [Backup storage](/docs/backups/storage/) changes
 | **Manual and final** | **Until you delete them** | |
 
 The nightly [housekeeping](/docs/reference/glossary/#housekeeping) deletes the older ones. Each
-site's newest backup always stays. A site can set its own number of days on its **Backups** tab,
-and the card lists the sites that do. [Delete old backups](/docs/backups/delete-old/) says more.
+site's newest backup always stays. A site can have its own of any of these, from **Settings**
+on its **Backups** tab. **Sites with settings of their own** beside the card lists them, as
+[Give one site settings of its own](/docs/backups/overview/#give-one-site-settings-of-its-own) shows.
+[Delete old backups](/docs/backups/delete-old/) says more.
 
 <Since v="0.6.0" /> With a remote destination, a **Remote copies** column sets the same for the
 [offsite copies](/docs/backups/offsite/#choose-how-long-copies-are-kept). Empty, shown as
@@ -74,7 +77,7 @@ backup leaves the server once its copies are done, and the panel keeps its own n
 
 <Since v="0.3.0-beta.3" /> **Back up before updates** decides whether an update backs a site up
 first: **Always**, **Ask each time** or **Never**. It is **Ask each time** by default. A site can
-set its own on its **Backups** tab, and the card lists the sites that do. See
+set its own in its backup settings, as the rest above. See
 [Choose whether updates back up first](/docs/plugins/updates/#choose-whether-updates-back-up-first).
 
 ## Security

@@ -1,5 +1,6 @@
 // @docs backups/delete, backups/delete-old, backups/offsite, backups/overview, backups/restore, help/troubleshooting, reference/manual-recovery, servers/resources
 import path from 'node:path';
+import { EXPIRING_BACKUP_TYPES } from '../../shared/schemas.js';
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, ne, notInArray, sql } from 'drizzle-orm';
 import type { Db } from '../db/index.js';
 import {
@@ -35,19 +36,20 @@ const noopLog: LogFn = () => undefined;
  */
 export const PRUNED_BACKUP_TYPES = ['scheduled', 'panel'] as const;
 
-/**
- * Backup kinds deleted once they are older than their keep period: `backupKeepDays`, unless their
- * site sets its own. They come when something happens to a site, any number a day or none for
- * months, so a number of days is how long they stay. Manual and final backups are not among them:
- * a person asked for each of those, and keeps it until they delete it.
- */
-export const EXPIRING_BACKUP_TYPES = ['pre_update', 'pre_restore', 'move', 'import'] as const;
+/** The kinds deleted by age, which the web's Backups tab names as well (shared/schemas.ts). */
+export { EXPIRING_BACKUP_TYPES };
 
 const DAY_MS = 24 * 3600_000;
 
 /** A copy not made yet that still will be: waiting, being made, or failed with a retry to come. */
 const copyOnItsWay = (c: BackupCopyRow): boolean =>
   c.status === 'pending' || c.status === 'uploading' || (c.status === 'failed' && c.nextAttemptAt !== null);
+
+/** A site whose backups are ranked by the count: its slug, and the site they were taken of (NULL once deleted). */
+export interface BackupSite {
+  slug: string;
+  siteId: number | null;
+}
 
 /** The keep period, in days, that expire() goes by where a site sets none of its own; 0 = never. May be a getter. */
 export interface KeepDays {
@@ -814,49 +816,47 @@ export class BackupService {
   }
 
   /**
-   * Apply the count to scheduled backups and panel snapshots: each site's newest `serverCount` stay
-   * on their server, and so do the panel's. The other kinds are left to `expire` and to whoever
-   * deletes them.
+   * Apply the count to scheduled backups and panel snapshots: each site's newest `server` stay on
+   * their server, and so do the panel's. The counts are each slug's (`counts`: the site's own, or
+   * Settings' - services/backupPolicy.ts), or one `serverCount` and `remoteCount` for all. The other
+   * kinds are left to `expire` and to whoever deletes them.
    *
    * Local retention never destroys the last copy of anything: a backup that already exists
    * at an offsite destination gives up its local files and stays listed as offsite-only,
    * so a short local retention next to a long offsite one is a sensible thing to configure
    * rather than a way to lose last month.
    *
-   * With none kept on the server (`serverCount` 0), backups leave it once copied, after a copy has
+   * With none kept on the server (`server` 0), backups leave it once copied, after a copy has
    * compared (OffsiteService.removeLocalOnceCopied), but the panel's newest snapshot, which
-   * recovering the panel by hand starts from. The count here is then the remote one
-   * (`remoteCount`, 0 = every one), and only for what no copy was made of: it stays until it is past
-   * the count, then goes. One with a copy leaves through the compare whatever its place: the copy
-   * is what it is left with, and the remote count can keep a copy the server's ranking is past.
+   * recovering the panel by hand starts from. The count here is then the remote one (`remote`,
+   * 0 = every one), and only for what no copy was made of: it stays until it is past the count, then
+   * goes. One with a copy leaves through the compare whatever its place: the copy is what it is
+   * left with, and the remote count can keep a copy the server's ranking is past.
    *
    * A failed one holds nothing: it goes once that many newer ones are there, failed or not.
    */
   async prune(
-    serverCount: number,
+    counts: number | ((site: BackupSite) => { server: number; remote: number }),
     remoteCount = 0,
     opts: { checkCanceled?: () => void } = {},
   ): Promise<{ deleted: number; offsiteOnly: number }> {
+    const countsOf = typeof counts === 'number' ? () => ({ server: counts, remote: remoteCount }) : counts;
     const out = { deleted: 0, offsiteOnly: 0 };
     const tally = (done: 'deleted' | 'offsiteOnly' | null) => {
       if (done) out[done]++;
     };
-    const slugs = this.db
-      .selectDistinct({ slug: backups.siteSlug })
-      .from(backups)
-      .orderBy(asc(backups.siteSlug))
-      .all()
-      .map((r) => r.slug);
-    const keep = serverCount > 0 ? serverCount : remoteCount > 0 ? remoteCount : Infinity;
-    for (const slug of slugs) {
+    for (const site of this.prunedSites()) {
       // Read for each site as it is reached: a deletion queued while the sites before it were
-      // pruned counts too. The ones it names are its to remove, and not among the newest N.
-      const rows = this.prunedRanking(slug, this.goingAway());
+      // pruned counts too, and so does a count changed meanwhile. The ones a deletion names are
+      // its to remove, and not among the newest N.
+      const { server, remote } = countsOf(site);
+      const keep = server > 0 ? server : remote > 0 ? remote : Infinity;
+      const rows = this.prunedRanking(site.slug, this.goingAway(), site.siteId);
       for (const row of rows.slice(keep)) {
         opts.checkCanceled?.();
-        tally(await this.retire(row, { uncopiedOnly: serverCount === 0 }));
+        tally(await this.retire(row, { uncopiedOnly: server === 0 }));
       }
-      for (const row of this.failedPast(slug, keep)) {
+      for (const row of this.failedPast(site, keep)) {
         opts.checkCanceled?.();
         tally(await this.retire(row));
       }
@@ -865,15 +865,36 @@ export class BackupService {
   }
 
   /**
+   * The sites whose scheduled backups and snapshots the count ranks: a slug and the site they were
+   * taken of, so a deleted site's leftovers (site id NULL) are counted apart from those of a site that
+   * took its name since, by Settings' counts, not that site's (newestCompleteIds draws the same line).
+   */
+  prunedSites(): BackupSite[] {
+    return this.db
+      .selectDistinct({ slug: backups.siteSlug, siteId: backups.siteId })
+      .from(backups)
+      .where(inArray(backups.type, [...PRUNED_BACKUP_TYPES]))
+      .orderBy(asc(backups.siteSlug), asc(backups.siteId))
+      .all();
+  }
+
+  /**
    * A site's failed scheduled backups, or the panel's failed snapshots, with `keep` or more newer
    * ones before them, complete or failed: a site whose backups keep failing does not gather them.
    */
-  private failedPast(slug: string, keep: number): BackupRow[] {
+  private failedPast(site: BackupSite, keep: number): BackupRow[] {
     if (!Number.isFinite(keep)) return [];
     const ranked = this.db
       .select()
       .from(backups)
-      .where(and(eq(backups.siteSlug, slug), inArray(backups.type, [...PRUNED_BACKUP_TYPES]), inArray(backups.status, ['complete', 'failed'])))
+      .where(
+        and(
+          eq(backups.siteSlug, site.slug),
+          site.siteId === null ? isNull(backups.siteId) : eq(backups.siteId, site.siteId),
+          inArray(backups.type, [...PRUNED_BACKUP_TYPES]),
+          inArray(backups.status, ['complete', 'failed']),
+        ),
+      )
       .orderBy(desc(backups.createdAt), desc(backups.id))
       .all();
     return ranked.slice(keep).filter((row) => row.status === 'failed');
@@ -881,14 +902,22 @@ export class BackupService {
 
   /**
    * A site's complete scheduled backups and panel snapshots, newest first, as the newest-N retention
-   * ranks them, wherever their files are. Not the ones on their way out (`away`): a backup a deletion
-   * job has is not one of the newest N, or the job would leave the site with fewer than N.
+   * ranks them, wherever their files are: by slug, and the site they were taken of when `siteId` is
+   * given (prunedSites). Not the ones on their way out (`away`): a backup a deletion job has is not
+   * one of the newest N, or the job would leave the site with fewer than N.
    */
-  prunedRanking(slug: string, away: ReadonlySet<number>): BackupRow[] {
+  prunedRanking(slug: string, away: ReadonlySet<number>, siteId?: number | null): BackupRow[] {
     return this.db
       .select()
       .from(backups)
-      .where(and(eq(backups.siteSlug, slug), inArray(backups.type, [...PRUNED_BACKUP_TYPES]), eq(backups.status, 'complete')))
+      .where(
+        and(
+          eq(backups.siteSlug, slug),
+          siteId === undefined ? undefined : siteId === null ? isNull(backups.siteId) : eq(backups.siteId, siteId),
+          inArray(backups.type, [...PRUNED_BACKUP_TYPES]),
+          eq(backups.status, 'complete'),
+        ),
+      )
       .orderBy(desc(backups.createdAt), desc(backups.id))
       .all()
       .filter((row) => !away.has(row.id));
@@ -908,12 +937,12 @@ export class BackupService {
    *
    * Like `prune`, this is local retention: a backup with a complete offsite copy only gives up
    * its files here, and its copies follow the remote retention (OffsiteService.applyRetention).
-   * `uncopiedOnly`, with none kept on the server: one with a copy is left to leave through the
-   * compare (OffsiteService.removeLocalOnceCopied), as `prune` leaves it.
+   * `uncopiedOnly`, for a backup whose site keeps none on the server: one with a copy is left to
+   * leave through the compare (OffsiteService.removeLocalOnceCopied), as `prune` leaves it.
    */
   async expire(
     keep: KeepDays,
-    opts: { now?: number; checkCanceled?: () => void; uncopiedOnly?: boolean } = {},
+    opts: { now?: number; checkCanceled?: () => void; uncopiedOnly?: boolean | ((row: BackupRow) => boolean) } = {},
   ): Promise<{ deleted: number; offsiteOnly: number }> {
     const now = opts.now ?? Date.now();
     const out = { deleted: 0, offsiteOnly: 0 };
@@ -949,7 +978,8 @@ export class BackupService {
       opts.checkCanceled?.();
       const days = daysFor(row);
       if (days <= 0 || row.createdAt >= now - days * DAY_MS) continue;
-      const done = await this.retire(row, { uncopiedOnly: opts.uncopiedOnly });
+      const uncopiedOnly = typeof opts.uncopiedOnly === 'function' ? opts.uncopiedOnly(row) : opts.uncopiedOnly;
+      const done = await this.retire(row, { uncopiedOnly });
       if (done) out[done]++;
     }
     return out;

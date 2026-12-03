@@ -95,19 +95,36 @@ export const sites = sqliteTable(
     mailSuspendedAt: integer('mail_suspended_at'),
     mailSuspendReason: text('mail_suspend_reason'),
     /**
-     * 0 = the scheduled backup run skips this site. Only that run - which is whatever
-     * cron expression `backup.cron` holds, not necessarily a nightly one: manual backups,
-     * the pre-restore safety copy, the copy a move takes and the final backup on delete
-     * all still happen, because those exist to catch a mistake in progress.
+     * 0 = the site's schedule is off: no scheduled backup runs for it. Only that run - its own
+     * `backup_cron`, or `backup.cron`: manual backups, the pre-restore safety copy, the copy a move
+     * takes and the final backup on delete all still happen, because those exist to catch a mistake
+     * in progress.
      */
     backupsEnabled: integer('backups_enabled').notNull().default(1),
-    /** 0 = this site's backups are never copied to an offsite destination. */
+    /** The site's own backup schedule, a cron expression. NULL = the `backup.cron` setting. */
+    backupCron: text('backup_cron'),
+    /**
+     * Scheduled backups this site keeps on its server; 0 = none, they leave it once copied. NULL =
+     * the `backup.retention` setting.
+     */
+    backupRetention: integer('backup_retention'),
+    /**
+     * Its backups' copies kept at each destination the panel prunes; 0 = every one. NULL = the
+     * `backup.remoteRetention` setting, and that one's NULL is as on the server.
+     */
+    remoteBackupRetention: integer('remote_backup_retention'),
+    /** 0 = this site's backups are not copied to the remote destinations: its remote copies are none. */
     offsiteEnabled: integer('offsite_enabled').notNull().default(1),
     /**
      * After how many days the housekeeping deletes this site's backups (BackupService.expire says
      * which kinds): NULL = the `backup.keepDays` setting, 0 = never.
      */
     backupKeepDays: integer('backup_keep_days'),
+    /**
+     * After how many days the copies of those backups go from the destinations the panel prunes:
+     * NULL = the `backup.remoteKeepDays` setting, and that one's NULL is with their backups; 0 = never.
+     */
+    remoteBackupKeepDays: integer('remote_backup_keep_days'),
     /**
      * Whether an update of this site backs it up first: 'always', 'ask' or 'never'
      * (shared/schemas.ts backupBeforeUpdatesValues). NULL = the `backup.beforeUpdates` setting.

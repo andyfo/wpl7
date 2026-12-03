@@ -30,7 +30,8 @@ server's clock, which the page names at the top.
 
 | Scheduled job | Runs | Changed in | While it is paused |
 |---|---|---|---|
-| Scheduled backups | On the backup schedule, 03:00 by default | **Settings → Backups** | No site is backed up on schedule, and no panel snapshot is taken |
+| Scheduled backups | On the backup schedule, 03:00 by default | **Settings → Backups** | No site is backed up on schedule, its own included, and no panel snapshot is taken |
+| Sites' own backup schedules | <Since v="0.6.0" /> Every minute, for the sites with a **Schedule** of their own | A site's **Backups** tab | Those sites are not backed up on their schedules. Nothing that fell due is caught up |
 | WordPress inventory scan | When a site's inventory is older than the interval, 6 hours by default | **Settings → Security** | Update counts and vulnerability warnings go stale |
 | Malware scans | Each site every 24 hours by default | **Settings → Security** | No site is scanned. **Scan now** on a site still works |
 | Offsite copies | Every minute, and right after each backup | **Backups → Storage** | Nothing is copied offsite |
