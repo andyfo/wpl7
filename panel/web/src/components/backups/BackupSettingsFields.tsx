@@ -33,6 +33,15 @@ export interface BackupFieldValues {
   beforeUpdates: BackupBeforeUpdates | null;
 }
 
+/** A built-in task that holds the schedule paused: its name, and its key for the link to its row. */
+export interface BackupPause {
+  name: string;
+  key: string;
+}
+
+/** Scheduled backups' pause, which holds every site's scheduled backups. */
+export const SCHEDULED_BACKUPS_PAUSE: BackupPause = { name: 'Scheduled backups', key: 'backups' };
+
 /** What only a site has: the default it follows, and the two things Settings has no switch for. */
 export interface SiteFieldScope {
   /** Settings -> Backups' values, which the site's empty fields show. */
@@ -63,8 +72,8 @@ export function BackupSettingsFields({
   remoteColumn: boolean;
   /** Whether a destination copies backups: what keeping none on the server needs. */
   remoteDestination: boolean;
-  /** Scheduled backups are paused on the Schedules page. */
-  paused: boolean;
+  /** The task on the Schedules page that holds this schedule paused, or null. */
+  paused: BackupPause | null;
   timezone?: string;
   /** A site's own settings; left out, Settings -> Backups'. */
   site?: SiteFieldScope;
@@ -86,8 +95,8 @@ export function BackupSettingsFields({
     <div className="max-w-xl space-y-4">
       {paused && scheduleOn && (
         <div className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
-          Scheduled backups are paused, so this schedule is not running.{' '}
-          <Link className="font-medium underline" to="/jobs/schedules#schedule-backups">
+          {paused.name} are paused, so this schedule is not running.{' '}
+          <Link className="font-medium underline" to={`/jobs/schedules#schedule-${paused.key}`}>
             Resume them on the Schedules page
           </Link>
           .

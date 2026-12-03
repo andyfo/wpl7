@@ -204,6 +204,40 @@ describe("a site's own backup schedule", () => {
     expect(sched.get('site-backups').lastResult).toMatchObject({ jobs: 1 });
   });
 
+  it('takes the sites on Run now while Scheduled backups is paused, and records a run that queued nothing as skipped', async () => {
+    const w = await makeWorld();
+    const sched = w.deps.schedulers;
+    // No site has a schedule of its own: Run now says so.
+    await sched.runNow('site-backups', 'full');
+    expect(sched.get('site-backups').lastResult).toMatchObject({ jobs: 0, message: 'No site has a backup schedule of its own.' });
+
+    addRunningSite(w, 'hourly');
+    w.deps.sites.setBackupSettings('hourly', { schedule: '0 * * * *' });
+    // The pause holds the timer, not Run now: as on any paused task.
+    sched.update('backups', { enabled: false });
+    await sched.runNow('site-backups', 'full');
+    expect(scheduledFor(w, 'hourly')).toHaveLength(1);
+    expect(sched.get('site-backups').lastOutcome).toBe('ok');
+    // Again, while that backup still waits: nothing queued, and the run says it was skipped.
+    await sched.runNow('site-backups', 'full');
+    expect(scheduledFor(w, 'hourly')).toHaveLength(1);
+    expect(sched.get('site-backups')).toMatchObject({ lastOutcome: 'skipped', lastResult: { jobs: 0, skipped: [{ siteSlug: 'hourly' }] } });
+    // Scheduled backups too, once its sites and the panel's snapshot were all skipped.
+    sched.update('backups', { enabled: true });
+    w.deps.sites.setBackupSettings('hourly', { schedule: null });
+    const enqueue = w.worker.enqueue.bind(w.worker);
+    const busy = vi.spyOn(w.worker, 'enqueue').mockImplementation((type, ...rest) => {
+      if (type === 'panel.snapshot') throw new Error('server 1 is busy');
+      return enqueue(type, ...rest);
+    });
+    try {
+      await sched.runNow('backups', 'full');
+    } finally {
+      busy.mockRestore();
+    }
+    expect(sched.get('backups')).toMatchObject({ lastOutcome: 'skipped', lastResult: { jobs: 0 } });
+  });
+
   it("says on the Schedules page how many sites have their own schedule, and when the soonest runs", async () => {
     const w = await makeWorld();
     addRunningSite(w, 'nightly');

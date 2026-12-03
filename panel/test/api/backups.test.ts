@@ -581,7 +581,7 @@ describe('PUT /api/settings: how long backups are kept', () => {
   it('tells it the kinds the destinations copy, and who deletes their copies', async () => {
     const ctx = await authedApp();
     const meta = async () => (await ctx.app.inject({ method: 'GET', url: '/api/meta', headers: ctx.headers })).json();
-    expect(await meta()).toMatchObject({ offsiteCopyTypes: [], offsiteRetention: null });
+    expect(await meta()).toMatchObject({ offsiteCopyTypes: [], offsitePrunedCopyTypes: [], offsiteRetention: null });
     const add = (name: string, extra: Record<string, unknown>) =>
       ctx.world.offsite.create({
         name,
@@ -591,9 +591,14 @@ describe('PUT /api/settings: how long backups are kept', () => {
         ...extra,
       });
     add('one', { copyTypes: ['scheduled', 'manual'] });
-    expect(await meta()).toMatchObject({ offsiteCopyTypes: ['scheduled', 'manual'], offsiteRetention: 'panel' });
+    expect(await meta()).toMatchObject({ offsiteCopyTypes: ['scheduled', 'manual'], offsitePrunedCopyTypes: ['scheduled', 'manual'], offsiteRetention: 'panel' });
+    // Kept by the provider's own rules: copied, but no count or days of the panel's apply to them.
     const two = add('two', { copyTypes: ['pre_update'], retentionMode: 'external' });
-    expect(await meta()).toMatchObject({ offsiteCopyTypes: ['scheduled', 'manual', 'pre_update'], offsiteRetention: 'mixed' });
+    expect(await meta()).toMatchObject({
+      offsiteCopyTypes: ['scheduled', 'manual', 'pre_update'],
+      offsitePrunedCopyTypes: ['scheduled', 'manual'],
+      offsiteRetention: 'mixed',
+    });
     // A paused one copies nothing now.
     ctx.world.offsite.update(two.id, { enabled: false });
     expect((await meta()).offsiteCopyTypes).toEqual(['scheduled', 'manual']);

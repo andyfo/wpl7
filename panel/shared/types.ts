@@ -1841,6 +1841,11 @@ export interface MetaDto {
   /** The kinds of backup the destinations not paused copy, all of them together. */
   offsiteCopyTypes: BackupType[];
   /**
+   * Of those, the kinds a destination copies whose copies the panel deletes: what the remote counts
+   * and days in Settings -> Backups, and a site's own, apply to. A provider's own rules keep the rest.
+   */
+  offsitePrunedCopyTypes: BackupType[];
+  /**
    * Who deletes the remote copies: the panel at every destination, each destination's provider
    * ("Retention is managed by the provider"), or some of each. Null without a destination.
    */

@@ -6,7 +6,7 @@ import { api } from '../api/client';
 import { useMeta } from '../api/hooks';
 import { Button, Card, ErrorNote, Field, inputClass, Tabs, Toggle, useTabParam } from '../components/ui';
 import { KEEP_CHOICES, keepLabel } from '../components/SiteCaching';
-import { BackupSettingsFields } from '../components/backups/BackupSettingsFields';
+import { BackupSettingsFields, SCHEDULED_BACKUPS_PAUSE } from '../components/backups/BackupSettingsFields';
 import { SiteBackupSettings } from '../components/backups/SiteBackupSettings';
 import { Icon } from '../components/Icon';
 import { LocaleSelect } from '../components/LocaleSelect';
@@ -570,7 +570,7 @@ function BackupsTab({ s, set, meta, ownBackupSettings, backupsRemoteColumn: remo
           }}
           remoteColumn={remoteColumn}
           remoteDestination={meta?.offsiteConfigured ?? false}
-          paused={meta?.backupsPaused ?? false}
+          paused={meta?.backupsPaused ? SCHEDULED_BACKUPS_PAUSE : null}
           timezone={meta?.timezone}
         />
         <p className="measure mt-4 text-xs text-neutral-500">A site can change any of these for itself, under Settings on its Backups tab.</p>

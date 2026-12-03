@@ -880,15 +880,17 @@ export class Schedulers {
 
   /**
    * The sites whose own schedule fell due in the minute's window (lookAtOwnBackupSchedules); Run now
-   * takes every one of them. Nothing while Scheduled backups is paused: that pause holds for every
-   * site. Due is after the window's start and by its end: croner can answer a time before it in the
-   * hour a clock change repeats, which would otherwise be taken at every look of that hour.
+   * takes every one of them. The timer waits while Scheduled backups is paused, as that pause holds
+   * for every site; Run now does not, as on any paused task. Due is after the window's start and by
+   * its end: croner can answer a time before it in the hour a clock change repeats, which would
+   * otherwise be taken at every look of that hour.
    */
   private ownBackupsTick(how: RunHow): TaskResult {
     const window = this.ownBackupsWindow;
     this.ownBackupsWindow = null;
-    if (this.backupsPaused()) return { idle: true };
+    if (how !== 'manual' && this.backupsPaused()) return { idle: true };
     const own = this.ownBackupSchedules();
+    if (how === 'manual' && own.length === 0) return { idle: true, message: 'No site has a backup schedule of its own.' };
     let picked = own;
     if (how !== 'manual') {
       if (!window) return { idle: true };
@@ -912,7 +914,8 @@ export class Schedulers {
         skipped.push({ siteSlug: site.slug, reason: errorText(err) });
       }
     }
-    return { skipped, outcome: 'ok' };
+    // No outcome of its own: a run that queued nothing at all is recorded as skipped (recordRun).
+    return { skipped };
   }
 
   /**
@@ -949,7 +952,8 @@ export class Schedulers {
       this.s.log.warn('Panel snapshot skipped (server 1 is busy)');
       skipped.push({ siteSlug: null, reason: `Panel snapshot: ${errorText(err)}` });
     }
-    return { skipped, outcome: 'ok' };
+    // No outcome of its own: a run that queued nothing at all is recorded as skipped (recordRun).
+    return { skipped };
   }
 
   private housekeepingTick(): TaskResult {

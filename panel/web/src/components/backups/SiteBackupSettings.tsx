@@ -12,18 +12,27 @@ import { bodyOf, draftOf, problemOf, type SiteBackupDraft } from '../../lib/site
 import { Icon } from '../Icon';
 import { Button, ErrorNote, Modal, Spinner } from '../ui';
 import { BACKUP_BEFORE_UPDATES_LABELS } from '../wp/BulkRunOptions';
-import { BackupSettingsFields } from './BackupSettingsFields';
+import { BackupSettingsFields, SCHEDULED_BACKUPS_PAUSE, type BackupPause } from './BackupSettingsFields';
 
 /**
- * Whether a backup schedule of the operator's own names this site: its scheduled backups also come
- * from there (resolveSites in jobs/actions.ts takes a named list as written), and still run with the
- * site's own schedule off.
+ * What the Schedules page holds for one site's scheduled backups. `named`: a backup schedule of the
+ * operator's own names it, so its scheduled backups also come from there (resolveSites in
+ * jobs/actions.ts takes a named list as written), and still run with its own schedule off.
+ * `pausedBy`: the task that holds them paused - Scheduled backups for every site, and Sites' own
+ * backup schedules for a site with a schedule of its own (`ownCron`) - or null.
  */
-function useNamedBySchedule(slug: string): boolean {
+function useBackupSchedules(slug: string, meta: MetaDto | undefined) {
   const schedules = useSchedules({ live: false });
-  return (schedules.data ?? []).some(
-    (s) => s.kind === 'custom' && s.action === 'backup' && s.enabled && s.target?.kind === 'sites' && s.target.slugs.includes(slug),
-  );
+  const items = schedules.data ?? [];
+  const named = items.some((s) => s.kind === 'custom' && s.action === 'backup' && s.enabled && s.target?.kind === 'sites' && s.target.slugs.includes(slug));
+  const builtin = (key: string) => items.find((s) => s.kind === 'builtin' && s.key === key);
+  const pausedBy = (ownCron: boolean): BackupPause | null => {
+    const all = builtin('backups');
+    if (all ? !all.enabled : meta?.backupsPaused) return SCHEDULED_BACKUPS_PAUSE;
+    if (ownCron && builtin('site-backups')?.enabled === false) return { name: "Sites' own backup schedules", key: 'site-backups' };
+    return null;
+  };
+  return { named, pausedBy };
 }
 
 /**
@@ -40,7 +49,7 @@ export function SiteBackupSettings({ slug, title, onClose }: { slug: string; tit
   const [edits, setEdits] = useState<Partial<SiteBackupDraft>>({});
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const named = useNamedBySchedule(slug);
+  const { named, pausedBy } = useBackupSchedules(slug, meta.data);
 
   const saved = site.data ? draftOf(site.data) : null;
   const draft = saved ? { ...saved, ...edits } : null;
@@ -106,7 +115,7 @@ export function SiteBackupSettings({ slug, title, onClose }: { slug: string; tit
             onChange={edit}
             remoteColumn={m.offsiteConfigured || saved.remoteCount !== null || saved.remoteKeepDays !== null || !saved.copied}
             remoteDestination={m.offsiteConfigured}
-            paused={m.backupsPaused}
+            paused={pausedBy(draft.cron.trim() !== '')}
             timezone={m.timezone}
             site={{
               defaults: {
@@ -155,7 +164,8 @@ const OWN = 'text-amber-700';
  * as its Security tab sums up its protection.
  */
 export function BackupSettingsSummary({ site, meta, onEdit }: { site: SiteDetail; meta: MetaDto | undefined; onEdit: () => void }) {
-  const named = useNamedBySchedule(site.slug);
+  const { named, pausedBy } = useBackupSchedules(site.slug, meta);
+  const paused = pausedBy(site.backupCron !== null);
   // What is in force: the site's own, or Settings'.
   const cron = site.backupCron ?? meta?.backupCron;
   const server = site.backupRetention ?? meta?.backupRetention ?? 10;
@@ -163,12 +173,13 @@ export function BackupSettingsSummary({ site, meta, onEdit }: { site: SiteDetail
   const days = site.backupKeepDays ?? meta?.backupKeepDays ?? 0;
   const remoteDays = site.remoteBackupKeepDays ?? meta?.remoteBackupKeepDays ?? null;
   const before = backupBeforeUpdatesOf(site.backupBeforeUpdates, meta?.backupBeforeUpdates);
-  // What the remote copies of each kind are: none where nothing copies them, and the providers' own
-  // rules where every destination keeps its own (the panel prunes none of them).
+  // What the remote copies of each kind are: none where nothing copies them, kept by the counts and
+  // days only where a destination the panel prunes copies them, and else by the providers' own rules.
   const kinds = meta?.offsiteCopyTypes ?? [];
-  const provider = meta?.offsiteRetention === 'provider';
+  const pruned = meta?.offsitePrunedCopyTypes ?? [];
   const scheduledCopied = site.offsiteEnabled && kinds.includes('scheduled');
-  const daysCopied = site.offsiteEnabled && kinds.some((t) => (EXPIRING_BACKUP_TYPES as readonly string[]).includes(t));
+  const scheduledPruned = site.offsiteEnabled && pruned.includes('scheduled');
+  const daysPruned = site.offsiteEnabled && pruned.some((t) => (EXPIRING_BACKUP_TYPES as readonly string[]).includes(t));
 
   const part = (text: string, own: boolean) => <b className={`font-semibold ${own ? OWN : 'text-neutral-900'}`}>{text}</b>;
   const source = (own: boolean) => (own ? <span className={OWN}> - changed for this site</span> : <span> - the default</span>);
@@ -184,16 +195,16 @@ export function BackupSettingsSummary({ site, meta, onEdit }: { site: SiteDetail
       : null
     : !scheduledCopied
       ? null
-      : provider
+      : !scheduledPruned
         ? 'remotely as each provider keeps them'
         : remoteCount === null
           ? 'the same remotely'
           : remoteCount === 0
             ? 'every one remotely'
             : `newest ${remoteCount} remotely`;
-  const remoteOwn = !site.offsiteEnabled || (!provider && site.remoteBackupRetention !== null);
+  const remoteOwn = !site.offsiteEnabled || (scheduledPruned && site.remoteBackupRetention !== null);
   const serverOwn = site.backupRetention !== null || (server === 0 && !scheduledCopied && site.remoteBackupRetention !== null);
-  const daysRemote = daysCopied && !provider && remoteDays !== null;
+  const daysRemote = daysPruned && remoteDays !== null;
 
   return (
     <div className="panel-card flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-[22px] py-4">
@@ -202,11 +213,11 @@ export function BackupSettingsSummary({ site, meta, onEdit }: { site: SiteDetail
         <dd className="text-neutral-600">
           {site.backupsEnabled ? part(scheduleText(cron), site.backupCron !== null) : part('Off', true)}
           {source(!site.backupsEnabled || site.backupCron !== null)}
-          {site.backupsEnabled && meta?.backupsPaused && (
+          {site.backupsEnabled && paused && (
             <>
               {' · '}
-              <Link className="text-amber-800 underline" to="/jobs/schedules#schedule-backups">
-                paused for every site
+              <Link className="text-amber-800 underline" to={`/jobs/schedules#schedule-${paused.key}`} title={`${paused.name} are paused`}>
+                paused on the Schedules page
               </Link>
             </>
           )}
