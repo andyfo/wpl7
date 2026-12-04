@@ -12,10 +12,12 @@ import zlib from 'node:zlib';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
+import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import { afterAll, describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { connectDb } from '../../src/db/index.js';
 import { servers } from '../../src/db/schema.js';
+import { runMigrations } from '../../src/db/migrate.js';
 import { seed } from '../../src/db/seed.js';
 import { terminalPrompter, type Prompter } from '../../src/cli/prompt.js';
 import {
@@ -58,6 +60,21 @@ function panelDb(mutate?: (sqlite: Database.Database) => void): Buffer {
   db.$client.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('restore.marker', '\"from the snapshot\"', 0)").run();
   mutate?.(db.$client);
   return db.$client.serialize();
+}
+
+/** A panel database as an older panel left it: through its first `count` migrations only. */
+function olderPanelDb(count: number, mutate?: (sqlite: Database.Database) => void): Buffer {
+  const folder = tmp('wpl7-migrations-');
+  const journal = JSON.parse(fs.readFileSync(path.join(MIGRATIONS, 'meta', '_journal.json'), 'utf8')) as { entries: { tag: string }[] };
+  journal.entries = journal.entries.slice(0, count);
+  fs.mkdirSync(path.join(folder, 'meta'));
+  fs.writeFileSync(path.join(folder, 'meta', '_journal.json'), JSON.stringify(journal));
+  for (const { tag } of journal.entries) fs.copyFileSync(path.join(MIGRATIONS, `${tag}.sql`), path.join(folder, `${tag}.sql`));
+  const sqlite = new Database(':memory:');
+  sqlite.pragma('foreign_keys = OFF');
+  migrate(connectDb(sqlite), { migrationsFolder: folder });
+  mutate?.(sqlite);
+  return sqlite.serialize();
 }
 
 const MANIFEST = {
@@ -503,6 +520,28 @@ describe('the restore', () => {
     );
     // Under SRV_ROOT, which the panel's container mounts whole: nothing to name.
     expect((await restore(path.join(os.tmpdir(), 'more-backups'), null)).env).not.toContain('BACKUP_ROOT');
+  });
+
+  it.each([
+    ['0000, before servers', 1, undefined],
+    [
+      '0006, before backup locations',
+      7,
+      (sqlite: Database.Database) => sqlite.prepare("UPDATE servers SET host_key_sha256 = 'SHA256:old-machine', public_ip = '198.51.100.1' WHERE id = 1").run(),
+    ],
+  ])('restores a database migrated only through %s, for the panel to migrate when it starts', async (_, count, mutate) => {
+    const dir = writeSnapshot(path.join(tmp(), '20261004-030000'), { db: olderPanelDb(count, mutate), manifest: null });
+    const d = deps({ docker: fakeDocker().docker });
+    const envOut = path.join(tmp(), 'env');
+    await restorePanel({ from: dir, envOut }, d);
+    expect(fs.readFileSync(envOut, 'utf8')).not.toContain('BACKUP_ROOT');
+    expect(settingIn(d.dbFile, 'panel.restoredFromSnapshot')).toBe('{"ts":"20261004-030000"}');
+
+    const db = connectDb(new Database(d.dbFile));
+    runMigrations(db);
+    await seed(db, makeTestConfig({ SERVER_PUBLIC_IP: '203.0.113.7' }));
+    expect(db.select().from(servers).where(eq(servers.id, 1)).get()).toMatchObject({ kind: 'local', hostKeySha256: null, publicIp: '203.0.113.7', backupRoot: null });
+    db.$client.close();
   });
 
   it('offers the next older snapshot when the newest does not check out', async () => {

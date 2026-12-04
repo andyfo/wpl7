@@ -33,10 +33,15 @@ export const siteRecoverPayload = z.object({
   /**
    * Sites that share routes with this one - a container app's path on another site's hostname -,
    * which come back in this job with it, all of them or none (recoverSites). Each has a job of its
-   * own that waits on this one (`recoveredBy`) and holds its site meanwhile.
+   * own that waits on this one (`recoveredBy`) and holds its site meanwhile. On such a job, the
+   * other sites of the group. A job of the group starts only once none of them is held for a change
+   * made outside the queue (the registry's alsoSites), so the others' never start before this one.
    */
   together: z.array(z.number().int()).default([]),
-  /** This site comes back in that job, with the sites it shares routes with: this job only says how that went. */
+  /**
+   * This site comes back in that job, with the sites it shares routes with. That job runs this site's
+   * steps after the cutover in this one's name, and ends it; run on its own, it only says how that went.
+   */
   recoveredBy: z.number().int().optional(),
 });
 
@@ -116,8 +121,8 @@ function waitingWith(s: CoreServices, jobId: number, together: number[]): { jobI
 
 /**
  * The job of a site that comes back in another one (`recoveredBy`), with the sites it shares routes
- * with. That job settles this one when it ends (recoverSites): this runs only when it did not, the
- * other job canceled before it started, or this one started first.
+ * with. That job runs this one from its cutover on, or ends it with its own failure (recoverSites):
+ * this runs only when that job never came to it, canceled before it started.
  */
 async function recoveredWith(ctx: JobContext<z.infer<typeof siteRecoverPayload>>, s: CoreServices, leaderId: number): Promise<void> {
   const leader = s.db.select({ status: jobs.status }).from(jobs).where(eq(jobs.id, leaderId)).get();
@@ -237,7 +242,8 @@ const probeTimeoutOf = (s: CoreServices) => Math.max(s.config.probeTimeoutMs, 60
  * container app's path on another site's hostname -, which have to land on one server together. Each
  * is built on the target in turn (stageRecovery), every step undone on a failure; then they are cut
  * over in one transaction, and the steps after it run for each (finishRecovery). `followers` are the
- * jobs of the sites after the first, which wait on this one and end with it.
+ * jobs of the sites after the first, which wait on this one: each fails with it before the cutover,
+ * and runs in it after, its site's steps logged in its own job and ending it (finishFollower).
  */
 async function recoverSites(
   ctx: JobContext<z.infer<typeof siteRecoverPayload>>,
@@ -266,41 +272,31 @@ async function recoverSites(
         }
       }
       for (const st of staged) cleanupIds.push(commitRecovery(s, st, target));
-      // Their jobs end with this one.
+      // Their jobs run on in this one, each until its own site's steps after the cutover have ended.
       const now = Date.now();
-      for (const id of followers) {
-        s.db
-          .update(jobs)
-          .set({ status: 'succeeded', startedAt: now, finishedAt: now, result: JSON.stringify({ recoveredBy: ctx.jobId }) })
-          .where(eq(jobs.id, id))
-          .run();
-      }
+      for (const id of followers) s.db.update(jobs).set({ status: 'running', startedAt: now }).where(eq(jobs.id, id)).run();
     });
     ctx.clearCompensations(); // the target is authoritative now - never tear it down below
     committed = true;
-    for (const [i, id] of followers.entries()) {
-      new JobContext(id, {}, s.db).info(`"${slugs[i + 1]}" came back on "${target.name}" in job #${ctx.jobId}, with "${slugs[0]}", whose routes it shares.`);
-    }
 
-    const results: Record<string, unknown>[] = [];
+    // The steps after the cutover, for each site in its own job.
+    const [first, ...others] = staged;
     let failed: unknown = null;
-    for (const [i, st] of staged.entries()) {
-      try {
-        results.push(await finishRecovery(ctx, s, st, target, cleanupIds[i] ?? null));
-      } catch (err) {
-        failed ??= err;
-      }
+    let result: Record<string, unknown> = {};
+    try {
+      result = await finishRecovery(ctx, s, first!, target, cleanupIds[0] ?? null);
+    } catch (err) {
+      failed = err;
     }
+    const theirs: Record<string, unknown>[] = [];
+    for (const [i, st] of others.entries()) theirs.push(await finishFollower(ctx, s, st, target, cleanupIds[i + 1] ?? null, followers[i]!, slugs[0]!));
     if (failed !== null) throw failed;
-    ctx.setResult(results.length === 1 ? results[0]! : { ...results[0]!, together: results.slice(1) });
+    ctx.setResult(theirs.length === 0 ? result : { ...result, together: theirs });
     ctx.info('Recovery complete.');
   } catch (err) {
     ctx.error(`Recovery failed: ${errMsg(err)}`);
     if (committed) {
-      ctx.error(
-        `The recovery itself SUCCEEDED - ${names} ${slugs.length === 1 ? 'lives' : 'live'} on "${target.name}" - but a follow-up step ` +
-          `(DNS, or the old server) failed. Nothing was rolled back. Check the DNS records above.`,
-      );
+      ctx.error(cutOverOnly(slugs[0]!, target));
       throw err;
     }
     await ctx.runCompensations();
@@ -326,7 +322,54 @@ async function recoverSites(
     }
     throw err;
   } finally {
+    // A job of the others still running here ends with this one: running, it would hold its lane.
+    if (committed) endFollowers(s, followers, { status: 'failed', error: `Job #${ctx.jobId}, which brought it back, ended before this site's steps after the cutover did.` });
     for (const release of releases.reverse()) await release();
+  }
+}
+
+/** A site's steps after its cutover failed: it lives on the target all the same. */
+const cutOverOnly = (slug: string, target: ServerHandle): string =>
+  `The recovery itself SUCCEEDED - "${slug}" lives on "${target.name}" - but a follow-up step (DNS, or the old server) failed. ` +
+  'Nothing was rolled back. Check the DNS records above.';
+
+/** End the jobs of these sites that come back with another (`recoveredBy`), where they still run. */
+function endFollowers(s: CoreServices, ids: number[], end: { status: 'succeeded' | 'failed'; result?: string; error?: string }): void {
+  if (ids.length === 0) return;
+  s.db
+    .update(jobs)
+    .set({ ...end, finishedAt: Date.now() })
+    .where(and(inArray(jobs.id, ids), eq(jobs.status, 'running')))
+    .run();
+}
+
+/**
+ * The steps after the cutover of a site that came back in this job with another, logged in its own
+ * job (`jobId`): that job ends with how they went, as the site's own recovery would have.
+ */
+async function finishFollower(
+  ctx: JobContext<unknown>,
+  s: CoreServices,
+  st: Staged,
+  target: ServerHandle,
+  cleanupId: number | null,
+  jobId: number,
+  lead: string,
+): Promise<Record<string, unknown>> {
+  const own = new JobContext(jobId, {}, s.db);
+  own.info(`"${st.site.slug}" came back on "${target.name}" in job #${ctx.jobId}, with "${lead}", whose routes it shares.`);
+  try {
+    const result = await finishRecovery(own, s, st, target, cleanupId);
+    own.info('Recovery complete.');
+    endFollowers(s, [jobId], { status: 'succeeded', result: JSON.stringify({ ...result, recoveredBy: ctx.jobId }) });
+    ctx.info(`"${st.site.slug}" lives on "${target.name}" too: its job #${jobId} has the steps after its cutover.`);
+    return result;
+  } catch (err) {
+    own.error(`Recovery failed: ${errMsg(err)}`);
+    own.error(cutOverOnly(st.site.slug, target));
+    endFollowers(s, [jobId], { status: 'failed', error: errMsg(err) });
+    ctx.warn(`"${st.site.slug}" lives on "${target.name}", but a step after its cutover failed, as its job #${jobId} says: ${errMsg(err)}`);
+    return { slug: st.site.slug, toServerId: target.id, error: errMsg(err) };
   }
 }
 
@@ -684,7 +727,7 @@ function commitRecovery(s: CoreServices, st: Staged, target: ServerHandle): numb
  * records, and the old server's part. What the job's result says of it.
  */
 async function finishRecovery(
-  ctx: JobContext<z.infer<typeof siteRecoverPayload>>,
+  ctx: JobContext<unknown>,
   s: CoreServices,
   st: Staged,
   target: ServerHandle,

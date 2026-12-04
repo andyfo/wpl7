@@ -213,10 +213,10 @@ const laneRank = (lane: string): number => (lane === 'Server' ? 0 : lane === 'Bo
 type Starter = { kind: 'api' | 'schedule' | 'job' | 'panel'; text: string };
 const PANEL: Starter = { kind: 'panel', text: 'The panel itself' };
 
-/** handler function name -> job type, from the registry. */
+/** handler function name -> job type, from the registry: `entry(…)`, or `{ ...entry(…), … }` for one with more. */
 function handlerTypes(files: SourceFile[]): Map<string, string> {
   const registry = files.find((f) => f.rel === 'panel/src/jobs/registry.ts')!;
-  return new Map([...registry.text.matchAll(/'([\w.]+)':\s*entry\(\s*\w+,\s*(\w+)/g)].map((m) => [m[2]!, m[1]!]));
+  return new Map([...registry.text.matchAll(/'([\w.]+)':\s*(?:\{\s*\.\.\.)?entry\(\s*\w+,\s*(\w+)/g)].map((m) => [m[2]!, m[1]!]));
 }
 
 const lastMatch = (re: RegExp, text: string): RegExpExecArray | null => {

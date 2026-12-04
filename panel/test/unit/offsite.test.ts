@@ -141,6 +141,25 @@ describe('offsite reconciler', () => {
     expect(copiesOf(w, old.id)).toHaveLength(1);
   });
 
+  it('gives no place in the queue to a copy owed to a destination that is switched off', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    const off = addDestination(w, { name: 'off', enabled: false });
+    addDestination(w, { name: 'on' });
+    const newest = await w.core.backup.create(site, 'scheduled', {});
+    // Older backups kept offsite only, as many as one tick queues per server, each still owing a copy
+    // to the destination that was switched off since.
+    const { id: _newest, ...row } = w.db.select().from(backups).where(eq(backups.id, newest.id)).get()!;
+    for (let i = 1; i <= 20; i++) {
+      const older = w.db.insert(backups).values({ ...row, path: `${row.path}-${i}`, createdAt: row.createdAt - i * DAY, filesPresent: 0 }).returning().get();
+      w.db.insert(backupCopies).values({ backupId: older.id, destinationId: off.id, status: 'pending', remotePath: `b/demo/${i}`, createdAt: Date.now() }).run();
+    }
+    const queued = () => w.db.select().from(jobs).where(eq(jobs.type, 'backup.offsite')).all().map((j) => JSON.parse(j.payload).backupId);
+
+    expect(w.offsite.tick().enqueued).toBe(1);
+    expect(queued()).toEqual([newest.id]);
+  });
+
   it('leaves a backup on an unreachable server for the next tick', async () => {
     const w = await makeWorld({ exec: hostExec });
     const site = makeSite(w);

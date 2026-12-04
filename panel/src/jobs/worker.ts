@@ -173,8 +173,9 @@ export class JobWorker {
    * Hold a site for a change made outside the queue - a Web FTP save, move or delete - until
    * the returned function is called. Refused (job_conflict) while the site has a queued or
    * running job whose type `beside` does not name; and while the hold lasts, no job for the
-   * site starts. One queued meanwhile waits for the change rather than running beside it: a
-   * restore would otherwise replace the folder under a save that then reports success.
+   * site starts, nor one that changes it besides its own (RegistryEntry.alsoSites). One queued
+   * meanwhile waits for the change rather than running beside it: a restore would otherwise
+   * replace the folder under a save that then reports success.
    * Synchronous, like enqueue() and claimNext(), so nothing can come between the check and
    * the hold. A change that may outlast MAX_SITE_HOLD_MS renews the hold while it runs.
    */
@@ -219,6 +220,36 @@ export class JobWorker {
       else this.siteHolds.delete(siteId);
     }
     return held;
+  }
+
+  /**
+   * Queued jobs that change one of these held sites besides their own (RegistryEntry.alsoSites), such
+   * as a recovery that brings sites back together: they wait for the hold as a job of that site does.
+   * No hold can start on such a site once the job is queued, since the site has a job of its own then
+   * (services/recovery.ts queues one for each): holds that came first are the ones to wait for.
+   */
+  private changingHeld(held: number[]): number[] {
+    const registry = getRegistry();
+    const types = (Object.keys(registry) as JobType[]).filter((type) => registry[type]?.alsoSites);
+    if (types.length === 0) return [];
+    const heldIds = new Set(held);
+    return this.db
+      .select({ id: jobs.id, type: jobs.type, payload: jobs.payload })
+      .from(jobs)
+      .where(and(eq(jobs.status, 'queued'), inArray(jobs.type, types)))
+      .all()
+      .filter((job) => {
+        const entry = registry[job.type as JobType]!;
+        let payload: unknown;
+        try {
+          payload = JSON.parse(job.payload);
+        } catch {
+          return false; // it fails as it starts
+        }
+        const parsed = entry.payloadSchema.safeParse(payload);
+        return parsed.success && entry.alsoSites!(parsed.data).some((id) => heldIds.has(id));
+      })
+      .map((job) => job.id);
   }
 
   /**
@@ -453,7 +484,8 @@ export class JobWorker {
    *
    * Lanes held by a timed-out-but-still-unwinding handler live in `zombieLanes` (their
    * rows no longer say 'running'), so they are excluded here as an extra SQL predicate.
-   * So are the jobs of sites with a change under way outside the queue (holdSite).
+   * So are the jobs of sites with a change under way outside the queue (holdSite), and the jobs that
+   * change such a site besides their own (changingHeld).
    */
   private claimNext(maintenance = false): JobRow | null {
     const zombies = [...this.zombieLanes.values()];
@@ -486,6 +518,11 @@ export class JobWorker {
     if (held.length > 0) {
       extra += ` AND (j.site_id IS NULL OR j.site_id NOT IN (${held.map(() => '?').join(',')}))`;
       params.push(...held);
+      const alsoHeld = this.changingHeld(held);
+      if (alsoHeld.length > 0) {
+        extra += ` AND j.id NOT IN (${alsoHeld.map(() => '?').join(',')})`;
+        params.push(...alsoHeld);
+      }
     }
 
     const claimed = this.db.$client

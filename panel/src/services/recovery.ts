@@ -660,6 +660,8 @@ export async function queueServerRecovery(
               destinationId: plan.checked.destinationId,
               targetServerId: target.id,
               asNew: false,
+              // The others of the group: this job starts only once none of them is held either.
+              together: group.filter((other) => other !== plan).map((other) => other.site.id),
               recoveredBy: leader.id,
             },
             { id: plan.site.id, slug: plan.site.slug },

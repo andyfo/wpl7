@@ -275,6 +275,14 @@ export function checkDatabase(file: string, migrationsFolder: string, made: { ve
 }
 
 /**
+ * The columns `table` has in this database, none when it has no such table. A database made before a
+ * migration lacks what that migration adds: the panel's first start on it runs the rest.
+ */
+function columnsOf(sqlite: Database.Database, table: string): Set<string> {
+  return new Set((sqlite.prepare('SELECT name FROM pragma_table_info(?)').all(table) as { name: string }[]).map((c) => c.name));
+}
+
+/**
  * Where the restored database keeps server 1's backups, when deploy/.env has to name it for compose
  * to mount it into the panel's container (deploy/docker-compose.backup-root.yml): a location outside
  * SRV_ROOT, which the container mounts whole. Without the mount the panel would write its backups into
@@ -285,6 +293,9 @@ export function checkDatabase(file: string, migrationsFolder: string, made: { ve
 export function localBackupRoot(file: string, srvRoot: string): { root: string; problem: string | null } | null {
   const sqlite = new Database(file, { fileMustExist: true });
   try {
+    // A database from before a server's backups could go elsewhere (migration 0007) keeps them where
+    // they always were; its first start adds the column, empty.
+    if (!columnsOf(sqlite, 'servers').has('backup_root')) return null;
     const row = connectDb(sqlite)
       .select({ root: servers.backupRoot })
       .from(servers)
@@ -334,11 +345,16 @@ export function forgetOldMachine(file: string): void {
   const sqlite = new Database(file, { fileMustExist: true });
   try {
     const db = connectDb(sqlite);
+    // A database from before the panel kept servers (migration 0001) has no row of the old machine:
+    // its first start makes server 1's, empty.
+    const hasServers = columnsOf(sqlite, 'servers').has('host_key_sha256');
     db.transaction((tx) => {
-      tx.update(servers)
-        .set({ hostKeySha256: null, publicIp: '' })
-        .where(and(eq(servers.id, 1), eq(servers.kind, 'local')))
-        .run();
+      if (hasServers) {
+        tx.update(servers)
+          .set({ hostKeySha256: null, publicIp: '' })
+          .where(and(eq(servers.id, 1), eq(servers.kind, 'local')))
+          .run();
+      }
       tx.delete(settings).where(eq(settings.key, LOCAL_ENV_IP)).run();
     });
   } finally {

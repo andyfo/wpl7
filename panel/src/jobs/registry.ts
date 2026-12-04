@@ -100,6 +100,11 @@ export interface RegistryEntry<TSchema extends z.ZodType = z.ZodType> {
   timeoutMs?: number | ((payload: z.infer<TSchema>) => number);
   /** Synchronous undo of state the enqueueing request reserved, when the job is canceled before it ran. */
   onQueuedCancel?: (payload: z.infer<TSchema>, services: CoreServices) => void;
+  /**
+   * The sites a job changes besides its own (`jobs.site_id`), from its payload. While one of them is
+   * held for a change made outside the queue (JobWorker.holdSite), the job waits, as for its own.
+   */
+  alsoSites?: (payload: z.infer<TSchema>) => number[];
 }
 
 const entry = <TSchema extends z.ZodType>(
@@ -128,6 +133,15 @@ const plusBackup =
   (ms: number) =>
   (payload: { backupFirst?: boolean }): number =>
     ms + (payload.backupFirst ? BACKUP_TIME_MS : 0);
+
+/**
+ * A recovery (jobs/handlers/recover.ts) fetches a backup and restores it, for each site it brings back
+ * in turn: the sites that share routes with the first come back in its job. A fetch from a destination
+ * may take as long as backup.fetch's 12 hours, and the restore comes after it.
+ */
+const RECOVER_SITE_MS = 15 * 3600_000;
+const recoverDeadline = (payload: { together?: number[] }): number => RECOVER_SITE_MS * (1 + (payload.together?.length ?? 0));
+const recoveredTogether = (payload: { together?: number[] }): number[] => payload.together ?? [];
 
 // Only tests queue it. `stepMs` lets one that just needs a job to have run skip the wait.
 const demoPayload = zod.object({
@@ -197,8 +211,7 @@ const registry: Partial<Record<JobType, RegistryEntry>> = {
   // A build of every PHP version on a small server is minutes each; a pull is less.
   'server.refreshSiteImages': entry(serverRefreshSiteImagesPayload, serverRefreshSiteImages, 90 * 60_000) as RegistryEntry,
   'site.move': entry(siteMovePayload, siteMove, 180 * 60_000) as RegistryEntry,
-  // A fetch from a destination may take as long as backup.fetch's 12 hours, and the restore comes after it.
-  'site.recover': entry(siteRecoverPayload, siteRecover, 15 * 3600_000) as RegistryEntry,
+  'site.recover': { ...entry(siteRecoverPayload, siteRecover, recoverDeadline), alsoSites: recoveredTogether } as RegistryEntry,
   'site.recoverHandover': entry(siteRecoverHandoverPayload, siteRecoverHandover) as RegistryEntry,
   'site.moveFinalize': entry(siteMoveFinalizePayload, siteMoveFinalize, 15 * 60_000) as RegistryEntry,
   // A whole day: a big site over a slow old host is hours of requests, in a lane of its own.

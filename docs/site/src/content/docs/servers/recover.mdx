@@ -49,8 +49,10 @@ another job got meanwhile is left out, and the dialog then lists it with why.
 same name shows in the site's **Recover** dialog, to pick by hand.
 
 A container app that routes paths on another site's hostname comes back with that site, onto
-the same server, in one job: both of them, or neither. **Recover** on one of them alone is
-refused; use **Recover sites**, or take those routes off first.
+the same server, in one job: both of them, or neither. The job waits while a file is being saved or
+a database changed on either of them. Each site's own job then shows its DNS records, and fails
+when a step after the site came back did. **Recover** on one of them alone is refused; use
+**Recover sites**, or take those routes off first.
 
 After the panel's own server is installed from its snapshot, the offsite copies that were still
 being made then are checked where they are. A site whose newest backup is still being checked,

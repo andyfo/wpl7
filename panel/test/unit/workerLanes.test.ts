@@ -162,6 +162,13 @@ describe('job deadlines', () => {
     }
   });
 
+  it('gives a recovery the time of one site for each site it brings back', () => {
+    const hours = (payload: Record<string, unknown>) => jobDeadline(getRegistry()['site.recover'], payload) / 3600_000;
+    expect(hours({})).toBe(15);
+    expect(hours({ together: [] })).toBe(15);
+    expect(hours({ together: [7, 8] })).toBe(45);
+  });
+
   it("holds each job to the deadline its own payload gives", async () => {
     const registry = getRegistry();
     const original = registry.demo!;

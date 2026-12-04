@@ -175,7 +175,7 @@ function queueTogether(w: TestWorld, targetId: number, lead: { site: SiteRow; ba
   );
   const waiting = w.worker.enqueue(
     'site.recover',
-    { siteId: follower.site.id, backupId: follower.backupId, destinationId: follower.destinationId, targetServerId: targetId, asNew: false, recoveredBy: leader.id },
+    { siteId: follower.site.id, backupId: follower.backupId, destinationId: follower.destinationId, targetServerId: targetId, asNew: false, together: [lead.site.id], recoveredBy: leader.id },
     { id: follower.site.id, slug: follower.site.slug },
     { serverId: targetId },
   );
@@ -379,7 +379,8 @@ describe('recovery', () => {
     expect(both.skipped).toEqual([]);
     const [lead, waiting] = both.jobs;
     expect(JSON.parse(lead!.payload)).toMatchObject({ siteId: site.id, together: [app.id] });
-    expect(JSON.parse(waiting!.payload)).toMatchObject({ siteId: app.id, recoveredBy: lead!.id });
+    // Its job names the site it waits with: neither starts while a change to either is under way.
+    expect(JSON.parse(waiting!.payload)).toMatchObject({ siteId: app.id, recoveredBy: lead!.id, together: [site.id] });
     // The app does not come back, so neither does the site: what was built of it is undone.
     const done = await runJob(w, lead!.id);
     expect(done.status).toBe('failed');
@@ -413,10 +414,84 @@ describe('recovery', () => {
       expect(s2.docker.containers.get(site.containerName)).toBe('running');
     }
     expect(w.db.select().from(moveCleanups).all().map((c) => c.siteSlug).sort()).toEqual([first.site.slug, second.site.slug].sort());
-    // Its own job ended with that one, without running.
-    expect(w.db.select().from(jobs).where(eq(jobs.id, waiting.id)).get()).toMatchObject({ status: 'succeeded', result: JSON.stringify({ recoveredBy: leader.id }) });
-    expect(await logOf(w, waiting.id)).toBe(`"${second.site.slug}" came back on "s2" in job #${leader.id}, with "${first.site.slug}", whose routes it shares.`);
+    // Its own job ran in that one, its site's steps after the cutover logged there, and ended with them.
+    const theirs = w.db.select().from(jobs).where(eq(jobs.id, waiting.id)).get()!;
+    expect(theirs.status).toBe('succeeded');
+    expect(JSON.parse(theirs.result!)).toMatchObject({ recoveredBy: leader.id, slug: second.site.slug, toServerId: s2.id });
+    const log = await logOf(w, waiting.id);
+    expect(log).toContain(`"${second.site.slug}" came back on "s2" in job #${leader.id}, with "${first.site.slug}", whose routes it shares.`);
+    expect(log).toContain(`"${second.site.slug}" now lives on "s2", as it was in backup #${second.backup.id}.`);
+    expect(await logOf(w, leader.id)).toContain(`"${second.site.slug}" lives on "s2" too: its job #${waiting.id} has the steps after its cutover.`);
     expect(JSON.parse(done.result!)).toMatchObject({ slug: first.site.slug, together: [{ slug: second.site.slug, toServerId: s2.id }] });
+  });
+
+  it("ends each site's job with how its own steps after the cutover went", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const s2 = w.addSshServer('s2', { real: true, publicIp: '203.0.113.20' });
+    const first = await siteOnLostServer(w, s2);
+    const second = await alsoOnLostServer(w, s2, first.lost.id, first.destinationId, 'Cafe');
+    const { leader, waiting } = queueTogether(
+      w,
+      s2.id,
+      { site: first.site, backupId: first.backup.id, destinationId: first.destinationId },
+      { site: second.site, backupId: second.backup.id, destinationId: first.destinationId },
+    );
+    // The disk is full by the time the second site's settings are written there, after its cutover.
+    const writeFile = s2.files.writeFile.bind(s2.files);
+    s2.files.writeFile = async (file: string, ...rest: unknown[]) => {
+      if (file === sitePaths(w.config, second.site.slug).siteJson) throw new Error('No space left on device');
+      return (writeFile as (...a: unknown[]) => Promise<void>)(file, ...rest);
+    };
+
+    const done = await runJob(w, leader.id);
+    expect(done.status).toBe('succeeded');
+    expect(await logOf(w, leader.id)).toContain(`"${second.site.slug}" lives on "s2", but a step after its cutover failed, as its job #${waiting.id} says: No space left on device`);
+    expect(w.db.select().from(sites).where(eq(sites.id, second.site.id)).get()!.serverId).toBe(s2.id);
+    expect(w.db.select().from(jobs).where(eq(jobs.id, waiting.id)).get()).toMatchObject({ status: 'failed', error: 'No space left on device' });
+    expect(await logOf(w, waiting.id)).toContain(
+      `The recovery itself SUCCEEDED - "${second.site.slug}" lives on "s2" - but a follow-up step (DNS, or the old server) failed. Nothing was rolled back. Check the DNS records above.`,
+    );
+    expect(JSON.parse(done.result!)).toMatchObject({ together: [{ slug: second.site.slug, error: 'No space left on device' }] });
+  });
+
+  it('waits while a site of the group is held for a change made outside the queue, as for its own', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const s2 = w.addSshServer('s2', { real: true, publicIp: '203.0.113.20' });
+    const first = await siteOnLostServer(w, s2);
+    const second = await alsoOnLostServer(w, s2, first.lost.id, first.destinationId, 'Cafe');
+    const members = [
+      { site: first.site, backupId: first.backup.id, destinationId: first.destinationId },
+      { site: second.site, backupId: second.backup.id, destinationId: first.destinationId },
+    ] as const;
+    const status = (id: number) => w.db.select().from(jobs).where(eq(jobs.id, id)).get()!.status;
+    /** Queued while a file save on `held` is under way: neither job has started once the worker had its go. */
+    const queuedWhileHeld = async (held: SiteRow) => {
+      const release = w.worker.holdSite(held, new Set(['backup.create']));
+      const group = queueTogether(w, s2.id, ...members);
+      // Queued after them, in a lane of its own: once it ran, the worker has passed them by.
+      const after = w.worker.enqueue('demo', { steps: 1, stepMs: 0 });
+      w.worker.start();
+      try {
+        await waitFor(() => status(after.id) === 'succeeded');
+      } finally {
+        await w.worker.stop();
+      }
+      expect([status(group.leader.id), status(group.waiting.id)]).toEqual(['queued', 'queued']);
+      for (const site of [first.site, second.site]) expect(w.db.select().from(sites).where(eq(sites.id, site.id)).get()!.serverId).toBe(first.lost.id);
+      return { ...group, release };
+    };
+
+    // The first site's: the other's job does not start before the one that brings it back.
+    const before = await queuedWhileHeld(first.site);
+    w.worker.cancel(before.leader.id);
+    w.worker.cancel(before.waiting.id);
+    before.release();
+
+    // The other's: once the save is done, both come back.
+    const { leader, waiting, release } = await queuedWhileHeld(second.site);
+    release();
+    expect((await runJob(w, leader.id)).status).toBe('succeeded');
+    expect(status(waiting.id)).toBe('succeeded');
   });
 
   it('brings none of them back when the job of one was canceled, before the recovery started or while it ran', async () => {

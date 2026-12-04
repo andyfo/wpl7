@@ -172,8 +172,9 @@ as on a new install. One made before 0.6.0 gives the panel's domain, and none of
 above: add a smarthost's login and a DNS provider's token to `deploy/.env` afterwards. Cloudflare's
 token is in the database either way.
 
-The restore refuses a snapshot from a newer WPL7 than the image, and a database that a newer build
-migrated. Either way it says what to install instead. It also refuses while a panel runs on the
+A database from an older WPL7 is restored as it is, and the panel brings it up to date when it
+first starts. The restore refuses a snapshot from a newer WPL7 than the image, and a database that a
+newer build migrated. Either way it says what to install instead. It also refuses while a panel runs on the
 server. It asks before it replaces a `panel.db` that is there already, and refuses without a
 terminal to ask on.
 

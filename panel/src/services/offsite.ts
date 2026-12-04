@@ -585,15 +585,23 @@ export class OffsiteService {
     return created;
   }
 
-  /** Backups with a pending copy (or a failed one whose retry is due) and no job running. */
+  /**
+   * Backups with a pending copy (or a failed one whose retry is due) and no job running. Only copies at
+   * a destination that is switched on count: the uploader passes the others by (uploadBackup), so a job
+   * for one would take a place under the per-server cap every tick and copy nothing.
+   */
   private enqueueDue(doomed: ReadonlyMap<number, unknown>): number {
     if (!this.worker) return 0;
     const now = Date.now();
     const due = this.db
       .select({ backupId: backupCopies.backupId })
       .from(backupCopies)
+      .innerJoin(backupDestinations, eq(backupDestinations.id, backupCopies.destinationId))
       .where(
-        sql`${backupCopies.status} = 'pending' OR (${backupCopies.status} = 'failed' AND ${backupCopies.nextAttemptAt} IS NOT NULL AND ${backupCopies.nextAttemptAt} <= ${now})`,
+        and(
+          eq(backupDestinations.enabled, 1),
+          sql`(${backupCopies.status} = 'pending' OR (${backupCopies.status} = 'failed' AND ${backupCopies.nextAttemptAt} IS NOT NULL AND ${backupCopies.nextAttemptAt} <= ${now}))`,
+        ),
       )
       .all();
     const backupIds = [...new Set(due.map((r) => r.backupId))];
