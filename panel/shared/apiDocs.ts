@@ -3001,7 +3001,7 @@ export const API_DOC_RECIPES: ApiDocRecipe[] = [
     id: 'godmode',
     title: 'Work with WP Godmode on a site',
     intro:
-      "Send a chat a message, wait while it works, answer what it asks and read the reply - what an admin does in the plugin's own screen. The same calls work on a site hosted elsewhere once WP Godmode registers its commands with WPL7 Connect.",
+      "Send a chat a message, wait while it works, answer what it asks and read the reply - what an admin does in the plugin's own screen. The same calls work on a site hosted elsewhere, with WP Godmode 2.0.3 or later.",
     steps: [
       {
         comment: "The plugin's own guide to its commands, for the version on this site: the loop, cards, errors.",
