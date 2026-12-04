@@ -68,7 +68,7 @@ for a reason; remove one once there is nothing left to watch.
 | [WordPress's shutdown, as WPL7 Connect answers an activation that ended PHP](#wordpresss-shutdown-as-wpl7-connect-answers-an-activation-that-ended-php) | Medium | 2026-11-20 09:48 UTC | WordPress 7.1.4 and 7.1.5: output is flushed at `shutdown` priority 1, and the fatal error handler stays out of an activation; the Docker test passes |
 | [WP-CLI: a plugin's status after a failed install or activation](#wp-cli-a-plugins-status-after-a-failed-install-or-activation) | Low | 2026-11-20 09:58 UTC | WP-CLI 2.12.0: `--skip-plugins` lets go of `active_plugins` at `plugins_loaded`, so the listing has each plugin's real status; an activation that fails during `install --activate` is only a warning |
 | [WordPress 7.2: sudo mode and Application Passwords](#wordpress-72-sudo-mode-and-application-passwords) | Medium | 2026-11-08 17:30 UTC | Beta 4 is out: no sudo mode; Application Passwords only gain an email on creation; beta tests not run at this check |
-| [WP Godmode's `godmode` command on WPL7 Connect](#wp-godmodes-godmode-command-on-wpl7-connect) | Medium | 2026-11-08 17:31 UTC | Not released: 1.3.2, the latest, registers no command with WPL7 Connect |
+| [WP Godmode's `godmode` command on WPL7 Connect](#wp-godmodes-godmode-command-on-wpl7-connect) | Medium | 2026-12-04 10:37 UTC | 2.0.3 registers it but is not released; 2.0.2 is the latest. The panel's calls pass in a Docker test; no chat ran. The docs name 2.0.3 |
 | [WordPress's answer to a fatal error](#wordpresss-answer-to-a-fatal-error) | Low | 2026-10-09 15:55 UTC | 500, as relied on |
 | [WordPress's default From address](#wordpresss-default-from-address) | Medium | 2026-11-13 13:00 UTC | `wordpress@` and the home URL's host without `www.`, on 7.1.4, trunk and 7.2 Beta 5 |
 | [msmtp: one envelope sender, as `wpl7-sendmail` relies on it](#msmtp-one-envelope-sender-as-wpl7-sendmail-relies-on-it) | Low | 2026-11-11 23:04 UTC | msmtp 1.8.28 in the image, 1.8.34 upstream; nothing since changes the four behaviours; the engine mail tests pass |
@@ -1383,21 +1383,28 @@ for a reason; remove one once there is nothing left to watch.
 ## WP Godmode's `godmode` command on WPL7 Connect
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-08 17:31 UTC. Not released yet. WP Godmode's latest release is 1.3.2
-  (2026-10-06), which added control through WP-CLI; no release note mentions WPL7 Connect. On an
-  external site running 1.3.2 and WPL7 Connect 1.0.0, `GET /api/sites/<site>/wp/cli/help` answers
-  "No commands are registered with WPL7 Connect", and `?command=godmode` answers 404. Until a
-  release registers it, the panel's Godmode calls on an external site (`/api/sites/:site/godmode/*`)
-  answer 409, as on a site without WP Godmode.
+- **Last checked:** 2026-12-04 10:37 UTC. WP Godmode 2.0.3 registers `godmode` with the filter,
+  the same commands as under WP-CLI. It is not released yet: the latest release is 2.0.2
+  (2026-11-30). A one-off Docker test, the Connect e2e's set-up with WP Godmode copied in, put 2.0.3
+  on an external site with WPL7 Connect 1.0.2 and drove it through the panel's routes:
+  - `GET /api/sites/<site>/wp/cli/help` lists `godmode`. Its help pages answer 200, with the
+    panel's note.
+  - `POST /api/sites/<site>/wp/cli`, stdin included, and every `/godmode/*` endpoint return WP
+    Godmode's own JSON, where they answered 409 before.
+  - WP Godmode's server was out of reach, so every command answered `feature_not_in_tier`, and no
+    chat ran.
+  - The docs say 2.0.3 from this check on: sites/external and integrations/mcp, and the API guide in
+    `panel/shared/apiDocs.ts`.
 - **The problem:** on a hosted site the panel drives WP Godmode through WP-CLI's `wp godmode`. An
   external site has no WP-CLI the panel can reach: there, WP Godmode has to register `godmode` with
   WPL7 Connect (the `wpl7_connect_commands` filter, docs/internal/connect-protocol.md section 8),
   answering the same words with the same JSON. The panel splits a long wait into steps of 25
   seconds, which the command must take as `--timeout`.
-- **Check:** WP Godmode's release notes for WPL7 Connect. On a site that has such a release,
+- **Check:** WP Godmode's releases: is 2.0.3 out? On an external site that has it,
   `GET /api/sites/<site>/wp/cli/help` lists `godmode`.
-- **When it changes:** run the MCP's send, wait, answer and read loop on an external site. Then
-  update docs/site's MCP and external sites pages, and remove this entry.
+- **When it changes:** once 2.0.3 is out, run the MCP's send, wait, answer and read loop on an
+  external site whose WP Godmode plan includes remote control, with a wait that outlasts one step.
+  Then remove this entry. If the release is not 2.0.3, change the version in the docs.
 
 ## WordPress's answer to a fatal error
 
