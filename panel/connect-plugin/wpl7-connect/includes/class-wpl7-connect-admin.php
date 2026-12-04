@@ -70,7 +70,13 @@ final class WPL7_Connect_Admin
     public static function handle_check()
     {
         self::check('wpl7_connect_check');
-        self::enroll();
+        // Only while the site waits to be added. A page opened before the panel added the site, or
+        // before a disconnect, still has the button, and the token is gone by then: the page then
+        // shows where things stand, without an error.
+        $state = WPL7_Connect_Plugin::state();
+        if ($state === WPL7_Connect_Plugin::STATE_BOUND || $state === WPL7_Connect_Plugin::STATE_ENROLLED) {
+            self::enroll();
+        }
         wp_safe_redirect(self::url());
         exit;
     }
