@@ -350,24 +350,10 @@ if [ ! -f "$ENV_FILE" ]; then
   else
     set_env_value MAIL_HOSTNAME "${MAIL_HOSTNAME_ARG:-mail.$DEV_DOMAIN}"
   fi
-  if [ -n "$DNS_PROVIDER_ARG" ]; then
-    set_env_value DNS_PROVIDER "$DNS_PROVIDER_ARG"
-    if [ -n "$DNS_TOKEN" ]; then
-      case "$DNS_PROVIDER_ARG" in
-        cloudflare) set_env_value CF_DNS_API_TOKEN "$DNS_TOKEN" ;;
-        hetzner) set_env_value HETZNER_API_KEY "$DNS_TOKEN" ;;
-        digitalocean) set_env_value DO_AUTH_TOKEN "$DNS_TOKEN" ;;
-        *) echo "WARNING: no token variable known for provider '$DNS_PROVIDER_ARG'; set it in .env manually" >&2 ;;
-      esac
-    fi
-  fi
+  # The rest of what a restore brought back of the old .env, then the DNS provider and the token given
+  # to this run, which replaces the snapshot's: it may have been rotated since.
+  wpl7_env_restored_and_dns "$ENV_FILE" "$RESTORE" "$DNS_PROVIDER_ARG" "$DNS_TOKEN"
   if [ "$RESTORE" = 1 ]; then
-    # The rest of what the old .env said. The database and session secrets above stay new: the
-    # old MariaDB is gone with its server, and the old sessions are worth nothing here.
-    for restored_key in TLS_MODE ACME_RESOLVER WPL7_CHANNEL SMTP_RELAYHOST SMTP_USERNAME SMTP_PASSWORD BACKUP_ROOT HETZNER_API_KEY DO_AUTH_TOKEN; do
-      restored_var="RESTORED_$restored_key"
-      if [ -n "${!restored_var:-}" ]; then set_env_value "$restored_key" "${!restored_var}"; fi
-    done
     # Cloudflare's token is in the restored database. Another provider's lived only in the old .env.
     if [ -n "$DNS_PROVIDER_ARG" ] && [ "$DNS_PROVIDER_ARG" != cloudflare ] && [ -z "$DNS_TOKEN" ] \
       && [ -z "${RESTORED_HETZNER_API_KEY:-}${RESTORED_DO_AUTH_TOKEN:-}" ]; then

@@ -3,7 +3,7 @@ import { useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
 import type { ServerCheck, ServerDto, ServerSystemInfoDto } from '../../../shared/types';
-import { refusesPanelKey } from '../../../shared/servers';
+import { shutOut } from '../../../shared/servers';
 import {
   isTerminal,
   useMeta,
@@ -119,8 +119,10 @@ export function ServerDetail() {
   const unreachable = server.status === 'unreachable';
   // A panel installed again has a new SSH key, which the servers it had do not know yet. Such a
   // server answers: its sites most likely still run there, so it offers no recovery.
-  const keyRefused = unreachable && refusesPanelKey(server.lastError);
-  const canRecover = server.sitesCount > 0 && !keyRefused && (unreachable || sitesDown > 0);
+  // So does one with a changed host key, until someone has looked: its sites may still run there.
+  const out = unreachable ? shutOut(server.lastError) : null;
+  const keyRefused = out === 'key';
+  const canRecover = server.sitesCount > 0 && !out && (unreachable || sitesDown > 0);
 
   const memPct = stats && stats.memTotal > 0 ? (stats.memUsed / stats.memTotal) * 100 : null;
   const diskPct = stats && stats.diskTotal > 0 ? (stats.diskUsed / stats.diskTotal) * 100 : null;
@@ -167,7 +169,7 @@ export function ServerDetail() {
         </div>
       )}
 
-      {unreachable && !keyRefused && server.sitesCount > 0 && (
+      {unreachable && !out && server.sitesCount > 0 && (
         <div className="rounded-xl border border-red-300 bg-red-50 p-4 text-sm text-red-800">
           <div className="font-medium">{server.name} does not answer</div>
           <p className="mt-1">If it is gone, its sites can come back from their backups on another server.</p>

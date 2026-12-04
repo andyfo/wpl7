@@ -211,17 +211,12 @@ describe('uploading', () => {
     const { w, dest, backup } = await uploadWorld();
     // Docker makes a folder that is missing where something mounts it, and rclone copies an empty one
     // without a complaint: nothing may mount the backup's folder before its files are vouched for.
-    const attempt = async () => {
+    const attempt = async (error: string) => {
       w.offsite.requeue(backup);
       await expect(w.offsite.uploadBackup(backup.id)).rejects.toThrow(/every destination/);
-      const copy = copiesOf(w, backup.id)[0]!;
-      expect(copy.status).toBe('failed');
-      expect(copy.error).toBe(
-        `Backup #${backup.id}'s files on its server are incomplete or damaged - manifest.json or sha256sums is missing, or a file ` +
-          `it lists is missing or no longer matches -, so a copy of them could not be fetched back: none was made at "${dest.name}". ` +
-          'The backup stays on its server for a week, whatever retention says.',
-      );
+      expect(copiesOf(w, backup.id)[0]).toMatchObject({ status: 'failed', error, nextAttemptAt: null });
     };
+    const gone = `Backup #${backup.id}'s files are not on "local" any more, and "${dest.name}" has no whole copy of it: none can be made now.`;
     const mounted = () => rcloneCalls(w).filter((c) => (c.opts.binds ?? []).some((bind) => bind.startsWith(backup.path)));
     const files = fs.readdirSync(backup.path);
     const keep = path.join(w.config.srvRoot, 'kept');
@@ -229,15 +224,19 @@ describe('uploading', () => {
 
     // Gone, as after a reinstall of the disk, or with the disk not mounted.
     fs.rmSync(backup.path, { recursive: true, force: true });
-    await attempt();
+    await attempt(gone);
     expect(fs.existsSync(backup.path)).toBe(false);
     // Empty, as Docker leaves a folder that was missing when something mounted it.
     fs.mkdirSync(backup.path);
-    await attempt();
+    await attempt(gone);
     // Its sums, without the archive they list.
     fs.cpSync(keep, backup.path, { recursive: true });
     fs.rmSync(path.join(backup.path, 'files.tar.gz'));
-    await attempt();
+    await attempt(
+      `Backup #${backup.id}'s files on its server are incomplete or damaged - manifest.json or sha256sums is missing, or a file ` +
+        `it lists is missing or no longer matches -, so a copy of them could not be fetched back: none was made at "${dest.name}". ` +
+        'The backup stays on its server for a week, whatever retention says.',
+    );
     expect(mounted()).toEqual([]);
 
     fs.cpSync(keep, backup.path, { recursive: true });
@@ -245,6 +244,39 @@ describe('uploading', () => {
     w.offsite.requeue(backup);
     await w.offsite.uploadBackup(backup.id);
     expect(copiesOf(w, backup.id)[0]!.status).toBe('complete');
+  });
+
+  it("settles a copy from its destination when the backup's folder is gone, as after an install from a snapshot", async () => {
+    const { w, dest, backup } = await uploadWorld();
+    // The old panel finished this upload after its snapshot was taken; this panel's database is that snapshot.
+    fs.rmSync(backup.path, { recursive: true, force: true });
+    w.docker.rcloneListing = () => ({ stdout: 'db.sql.gz\nfiles.tar.gz\nmanifest.json\nsha256sums\n', stderr: '', exitCode: 0 });
+    const manifest = (patch: object) => () => ({ stdout: JSON.stringify({ slug: 'demo', type: 'scheduled', ...patch }), stderr: '', exitCode: 0 });
+
+    // Another backup's files at its path are not this backup's copy.
+    w.docker.rcloneCat = manifest({ slug: 'other' });
+    await expect(w.offsite.uploadBackup(backup.id)).rejects.toThrow(/every destination/);
+    expect(copiesOf(w, backup.id)[0]).toMatchObject({ status: 'failed', startedAt: null, completedAt: null });
+    expect(copiesOf(w, backup.id)[0]!.error).toMatch(/^Something else is at the path of backup #\d+'s copy at "bucket": its manifest\.json is not this backup's/);
+
+    // Not whole there: a file does not match.
+    w.docker.rcloneCat = manifest({});
+    w.docker.rcloneHashsum = () => ({ stdout: '', stderr: 'NOTICE: S3 bucket b: 1 differences found\nNOTICE: S3 bucket b: 1 matching files', exitCode: 1 });
+    w.offsite.requeue(backup);
+    await expect(w.offsite.uploadBackup(backup.id)).rejects.toThrow(/every destination/);
+    expect(copiesOf(w, backup.id)[0]!.error).toBe(
+      `Backup #${backup.id}'s files are not on "local" any more, and its copy at "${dest.name}" is not whole - a file is missing there, or does not match its sha256sums -: none can be made now.`,
+    );
+
+    // Whole, and this backup's: complete, without a byte sent; the files check then keeps the backup there only.
+    w.docker.rcloneHashsum = () => ({ stdout: '= db.sql.gz\n= files.tar.gz\n', stderr: 'NOTICE: S3 bucket b: 2 matching files', exitCode: 0 });
+    w.offsite.requeue(backup);
+    await w.offsite.uploadBackup(backup.id);
+    expect(copiesOf(w, backup.id)[0]).toMatchObject({ status: 'complete', error: null });
+    expect(rcloneCalls(w).filter((c) => /exec rclone (copy|check) /.test(c.argv))).toEqual([]);
+    expect(fs.existsSync(backup.path)).toBe(false);
+    expect(await w.core.backup.checkFiles(1)).toMatchObject({ gone: 1 });
+    expect(w.db.select().from(backups).where(eq(backups.id, backup.id)).get()!.filesPresent).toBe(0);
   });
 
   it('marks the copy complete and stamps the destination', async () => {

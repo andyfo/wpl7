@@ -5,7 +5,7 @@ import type { Db } from '../db/index.js';
 import { alertStates, moveCleanups, siteConnections, sites, vulnNotices, type AlertStateRow, type SiteConnectionRow, type SiteRow } from '../db/schema.js';
 import { panelUrl } from '../lib/panelUrl.js';
 import { formatBytes } from '../../shared/bytes.js';
-import { refusesPanelKey } from '../../shared/servers.js';
+import { shutOut } from '../../shared/servers.js';
 import type { SettingsService } from './settings.js';
 import type { Logger } from './index.js';
 import type { VulnFinding, WpInventoryService } from './wpInventory.js';
@@ -293,10 +293,16 @@ export class AlertService {
         .all();
       const recovered = owed.filter((c) => c.targetServerId !== 0).map((c) => c.slug);
       const deleted = owed.filter((c) => c.targetServerId === 0).map((c) => c.slug);
-      const keyRefused = refusesPanelKey(detail.error);
+      const out = shutOut(detail.error);
       const was = `for ${duration(Date.now() - row.since)}, from ${utc(row.since)}`;
-      await this.send(keyRefused ? `${server.name} accepts the panel's SSH key again` : `${server.name} answers again`, [
-        keyRefused ? `${server.name} accepts the panel's SSH key again. It refused it ${was}.` : `${server.name} answers again. It did not answer ${was}.`,
+      const subject =
+        out === 'key' ? `${server.name} accepts the panel's SSH key again` : out === 'hostKey' ? `${server.name} lets the panel in again` : `${server.name} answers again`;
+      await this.send(subject, [
+        out === 'key'
+          ? `${server.name} accepts the panel's SSH key again. It refused it ${was}.`
+          : out === 'hostKey'
+            ? `${server.name} lets the panel in again. Its SSH host key was another than the pinned one ${was}.`
+            : `${server.name} answers again. It did not answer ${was}.`,
         ...(recovered.length > 0
           ? [
               '',
@@ -315,7 +321,17 @@ export class AlertService {
     let notifiedAt = row?.notifiedAt ?? null;
     if (Date.now() - since >= SERVER_DOWN_MS) {
       ({ next, notifiedAt } = await this.deliver(next, notifiedAt, true, () =>
-        refusesPanelKey(error)
+        shutOut(error) === 'hostKey'
+          ? [
+              `${server.name}'s SSH host key changed`,
+              [
+                `${server.name} answers with another SSH host key than the panel pinned, since ${utc(since)}: it was reinstalled, or another machine has its address. Its sites may still run there.`,
+                "Check which. If it is the same machine, forget the pinned key under Edit settings on the server's page.",
+                '',
+                page,
+              ],
+            ]
+          : shutOut(error) === 'key'
           ? [
               `${server.name} refuses the panel's SSH key`,
               [

@@ -170,6 +170,10 @@ their server. One whose folder is gone reads as **remote only**, and comes back 
 does. A backup without a copy is never changed by this, because an empty mount point looks just
 like a lost disk. A [recovery](/docs/servers/recover/) passes over it while its folder is gone.
 
+A copy still to be made of a backup whose folder is gone, as after the panel's server was installed
+from its snapshot, is checked where it would be. When its destination holds the whole backup, the
+copy is complete. When it does not, the copy fails, as nothing is left to send.
+
 ## When a copy fails
 
 A failed copy is tried again after 10 minutes, an hour and 6 hours, then left. **Recent failures**

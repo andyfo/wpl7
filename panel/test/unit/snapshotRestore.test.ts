@@ -331,6 +331,12 @@ describe('what setup.sh is handed', () => {
     expect(dropped.sort()).toEqual(['BACKUP_ROOT', 'PANEL_DOMAIN', 'SMTP_PASSWORD', 'TLS_MODE']);
     expect(values).toEqual({ DEV_DOMAIN: 'dev.example.com' });
     expect(envForSetup(parseManifest(JSON.stringify({ ...MANIFEST, env: { BACKUP_ROOT: '/mnt/../etc' } }))).dropped).toEqual(['BACKUP_ROOT']);
+    // A backup location as Backups -> Storage takes one: a space in it is fine, live data under SRV_ROOT is not.
+    const root = (value: string, srvRoot?: string) => envForSetup(parseManifest(JSON.stringify({ ...MANIFEST, env: { BACKUP_ROOT: value } })), srvRoot);
+    expect(root('/mnt/my backups').values.BACKUP_ROOT).toBe('/mnt/my backups');
+    expect(root('/srv/sites/old').dropped).toEqual(['BACKUP_ROOT']);
+    expect(root('/srv/sites/old', '/data').values.BACKUP_ROOT).toBe('/srv/sites/old');
+    expect(root('/mnt/$HOME').dropped).toEqual(['BACKUP_ROOT']);
     expect(RESTORE_ENV_KEYS).not.toContain('SOMETHING_NEW');
   });
 
@@ -436,6 +442,8 @@ describe('the restore', () => {
     expect(settingIn(d.dbFile, 'restore.marker')).toBe('"from the snapshot"');
     const sqlite = new Database(d.dbFile, { readonly: true });
     expect(sqlite.prepare('SELECT host_key_sha256 AS key FROM servers WHERE id = 1').get()).toEqual({ key: null });
+    // Marked for its first start, which cancels the jobs queued in it (JobWorker.reconcileOnBoot).
+    expect(settingIn(d.dbFile, 'panel.restoredFromSnapshot')).toBe('{"ts":"20261004-030000"}');
     sqlite.close();
     expect(fs.readFileSync(envOut, 'utf8')).toContain('PANEL_DOMAIN=panel.example.com\n');
     expect(fs.statSync(envOut).mode & 0o777).toBe(0o600);
@@ -580,6 +588,16 @@ describe('asking for the destination', () => {
     expect(dest.config).toMatchObject({ vendor: 'r2', endpoint: 'acct.r2.cloudflarestorage.com', region: 'auto' });
   });
 
+  it("keeps a password's spaces, and the passphrase as the panel keeps it", async () => {
+    const { io } = scripted([
+      '3', 'backup.example.com', '', 'u', { secret: ' pass word ' }, { secret: '' }, '', 'backups/panel',
+      'y', { secret: ' the-long-passphrase ' }, { secret: 'the-long-salt-value' },
+    ]);
+    const dest = await promptDestination(io);
+    expect(dest.secrets).toEqual({ pass: ' pass word ' });
+    expect(dest.crypt).toEqual({ password: 'the-long-passphrase', salt: 'the-long-salt-value' });
+  });
+
   it('asks again with the answers kept when the destination is incomplete', async () => {
     const pem = '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----\n';
     const { io, said } = scripted([
@@ -630,9 +648,10 @@ describe('the terminal', () => {
     t.type('\r');
     expect(await region).toBe('eu-central-1');
 
-    const pass = t.io.secret('Passphrase');
-    t.type('  the-long-passphrase \r');
-    expect(await pass).toBe('the-long-passphrase');
+    // As typed: a destination's password may begin or end with a space.
+    const pass = t.io.secret('Password');
+    t.type('  pass word \r');
+    expect(await pass).toBe('  pass word ');
 
     const key = t.io.secretLines('Private key', /^-----END [A-Z0-9 ]+-----$/);
     t.type('-----BEGIN OPENSSH PRIVATE KEY-----\rb3BlbnNzaC1rZXk\r-----END OPENSSH PRIVATE KEY-----\r');
@@ -641,8 +660,8 @@ describe('the terminal', () => {
 
     expect(t.shown()).toContain('Bucket [my-backups]: ');
     expect(t.shown()).toContain('other-bucket');
-    expect(t.shown()).toContain('Passphrase: ');
-    expect(t.shown()).not.toContain('the-long-passphrase');
+    expect(t.shown()).toContain('Password: ');
+    expect(t.shown()).not.toContain('pass word');
     expect(t.shown()).not.toContain('b3BlbnNzaC1rZXk');
   });
 

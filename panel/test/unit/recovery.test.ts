@@ -1,9 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { eq } from 'drizzle-orm';
-import { backupCopies, backups, jobs, moveCleanups, servers, sites, type SiteRow } from '../../src/db/schema.js';
-import { addPhpSite, fakeExecOk, FakeDnsProvider, makeApp, makeWorld, waitFor, type FakeServerPorts, type TestWorld } from '../helpers.js';
+import { and, eq } from 'drizzle-orm';
+import { backupCopies, backups, jobs, moveCleanups, servers, siteDatabases, sites, type SiteRow } from '../../src/db/schema.js';
+import { addContainerApp, addPhpSite, fakeExecOk, FakeDnsProvider, makeApp, makeWorld, waitFor, type FakeServerPorts, type TestWorld } from '../helpers.js';
 import { sitePaths } from '../../src/services/siteSpec.js';
 import { hostExec, type ExecPort } from '../../src/lib/exec.js';
 import { externalWorld } from '../connectWorld.js';
@@ -178,6 +178,30 @@ describe('recovery', () => {
     expect(await logOf(w, job.id)).toContain('"lost" does not answer');
   });
 
+  it("stops before it changes anything when the backup's manifest.json can't be read", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const s2 = w.addSshServer('s2', { real: true, publicIp: '203.0.113.20' });
+    const { site, backup, destinationId, lost } = await siteOnLostServer(w, s2);
+    w.db.insert(siteDatabases).values({ siteId: site.id, name: 'shop_orders', createdBy: 'boss', createdAt: Date.now() }).run();
+    // Fetched whole, its checksums pass: none covers manifest.json, which only reading it can judge.
+    const original = s2.docker.runEphemeral.bind(s2.docker);
+    s2.docker.runEphemeral = async (opts) => {
+      const res = await original(opts);
+      if (opts.cmd.join(' ').includes('rclone copy DEST:')) {
+        const into = path.join(s2.root!, path.relative(w.config.srvRoot, opts.binds![0]!.split(':')[0]!));
+        fs.writeFileSync(path.join(into, 'manifest.json'), '{"slug": "bakery",');
+      }
+      return res;
+    };
+    const job = await queueSiteRecovery(w.core, site, { backupId: backup.id, destinationId, targetServerId: s2.id });
+    const done = await runJob(w, job.id);
+    expect(done.status).toBe('failed');
+    expect(done.error).toContain(`Backup #${backup.id}'s manifest.json can't be read, so what the backup holds can't be told`);
+    expect(w.db.select().from(sites).where(eq(sites.id, site.id)).get()!.serverId).toBe(lost.id);
+    expect(w.db.select().from(siteDatabases).where(eq(siteDatabases.siteId, site.id)).all().map((d) => d.name)).toEqual(['shop_orders']);
+    expect(s2.docker.containers.has(site.containerName)).toBe(false);
+  });
+
   it('stops the old copy once the lost server answers again, and keeps it a day from then', async () => {
     const w = await makeWorld({ exec: hostExec });
     const s2 = w.addSshServer('s2', { real: true, publicIp: '203.0.113.20' });
@@ -209,6 +233,36 @@ describe('recovery', () => {
     expect(await autoFinalizeMoves(w.core, w.worker, w.core.log, resolvers)).toBe(1);
   });
 
+  it('leaves the handover owed when the forwarding cannot be written there, and queues it again', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const s2 = w.addSshServer('s2', { real: true, publicIp: '203.0.113.20' });
+    const { site, backup, lost, exec } = await siteOnLostServer(w, s2);
+    const recovered = await queueSiteRecovery(w.core, site, { backupId: backup.id, targetServerId: s2.id });
+    expect((await runJob(w, recovered.id)).status).toBe('succeeded');
+
+    // Its disk is full when it answers again.
+    const writeFile = lost.files.writeFile.bind(lost.files);
+    lost.files.writeFile = async (file: string, ...rest: unknown[]) => {
+      if (file.endsWith(`move-${site.slug}.yml`)) throw new Error('No space left on device');
+      return (writeFile as (...a: unknown[]) => Promise<void>)(file, ...rest);
+    };
+    exec.down = false;
+    w.servers.markReachable(lost.id);
+    const first = w.db.select().from(jobs).where(eq(jobs.type, 'site.recoverHandover')).get()!;
+    const failed = await runJob(w, first.id);
+    expect(failed.status).toBe('failed');
+    expect(failed.error).toContain(`Could not write the forwarding config on "lost": No space left on device`);
+    expect(w.db.select().from(moveCleanups).get()!.handover).toBe('pending');
+
+    // The next start, or the night, queues it again; with room on the disk it is done.
+    lost.files.writeFile = writeFile;
+    const { queueDueHandovers } = await import('../../src/jobs/handlers/recover.js');
+    expect(await queueDueHandovers(w.core)).toBe(1);
+    const again = w.db.select().from(jobs).where(and(eq(jobs.type, 'site.recoverHandover'), eq(jobs.status, 'queued'))).get()!;
+    expect((await runJob(w, again.id)).status).toBe('succeeded');
+    expect(w.db.select().from(moveCleanups).get()!.handover).toBe('done');
+  });
+
   it("recovers nothing from a server that answers but refuses the panel's SSH key", async () => {
     const w = await makeWorld({ exec: hostExec });
     const s2 = w.addSshServer('s2', { real: true, publicIp: '203.0.113.20' });
@@ -223,9 +277,62 @@ describe('recovery', () => {
     await expect(queueServerRecovery(w.core, lost.id, { targetServerId: s2.id })).rejects.toThrow(refusal);
     expect(w.db.select().from(jobs).where(eq(jobs.type, 'site.recover')).all()).toEqual([]);
 
+    // Another host key than the one pinned: a reinstall, or another machine at its address. Up either way.
+    exec.error =
+      'Server "lost" (#2) is unreachable over SSH: Host key for 203.0.113.66 changed (expected SHA256:old, got SHA256:new) - possible MITM or reinstalled server; re-trust it on the Servers page';
+    const hostKey = `"lost" answers with another SSH host key than the panel pinned, so its sites may still run there. Check it is the same machine, reinstalled, then forget the pinned key under Edit settings on its page.`;
+    expect((await siteRecoveryReport(w.core, site)).refusal).toBe(hostKey);
+    await expect(queueServerRecovery(w.core, lost.id, { targetServerId: s2.id })).rejects.toThrow(hostKey);
+
     // A server that does not answer at all is another matter.
     exec.error = 'connect ETIMEDOUT 203.0.113.66:22';
     expect((await siteRecoveryReport(w.core, site)).refusal).toBeNull();
+  });
+
+  it("never picks unasked a backup of a deleted site whose name another site has since", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const s2 = w.addSshServer('s2', { real: true, publicIp: '203.0.113.20' });
+    const { site, backup, destinationId, lost } = await siteOnLostServer(w, s2);
+    // The backup is of the site that had the name before: deleted since, its backups keep the name.
+    w.db.update(backups).set({ siteId: null }).where(eq(backups.id, backup.id)).run();
+
+    const report = await siteRecoveryReport(w.core, site);
+    expect(report.backups.map((b) => [b.id, b.formerSite])).toEqual([[backup.id, true]]);
+    const { jobs: queued, skipped } = await queueServerRecovery(w.core, lost.id, { targetServerId: s2.id });
+    expect(queued).toEqual([]);
+    expect(skipped).toEqual([{ slug: site.slug, reason: 'It has no complete backup with an offsite copy.' }]);
+    // Picked by hand, it goes.
+    const job = await queueSiteRecovery(w.core, site, { backupId: backup.id, destinationId, targetServerId: s2.id });
+    expect(JSON.parse(job.payload)).toMatchObject({ backupId: backup.id });
+  });
+
+  it('brings an app back only with the site whose hostname it routes on', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const s2 = w.addSshServer('s2', { real: true, publicIp: '203.0.113.20' });
+    const { site, backup, destinationId, lost } = await siteOnLostServer(w, s2);
+    const host = site.devHostname!;
+    const app = addContainerApp(w, 'shopapp', { serverId: lost.id, status: 'stopped', routes: [{ host, match: 'prefix', path: '/api' }] });
+    const appBackup = w.db
+      .insert(backups)
+      .values({ siteId: app.id, siteSlug: app.slug, type: 'scheduled', status: 'complete', path: path.join(w.config.paths.backups, 'shopapp', '20261201-030000'), serverId: lost.id, filesPresent: 1, createdAt: Date.now() })
+      .returning()
+      .get();
+    w.db.insert(backupCopies).values({ backupId: appBackup.id, destinationId, status: 'complete', remotePath: 'b/panel.example.com/shopapp', createdAt: Date.now() }).run();
+
+    // Either alone would leave the app's routes on a hostname that leads to another server.
+    await expect(queueSiteRecovery(w.core, site, { backupId: backup.id, targetServerId: s2.id })).rejects.toThrow(
+      `The container app "shopapp" has routes on ${host}, which belongs to it, and is not on "s2": recover them together, or change those routes first.`,
+    );
+    await expect(queueSiteRecovery(w.core, app, { backupId: appBackup.id, targetServerId: s2.id })).rejects.toThrow(
+      `It has routes on ${host}, which "${site.slug}" holds, and that is not on "s2": recover them together, or take those routes off first.`,
+    );
+    const alone = await queueServerRecovery(w.core, lost.id, { targetServerId: s2.id, slugs: ['shopapp'] });
+    expect(alone.jobs).toEqual([]);
+    expect(alone.skipped.map((skip) => skip.slug)).toEqual(['shopapp']);
+    // Together, both go.
+    const both = await queueServerRecovery(w.core, lost.id, { targetServerId: s2.id });
+    expect(both.skipped).toEqual([]);
+    expect(both.jobs.map((job) => job.siteSlug).sort()).toEqual([site.slug, 'shopapp'].sort());
   });
 
   it('refuses a site that is still on its server, and one whose server answers', async () => {
@@ -409,6 +516,8 @@ describe('recovery', () => {
     expect(w.dbAdmin.databases.has(site.dbName)).toBe(true);
     expect(w.docker.containers.get(site.containerName)).toBe('running');
     expect(w.db.select().from(jobs).where(eq(jobs.id, job.id)).get()!.siteId).toBe(back.id);
+    // The backup it came from is the site's own again, for a recovery to pick unasked.
+    expect(w.db.select().from(backups).where(eq(backups.id, backup.id)).get()!.siteId).toBe(back.id);
     await expect(queueDeletedSiteRestore(w.core, backup.id, 1)).rejects.toThrow(/is a site already/);
   });
 
@@ -559,6 +668,25 @@ describe('recovery', () => {
     expect(warnings.join('\n')).toMatch(/another site's now/);
   });
 
+  it("keeps a deleted site's dev address only under a dev domain the panel has now", async () => {
+    const w = await makeWorld();
+    const { siteRowFromManifest } = await import('../../src/services/recovery.js');
+    const dev = w.config.devDomain;
+    const rowOf = (devHostname: string, domains: string[]) => {
+      const warnings: string[] = [];
+      const row = siteRowFromManifest(w.core, 'shop', { slug: 'shop', domains, devHostname }, w.servers.rowById(1)!, (m) => warnings.push(m));
+      return { row, said: warnings.join('\n') };
+    };
+    expect(rowOf(`shop.${dev}`, ['shop.example', `shop.${dev}`]).row).toMatchObject({ devHostname: `shop.${dev}`, domains: JSON.stringify(['shop.example', `shop.${dev}`]) });
+    // Under a dev domain given up since, or handed to someone else: not routed, and its record never written.
+    const old = rowOf('shop.olddev.example', ['shop.example', 'shop.olddev.example']);
+    expect(old.row).toMatchObject({ devHostname: `shop.${dev}`, domains: JSON.stringify(['shop.example', `shop.${dev}`]) });
+    expect(old.said).toContain(`The backup's dev address, shop.olddev.example, is under no dev domain the panel has now: the site comes back on shop.${dev} instead.`);
+    // Another server's dev domain is one the panel has.
+    w.addSshServer('s2', { devDomain: 'dev2.example.test' });
+    expect(rowOf('shop.dev2.example.test', ['shop.dev2.example.test']).row.devHostname).toBe('shop.dev2.example.test');
+  });
+
   it("leaves out of a deleted site's row whatever in its manifest is not a valid hostname or web root", async () => {
     const w = await makeWorld();
     const { siteRowFromManifest } = await import('../../src/services/recovery.js');
@@ -677,6 +805,45 @@ describe('recovery', () => {
     const done = await runJob(w, queued[0]!.id);
     expect(done.error).toBeNull();
     expect(w.dbAdmin.databases.has(site.dbName)).toBe(true);
+  });
+
+  it("waits for a newer backup whose copy is still being settled, as after an install from a snapshot", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = await makeSite(w);
+    const older = await w.core.backup.create(site, 'scheduled', {});
+    const remote = fs.mkdtempSync(path.join(w.config.srvRoot, 'remote-'));
+    fs.cpSync(older.path, remote, { recursive: true });
+    const destinationId = offsiteCopy(w, older.id, remote, null);
+    // The night's backup, whose upload the snapshot caught half way: the old panel may have finished it.
+    const newest = await w.core.backup.create(site, 'scheduled', {});
+    w.db.insert(backupCopies).values({ backupId: newest.id, destinationId, status: 'uploading', remotePath: 'b/panel.example.com/y', startedAt: Date.now(), createdAt: Date.now() }).run();
+    // A panel installed from that snapshot: nothing of the site, or of its backups, on the disk.
+    w.dbAdmin.databases.delete(site.dbName);
+    w.docker.containers.delete(site.containerName);
+    fs.rmSync(older.path, { recursive: true, force: true });
+    fs.rmSync(newest.path, { recursive: true, force: true });
+
+    const report = await siteRecoveryReport(w.core, site);
+    expect(report.waiting).toMatchObject({ backupId: newest.id, destination: 'bucket' });
+    const { jobs: queued, skipped } = await queueServerRecovery(w.core, 1, { targetServerId: 1 });
+    expect(queued).toEqual([]);
+    expect(skipped).toEqual([
+      {
+        slug: site.slug,
+        reason: `Its newer backup #${newest.id} still has its copy at "bucket" being made or checked. Recover it once that is done, or pick a backup on its page.`,
+      },
+    ]);
+    // Picked by hand, the older one goes.
+    const job = await queueSiteRecovery(w.core, site, { backupId: older.id, targetServerId: 1 });
+    expect(JSON.parse(job.payload)).toMatchObject({ backupId: older.id, destinationId });
+    w.db.delete(jobs).where(eq(jobs.id, job.id)).run();
+
+    // Settled as whole there (OffsiteService.settleFromDestination): the newest comes back from it.
+    w.db.update(backupCopies).set({ status: 'complete', completedAt: Date.now() }).where(eq(backupCopies.backupId, newest.id)).run();
+    expect((await siteRecoveryReport(w.core, site)).waiting).toBeNull();
+    const after = await queueServerRecovery(w.core, 1, { targetServerId: 1 });
+    expect(after.skipped).toEqual([]);
+    expect(JSON.parse(after.jobs[0]!.payload)).toMatchObject({ backupId: newest.id, destinationId });
   });
 
   it("stops before it changes anything when a backup's files left the target after it was picked", async () => {
@@ -802,6 +969,15 @@ describe('around a recovery', () => {
     await w.core.alerts.serverChecked({ id: lost.id, name: 'lost' }, true, null);
     expect(sent.map((m) => m.subject)).toEqual(["lost refuses the panel's SSH key", "lost accepts the panel's SSH key again"]);
     expect(sent[1]!.body).toMatch(/^lost accepts the panel's SSH key again\. It refused it for /);
+
+    // Another host key than the one pinned.
+    const changed = 'Host key for 203.0.113.66 changed (expected SHA256:old, got SHA256:new) - possible MITM or reinstalled server; re-trust it on the Servers page';
+    await w.core.alerts.serverChecked({ id: lost.id, name: 'lost' }, false, changed);
+    w.db.update(alertStates).set({ since: Date.now() - 11 * 60_000 }).run();
+    await w.core.alerts.serverChecked({ id: lost.id, name: 'lost' }, false, changed);
+    expect(sent[2]!.subject).toBe("lost's SSH host key changed");
+    expect(sent[2]!.body).toContain('it was reinstalled, or another machine has its address. Its sites may still run there.');
+    expect(sent[2]!.body).not.toMatch(/Recover|backups on another server/);
   });
 
   it("takes server 1's address from a changed SERVER_PUBLIC_IP, and keeps an edit while .env stays as it was", async () => {

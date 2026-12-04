@@ -35,11 +35,25 @@ from its [offsite copy](/docs/backups/offsite/) and builds the site on the serve
    any of its sites is down. A server that refuses the panel's SSH key answers, so it is not
    offered: its sites most likely still run there. Add the key instead, as after
    [installing the panel again](/docs/reference/manual-recovery/#rebuild-the-panels-server).
+   Nor is it offered for a server that answers with another SSH host key than the panel pinned:
+   check it is the same machine, reinstalled, then forget the pinned key under **Edit settings**.
 2. Choose **Recover sites**, then the **Target server**.
 3. Check the list. Each site shows the backup it comes back from, or why it can't.
-4. Confirm. The button says how many sites come back.
+4. Confirm. The button says how many sites come back. Sites left out when you confirm, and why,
+   show then.
 
 Each site gets a job of its own. The jobs run one after another on the target server.
+
+**Recover sites** takes each site's own backups only. A backup of a deleted site that had the
+same name shows in the site's **Recover** dialog, to pick by hand.
+
+A container app that routes paths on another site's hostname comes back with that site, onto
+the same server, or neither does.
+
+After the panel's own server is installed from its snapshot, the offsite copies that were still
+being made then are checked where they are. A site whose newest backup is still being checked
+is left out of **Recover sites** until it is done. Its **Recover** dialog lets you pick an older
+one.
 
 ## Recover one site
 

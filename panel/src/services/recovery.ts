@@ -1,10 +1,11 @@
 // @docs servers/recover, backups/restore
 import path from 'node:path';
-import { and, asc, desc, eq, inArray, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, ne } from 'drizzle-orm';
 import { backupCopies, backupDestinations, backups, jobs, sites, type BackupRow, type JobRow, type ServerRow, type SiteRow } from '../db/schema.js';
 import type { CoreServices } from './index.js';
 import { externalSites, hasDatabase, hostedSites, isContainerApp, isExternal } from '../lib/siteKind.js';
 import { sitePaths } from './siteSpec.js';
+import { appsRoutingOn } from './appRoutes.js';
 import { assertDomainsFree } from './domainGuard.js';
 import { AppError, badRequest, conflict, notFound } from '../lib/errors.js';
 import { generateSecret } from '../lib/crypto.js';
@@ -24,7 +25,7 @@ import {
   webRootSchema,
 } from '../../shared/schemas.js';
 import { parseSiteCacheRules } from '../../shared/cacheRules.js';
-import { refusesPanelKey } from '../../shared/servers.js';
+import { shutOut } from '../../shared/servers.js';
 import { changeProblem, countsOf } from './backupPolicy.js';
 import { customCronProblem } from './schedules.js';
 import type {
@@ -55,13 +56,16 @@ const SITE_REPORT_BACKUPS = 50;
 
 const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-/** What asking a server found: it answers, or it does not, or it answered and refused the panel's SSH key. */
+/**
+ * What asking a server found: it answers, or it does not - or it answered and kept the panel out, by
+ * refusing its key or with another host key than the one pinned (shared/servers.ts shutOut).
+ */
 export interface ServerReach {
   answers: boolean;
-  refusesKey: boolean;
+  shutOut: 'key' | 'hostKey' | null;
 }
 
-const ANSWERS: ServerReach = { answers: true, refusesKey: false };
+const ANSWERS: ServerReach = { answers: true, shutOut: null };
 
 /**
  * Whether the server answers now, whatever its row says, which it then says too. Server 1 is the
@@ -71,10 +75,10 @@ export async function serverAnswers(s: Pick<CoreServices, 'servers'>, serverId: 
   return (await serverReach(s, serverId)).answers;
 }
 
-/** serverAnswers, and when the server does not, whether it refused the panel's SSH key (shared/servers.ts). */
+/** serverAnswers, and when the server does not, whether it kept the panel out (shared/servers.ts). */
 export async function serverReach(s: Pick<CoreServices, 'servers'>, serverId: number): Promise<ServerReach> {
   const row = s.servers.rowById(serverId);
-  if (!row) return { answers: false, refusesKey: false };
+  if (!row) return { answers: false, shutOut: null };
   if (row.kind === 'local') return ANSWERS;
   // A session that is up answers: its keepalives would have closed it within a minute otherwise.
   // A command would queue behind the server's busy channels, and a busy server is not a lost one.
@@ -96,7 +100,7 @@ export async function serverReach(s: Pick<CoreServices, 'servers'>, serverId: nu
   } catch (err) {
     const error = err instanceof Error ? err : new Error(String(err));
     s.servers.markUnreachable(serverId, error);
-    return { answers: false, refusesKey: refusesPanelKey(error.message) };
+    return { answers: false, shutOut: shutOut(error.message) };
   } finally {
     clearTimeout(timer);
   }
@@ -135,8 +139,8 @@ async function missingOn(s: CoreServices, site: SiteRow, dbs: { names: Set<strin
 interface StateInput {
   /** Whether the site's server answers, asked once per server by the caller. */
   answers: boolean;
-  /** It does not, because it refused the panel's SSH key (serverReach). */
-  refusesKey?: boolean;
+  /** It does not, because it kept the panel out (serverReach). */
+  shutOut?: 'key' | 'hostKey' | null;
   /** Its server's databases, asked once per server; only when it answers. */
   dbs?: { names: Set<string> } | { error: string };
   /** The job asking, which is the site's active job itself (jobs/handlers/recover.ts). */
@@ -163,7 +167,7 @@ export async function siteRecoveryState(
     };
   }
   const serverName = s.servers.rowById(site.serverId)?.name ?? `server #${site.serverId}`;
-  if (!input.answers) return { state: 'unreachable', refusal: input.refusesKey ? keyRefusal(serverName) : null };
+  if (!input.answers) return { state: 'unreachable', refusal: input.shutOut ? shutOutRefusal(serverName, input.shutOut) : null };
   const missing = await missingOn(s, site, input.dbs ?? (await databasesOn(s, site.serverId)));
   if (typeof missing === 'string') {
     return { state: 'present', refusal: `"${serverName}" answers, but the panel could not check the site there: ${missing}` };
@@ -172,9 +176,11 @@ export async function siteRecoveryState(
   return { state: 'present', refusal: `It is still on "${serverName}". Use Change server, or Restore.` };
 }
 
-/** A server that turned the panel's key away is up: its sites are not lost (shared/servers.ts). */
-const keyRefusal = (serverName: string) =>
-  `"${serverName}" answers, but refuses the panel's SSH key, so its sites most likely still run there. Add the panel's key there instead, as its page shows.`;
+/** A server that keeps the panel out is up: its sites may still run there (shared/servers.ts). */
+const shutOutRefusal = (serverName: string, why: 'key' | 'hostKey') =>
+  why === 'key'
+    ? `"${serverName}" answers, but refuses the panel's SSH key, so its sites most likely still run there. Add the panel's key there instead, as its page shows.`
+    : `"${serverName}" answers with another SSH host key than the panel pinned, so its sites may still run there. Check it is the same machine, reinstalled, then forget the pinned key under Edit settings on its page.`;
 
 /** A complete backup the site can come back from, with where it can come from. */
 export interface UsableBackup {
@@ -247,6 +253,43 @@ export async function filesGone(s: CoreServices, slugs: string[], serverIds: Ite
   return gone;
 }
 
+/** A newer backup a site waits for: its offsite copy is still being settled (settlingBackup). */
+interface Settling {
+  backup: BackupRow;
+  destination: string;
+}
+
+/**
+ * The site's newest backup taken after `than` whose files are gone from its server, which answers,
+ * and whose offsite copy is still being made or checked there (OffsiteService.settleFromDestination):
+ * a panel installed from its snapshot meets the night's uploads this way, finished by the old panel
+ * after the snapshot or not. Recovered from an older one unasked, the site would come back older than
+ * it can. `gone` holds what filesGone found on the servers that answer.
+ */
+function settlingBackup(s: CoreServices, site: SiteRow, than: number, gone: ReadonlySet<number>): Settling | null {
+  const rows = s.db
+    .select()
+    .from(backups)
+    .where(and(eq(backups.siteId, site.id), eq(backups.status, 'complete'), eq(backups.filesPresent, 1), gt(backups.createdAt, than)))
+    .orderBy(desc(backups.createdAt), desc(backups.id))
+    .all()
+    .filter((row) => gone.has(row.id));
+  for (const row of rows) {
+    const copy = s.db
+      .select({ status: backupCopies.status, nextAttemptAt: backupCopies.nextAttemptAt, name: backupDestinations.name })
+      .from(backupCopies)
+      .innerJoin(backupDestinations, eq(backupDestinations.id, backupCopies.destinationId))
+      .where(eq(backupCopies.backupId, row.id))
+      .all()
+      .find((c) => c.status === 'pending' || c.status === 'uploading' || (c.status === 'failed' && c.nextAttemptAt !== null));
+    if (copy) return { backup: row, destination: copy.name };
+  }
+  return null;
+}
+
+const settlingReason = (wait: Settling) =>
+  `Its newer backup #${wait.backup.id} still has its copy at "${wait.destination}" being made or checked. Recover it once that is done, or pick a backup on its page.`;
+
 /** The servers that hold files of these sites' complete backups, as listed. */
 function serversHolding(s: CoreServices, slugs: string[]): number[] {
   if (slugs.length === 0) return [];
@@ -270,7 +313,7 @@ function targetsFor(s: CoreServices, siteServerId: number, state: RecoveryState)
     .sort((a, b) => (a.id === siteServerId ? -1 : b.id === siteServerId ? 1 : a.id - b.id));
 }
 
-function backupDto(u: UsableBackup): RecoveryBackupDto {
+function backupDto(u: UsableBackup, siteId: number): RecoveryBackupDto {
   return {
     id: u.row.id,
     createdAt: u.row.createdAt,
@@ -280,6 +323,7 @@ function backupDto(u: UsableBackup): RecoveryBackupDto {
     note: u.row.note,
     copies: u.copies,
     localServerId: u.localServerId,
+    formerSite: u.row.siteId !== siteId,
   };
 }
 
@@ -288,13 +332,15 @@ function backupDto(u: UsableBackup): RecoveryBackupDto {
  * and each server's newest with its files there. The dialog picks among them as the server does
  * (lib/recovery.ts newestFor, sourceFor here), so it says what the button will do.
  */
-function reportBackups(s: CoreServices, slug: string, limit: number, gone: ReadonlySet<number>): UsableBackup[] {
-  const all = usableBackups(s, slug, Number.MAX_SAFE_INTEGER, gone);
+function reportBackups(s: CoreServices, site: SiteRow, limit: number, gone: ReadonlySet<number>): UsableBackup[] {
+  const all = usableBackups(s, site.slug, Number.MAX_SAFE_INTEGER, gone);
   const picked = new Set(all.slice(0, limit));
-  const copied = all.find((u) => u.copies.length > 0);
+  // What a target would get is the site's own: another site's of this name is only ever picked by hand.
+  const own = all.filter((u) => u.row.siteId === site.id);
+  const copied = own.find((u) => u.copies.length > 0);
   if (copied) picked.add(copied);
   const localOn = new Set<number>();
-  for (const u of all) {
+  for (const u of own) {
     if (u.localServerId === null || localOn.has(u.localServerId)) continue;
     localOn.add(u.localServerId);
     picked.add(u);
@@ -310,8 +356,10 @@ async function siteReport(
   gone: ReadonlySet<number>,
 ): Promise<SiteRecoveryDto> {
   const { state, refusal } = await siteRecoveryState(s, site, input);
-  const usable = reportBackups(s, site.slug, backupLimit, gone);
+  const usable = reportBackups(s, site, backupLimit, gone);
   const targets = targetsFor(s, site.serverId, state);
+  const newestOwn = usable.find((u) => u.row.siteId === site.id);
+  const wait = settlingBackup(s, site, newestOwn?.row.createdAt ?? 0, gone);
   return {
     slug: site.slug,
     title: site.title,
@@ -320,33 +368,34 @@ async function siteReport(
     serverName: s.servers.rowById(site.serverId)?.name ?? `server #${site.serverId}`,
     state,
     refusal: refusal ?? (usable.length === 0 ? 'It has no complete backup with an offsite copy.' : null),
-    backups: usable.map(backupDto),
+    backups: usable.map((u) => backupDto(u, site.id)),
     targets: targets.map(targetDto),
+    waiting: wait ? { backupId: wait.backup.id, createdAt: wait.backup.createdAt, destination: wait.destination } : null,
   };
 }
 
 /** `GET /api/sites/:slug/recovery`. */
 export async function siteRecoveryReport(s: CoreServices, site: SiteRow): Promise<SiteRecoveryDto> {
-  const { answers, refusesKey } = isExternal(site) ? { answers: false, refusesKey: false } : await serverReach(s, site.serverId);
+  const { answers, shutOut: out } = isExternal(site) ? { answers: false, shutOut: null } : await serverReach(s, site.serverId);
   // Backups that left with a reinstalled disk must not be offered as there: asked of the servers
   // holding its backups' files, its own only when it answers.
   const servers = [site.serverId, ...serversHolding(s, [site.slug])].filter((id) => answers || id !== site.serverId);
   const gone = await filesGone(s, [site.slug], servers);
-  return siteReport(s, site, { answers, refusesKey }, SITE_REPORT_BACKUPS, gone);
+  return siteReport(s, site, { answers, shutOut: out }, SITE_REPORT_BACKUPS, gone);
 }
 
 /** `GET /api/servers/:id/recovery`. */
 export async function serverRecoveryReport(s: CoreServices, serverId: number): Promise<ServerRecoveryDto> {
   const server = s.servers.rowById(serverId);
   if (!server) throw notFound(`Server #${serverId} not found`);
-  const { answers, refusesKey } = await serverReach(s, serverId);
+  const { answers, shutOut: out } = await serverReach(s, serverId);
   const dbs = answers ? await databasesOn(s, serverId) : undefined;
   const hosted = s.db.select().from(sites).where(and(eq(sites.serverId, serverId), hostedSites())).orderBy(asc(sites.slug)).all();
   // Backups that left with a reinstalled disk must not be offered as there, as for one site.
   const slugs = hosted.map((site) => site.slug);
   const gone = await filesGone(s, slugs, [serverId, ...serversHolding(s, slugs)].filter((id) => answers || id !== serverId));
   const reports: SiteRecoveryDto[] = [];
-  for (const site of hosted) reports.push(await siteReport(s, site, { answers, refusesKey, dbs }, SERVER_REPORT_BACKUPS, gone));
+  for (const site of hosted) reports.push(await siteReport(s, site, { answers, shutOut: out, dbs }, SERVER_REPORT_BACKUPS, gone));
   const external = s.db
     .select({ slug: sites.slug, title: sites.title })
     .from(sites)
@@ -407,14 +456,39 @@ export function checkRecoverRequest(
   return { target, backup, destinationId };
 }
 
+/**
+ * Why a site can't come back on `target` without leaving its routes behind: a container app routes
+ * a path on another site's hostname only while both are on one server, both ways (as a move checks,
+ * services/sites.ts). Fine when the other is on the target already, or comes back there in the same
+ * request (`together`). Null when nothing is in the way.
+ */
+function routesRefusal(s: CoreServices, site: SiteRow, target: ServerRow, together: ReadonlySet<string>): string | null {
+  const away = (slug: string) => !together.has(slug) && s.db.select({ serverId: sites.serverId }).from(sites).where(eq(sites.slug, slug)).get()?.serverId !== target.id;
+  const onIt = appsRoutingOn(s.db, site).filter((r) => away(r.slug));
+  if (onIt.length > 0) {
+    const apps = [...new Set(onIt.map((r) => `"${r.slug}"`))].join(', ');
+    return `The container app ${apps} has routes on ${[...new Set(onIt.map((r) => r.host))].join(', ')}, which belongs to it, and is not on "${target.name}": recover them together, or change those routes first.`;
+  }
+  if (isContainerApp(site)) {
+    const borrowed = s.apps.detail(site).routes.filter((r) => r.borrowedFrom !== null && away(r.borrowedFrom));
+    if (borrowed.length > 0) {
+      const owners = [...new Set(borrowed.map((r) => `"${r.borrowedFrom}"`))].join(', ');
+      return `It has routes on ${[...new Set(borrowed.map((r) => r.host))].join(', ')}, which ${owners} holds, and that is not on "${target.name}": recover them together, or take those routes off first.`;
+    }
+  }
+  return null;
+}
+
 /** `POST /api/sites/:slug/recover`: one site, from the backup asked for. */
 export async function queueSiteRecovery(s: CoreServices, site: SiteRow, req: RecoverRequest): Promise<JobRow> {
-  const reach = isExternal(site) ? { answers: false, refusesKey: false } : await serverReach(s, site.serverId);
+  const reach = isExternal(site) ? { answers: false, shutOut: null } : await serverReach(s, site.serverId);
   const { state, refusal } = await siteRecoveryState(s, site, reach);
   if (refusal) throw conflict(refusal);
   // A backup whose files left with a reinstalled disk must not be picked as one that is there.
   const gone = await filesGone(s, [site.slug], [req.targetServerId]);
   const { target, backup, destinationId } = checkRecoverRequest(s, site, state, req, gone);
+  const routes = routesRefusal(s, site, target, new Set());
+  if (routes) throw conflict(routes);
   return s.worker.enqueue(
     'site.recover',
     { siteId: site.id, backupId: backup.row.id, destinationId, targetServerId: target.id, asNew: false },
@@ -439,9 +513,9 @@ export async function queueServerRecovery(
   const target = s.servers.rowById(body.targetServerId);
   if (!target) throw notFound(`Server #${body.targetServerId} not found`);
   if (target.status !== 'ok') throw conflict(`"${target.name}" is ${target.status}: pick a server that is ok.`);
-  const { answers, refusesKey } = await serverReach(s, serverId);
+  const { answers, shutOut: out } = await serverReach(s, serverId);
   // Nor what it keeps for sites hosted elsewhere: it is up.
-  if (refusesKey) throw conflict(keyRefusal(server.name));
+  if (out) throw conflict(shutOutRefusal(server.name, out));
   if (target.id === serverId && !answers) {
     throw conflict(`"${server.name}" does not answer, so its sites can't come back there. Pick another server.`);
   }
@@ -456,36 +530,57 @@ export async function queueServerRecovery(
     hosted = hosted.filter((site) => wanted.has(site.slug));
   }
 
-  // A backup whose files left with a reinstalled disk must not be picked as one that is there.
-  const gone = await filesGone(s, hosted.map((site) => site.slug), [target.id, ...(answers ? [serverId] : [])]);
-  const jobs: JobRow[] = [];
+  // A backup whose files left with a reinstalled disk must not be picked as one that is there: asked
+  // of the servers holding its backups' files, as for the report.
+  const slugs = hosted.map((site) => site.slug);
+  const gone = await filesGone(s, slugs, [target.id, ...[serverId, ...serversHolding(s, slugs)].filter((id) => answers || id !== serverId)]);
   const skipped: { slug: string; reason: string }[] = [];
+  const planned: { site: SiteRow; checked: ReturnType<typeof checkRecoverRequest> }[] = [];
   for (const site of hosted) {
     const { state, refusal } = await siteRecoveryState(s, site, { answers, dbs });
     if (refusal) {
       skipped.push({ slug: site.slug, reason: refusal });
       continue;
     }
-    const newest = usableBackups(s, site.slug, Number.MAX_SAFE_INTEGER, gone).find((u) => sourceFor(u, target.id) !== undefined);
+    // Its own: a slug is free again once its site is deleted, and that site's backups keep it.
+    const newest = usableBackups(s, site.slug, Number.MAX_SAFE_INTEGER, gone).find((u) => u.row.siteId === site.id && sourceFor(u, target.id) !== undefined);
+    const wait = settlingBackup(s, site, newest?.row.createdAt ?? 0, gone);
+    if (wait) {
+      skipped.push({ slug: site.slug, reason: settlingReason(wait) });
+      continue;
+    }
     if (!newest) {
       skipped.push({ slug: site.slug, reason: 'It has no complete backup with an offsite copy.' });
       continue;
     }
     try {
-      const checked = checkRecoverRequest(s, site, state, { backupId: newest.row.id, targetServerId: target.id }, gone);
-      jobs.push(
-        s.worker.enqueue(
-          'site.recover',
-          { siteId: site.id, backupId: checked.backup.row.id, destinationId: checked.destinationId, targetServerId: target.id, asNew: false },
-          { id: site.id, slug: site.slug },
-          { serverId: target.id },
-        ),
-      );
+      planned.push({ site, checked: checkRecoverRequest(s, site, state, { backupId: newest.row.id, targetServerId: target.id }, gone) });
     } catch (err) {
       if (!(err instanceof AppError)) throw err;
       skipped.push({ slug: site.slug, reason: err.message });
     }
   }
+  // An app and the site whose hostname it routes on come back together, or neither does: one left
+  // behind leaves the other's routes behind too, so this runs until nothing more drops out.
+  for (let dropped = true; dropped; ) {
+    dropped = false;
+    const together = new Set(planned.map((p) => p.site.slug));
+    for (const plan of [...planned]) {
+      const routes = routesRefusal(s, plan.site, target, together);
+      if (!routes) continue;
+      planned.splice(planned.indexOf(plan), 1);
+      skipped.push({ slug: plan.site.slug, reason: routes });
+      dropped = true;
+    }
+  }
+  const jobs = planned.map(({ site, checked }) =>
+    s.worker.enqueue(
+      'site.recover',
+      { siteId: site.id, backupId: checked.backup.row.id, destinationId: checked.destinationId, targetServerId: target.id, asNew: false },
+      { id: site.id, slug: site.slug },
+      { serverId: target.id },
+    ),
+  );
 
   const external: string[] = [];
   if (target.id !== serverId) {
@@ -605,9 +700,29 @@ export function siteRowFromManifest(
   if (listed.length < raw.length) warn('The backup lists a domain that is not a valid hostname: the site comes back without it.');
   const domains = [...new Set(listed)].filter((domain) => free(domain));
   for (const domain of listed.filter((d) => !domains.includes(d))) warn(`${domain} is another site's now: the site comes back without it.`);
-  let devHostname = dev && domains.includes(dev) ? dev : null;
+  // Its dev address has its DNS record written by the panel (siteHandover.ts repointSiteDns): only its
+  // name under a dev domain the panel has now. One under a dev domain since given up, or handed to
+  // someone else, is not routed to it, and its record never touched.
+  const devHere = `${slug}.${target.devDomain || s.config.devDomain}`;
+  const devDomains = new Set([s.config.devDomain, ...s.servers.listRows().map((row) => row.devDomain)].filter(Boolean));
+  let devHostname: string | null = null;
+  if (dev && domains.includes(dev)) {
+    if ([...devDomains].some((domain) => dev === `${slug}.${domain}`)) {
+      devHostname = dev;
+    } else {
+      const at = domains.indexOf(dev);
+      domains.splice(at, 1);
+      if (!domains.includes(devHere) && free(devHere, devHere)) {
+        domains.splice(at, 0, devHere);
+        devHostname = devHere;
+        warn(`The backup's dev address, ${dev}, is under no dev domain the panel has now: the site comes back on ${devHere} instead.`);
+      } else {
+        warn(`The backup's dev address, ${dev}, is under no dev domain the panel has now: the site comes back without it.`);
+      }
+    }
+  }
   if (domains.length === 0) {
-    devHostname = `${slug}.${target.devDomain || s.config.devDomain}`;
+    devHostname = devHere;
     if (!free(devHostname, devHostname)) throw new Error(`${devHostname} is another site's now, and the backup's domains are too. Nothing was changed.`);
     domains.push(devHostname);
     warn(`It comes back on ${devHostname}.`);

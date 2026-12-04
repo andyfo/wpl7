@@ -2,7 +2,8 @@
 import { EventEmitter } from 'node:events';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Db } from '../db/index.js';
-import { backups, jobs, servers, sites, type JobRow } from '../db/schema.js';
+import { backups, jobs, servers, settings, sites, type JobRow } from '../db/schema.js';
+import { RESTORED_FROM_SNAPSHOT } from '../db/restored.js';
 import type { JobType } from '../../shared/schemas.js';
 import { jobConflict } from '../lib/errors.js';
 import { JobCanceledError } from '../lib/errors.js';
@@ -364,6 +365,7 @@ export class JobWorker {
         );
       }
     }
+    this.retireRestoredQueue();
     const orphaned = this.db
       .update(sites)
       .set({ status: 'error', updatedAt: Date.now() })
@@ -384,6 +386,33 @@ export class JobWorker {
       .all();
     for (const backup of halfWritten) {
       this.services.log.warn(`Backup #${backup.id} of "${backup.siteSlug}" was being written at shutdown; marked failed`);
+    }
+  }
+
+  /**
+   * The first start on a database restored from a snapshot (db/restored.ts): every job queued in it
+   * is canceled as Cancel does it, what its request reserved undone, rather than run a second time.
+   */
+  private retireRestoredQueue(): void {
+    const mark = this.db.select().from(settings).where(eq(settings.key, RESTORED_FROM_SNAPSHOT)).get();
+    if (!mark) return;
+    let snapshot = 'a snapshot';
+    try {
+      const ts = (JSON.parse(mark.value) as { ts?: unknown }).ts;
+      if (typeof ts === 'string') snapshot = `the snapshot ${ts}`;
+    } catch {
+      // the value only names the snapshot in the log
+    }
+    const queued = this.db.select({ id: jobs.id }).from(jobs).where(eq(jobs.status, 'queued')).all();
+    let canceled = 0;
+    for (const { id } of queued) {
+      if (this.cancel(id) !== 'canceled') continue;
+      this.db.update(jobs).set({ error: `Not run: queued in ${snapshot}, which the panel's database was restored from.` }).where(eq(jobs.id, id)).run();
+      canceled++;
+    }
+    this.db.delete(settings).where(eq(settings.key, RESTORED_FROM_SNAPSHOT)).run();
+    if (canceled > 0) {
+      this.services.log.warn(`The panel's database was restored from ${snapshot}: ${canceled} job(s) queued in it were canceled, not run.`);
     }
   }
 

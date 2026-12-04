@@ -212,6 +212,30 @@ WPL7_RESTORE_KEYS="SNAPSHOT_TS SNAPSHOT_VERSION SNAPSHOT_SERVER PANEL_DOMAIN DEV
 
 # Read ENV_OUT into RESTORED_<KEY>, for each key above. Read line by line and never sourced: the
 # values came out of a bucket. A key not on the list is skipped.
+# What a restore brings back of the old deploy/.env into FILE (wpl7_restore_env_read), when RESTORE is
+# 1, then the DNS provider and its token as given to this run: a token given replaces the snapshot's,
+# which may have been rotated since. The database and session secrets stay new: the old MariaDB is
+# gone with its server, and the old sessions are worth nothing here.
+WPL7_RESTORED_ENV_KEYS="TLS_MODE ACME_RESOLVER WPL7_CHANNEL SMTP_RELAYHOST SMTP_USERNAME SMTP_PASSWORD BACKUP_ROOT HETZNER_API_KEY DO_AUTH_TOKEN"
+wpl7_env_restored_and_dns() {
+  local file=$1 restore=$2 provider=$3 token=$4 key var
+  if [ "$restore" = 1 ]; then
+    for key in $WPL7_RESTORED_ENV_KEYS; do
+      var="RESTORED_$key"
+      if [ -n "${!var:-}" ]; then wpl7_env_set "$file" "$key" "${!var}"; fi
+    done
+  fi
+  [ -n "$provider" ] || return 0
+  wpl7_env_set "$file" DNS_PROVIDER "$provider"
+  [ -n "$token" ] || return 0
+  case "$provider" in
+    cloudflare) wpl7_env_set "$file" CF_DNS_API_TOKEN "$token" ;;
+    hetzner) wpl7_env_set "$file" HETZNER_API_KEY "$token" ;;
+    digitalocean) wpl7_env_set "$file" DO_AUTH_TOKEN "$token" ;;
+    *) echo "WARNING: no token variable known for provider '$provider'; set it in .env manually" >&2 ;;
+  esac
+}
+
 wpl7_restore_env_read() {
   local file=$1 line key
   while IFS= read -r line || [ -n "$line" ]; do

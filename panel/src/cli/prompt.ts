@@ -84,8 +84,10 @@ export function terminalPrompter(opts: {
       const answer = (await line(def ? `${question} [${def}]: ` : `${question}: `)).trim();
       return answer === '' && def !== undefined ? def : answer;
     },
+    // As typed: a password may begin or end with a space, as the API keeps it. An empty line is the
+    // caller's to read as "keep" or "leave out".
     async secret(question) {
-      return (await hidden(`${question}: `, () => line(''))).trim();
+      return hidden(`${question}: `, () => line(''));
     },
     async secretLines(question, end) {
       return hidden(`${question}\n`, () => {

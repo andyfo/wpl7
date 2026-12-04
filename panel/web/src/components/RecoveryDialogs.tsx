@@ -8,7 +8,7 @@ import { useFollowJob } from './jobConsole/context';
 import { Button, ErrorNote, Field, inputClass, Modal, Spinner } from './ui';
 import { formatDate } from '../lib/format';
 import { SITE_BACKUP_KINDS } from '../lib/backupFilters';
-import { backupFrom, defaultServerTarget, recoveryLine } from '../lib/recovery';
+import { backupFrom, defaultServerTarget, recoveryLine, waitingNote } from '../lib/recovery';
 
 const kindLabel = (type: string) => SITE_BACKUP_KINDS.find((k) => k.id === type)?.label ?? type;
 
@@ -37,8 +37,18 @@ export function RecoverSiteDialog({ slug, serverName, onClose }: { slug: string;
 
   const target = r ? (r.targets.find((t) => t.id === targetId) ?? r.targets[0] ?? null) : null;
   const usable = r && target ? r.backups.filter((b) => backupFrom(b, target.id, nameOf) !== null) : [];
-  const backup = usable.find((b) => b.id === backupId) ?? usable[0] ?? null;
-  const why = !r || r.refusal ? null : !target ? 'There is no server to bring it back on.' : !backup ? `No backup of this site can reach ${target.name}.` : null;
+  // Its own newest, unless another is picked: one of a deleted site of this name only by hand.
+  const backup = usable.find((b) => b.id === backupId) ?? usable.find((b) => !b.formerSite) ?? null;
+  const why =
+    !r || r.refusal
+      ? null
+      : !target
+        ? 'There is no server to bring it back on.'
+        : !backup
+          ? usable.length > 0
+            ? 'Pick a backup. Those that reach it are of a deleted site of this name.'
+            : `No backup of this site can reach ${target.name}.`
+          : null;
 
   return (
     <Modal title="Recover site" onClose={onClose}>
@@ -54,9 +64,11 @@ export function RecoverSiteDialog({ slug, serverName, onClose }: { slug: string;
             <>
               <Field label="Backup">
                 <select className={inputClass} value={backup?.id ?? ''} onChange={(e) => setBackupId(Number(e.target.value))}>
+                  {!backup && <option value="">Pick a backup</option>}
                   {usable.map((b) => (
                     <option key={b.id} value={b.id}>
                       {formatDate(b.createdAt)} · {kindLabel(b.type)} · {target ? backupFrom(b, target.id, nameOf) : ''}
+                      {b.formerSite ? ' · a deleted site’s' : ''}
                     </option>
                   ))}
                 </select>
@@ -72,6 +84,8 @@ export function RecoverSiteDialog({ slug, serverName, onClose }: { slug: string;
                 </select>
               </Field>
               <p className="text-neutral-600">The site comes back as it was in this backup, on the server you pick.</p>
+              {backup?.formerSite && <p className="text-amber-800">This backup is of a deleted site of this name, not of this one.</p>}
+              {r.waiting && <p className="text-amber-800">{waitingNote(r.waiting)}</p>}
               {r.state === 'unreachable' && (
                 <p className="text-neutral-600">If {r.serverName} answers again, its copy there is stopped and removed a day later.</p>
               )}
@@ -116,6 +130,8 @@ export function RecoverServerDialog({ server, onClose }: { server: ServerDto; on
   const [targetId, setTargetId] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  // What the request queued, and what it did not, with why: a site can start another job meanwhile.
+  const [done, setDone] = useState<{ queued: number; skipped: { slug: string; reason: string }[] } | null>(null);
   const r = recovery.data;
   const nameOf = (id: number) => servers.data?.find((srv) => srv.id === id)?.name ?? `server #${id}`;
 
@@ -129,12 +145,16 @@ export function RecoverServerDialog({ server, onClose }: { server: ServerDto; on
     setBusy(true);
     setError(null);
     try {
-      const res = await api<{ jobs: JobDto[] }>(`/api/servers/${server.id}/recover`, { method: 'POST', body: { targetServerId: target.id } });
+      const res = await api<{ jobs: JobDto[]; skipped: { slug: string; reason: string }[] }>(`/api/servers/${server.id}/recover`, {
+        method: 'POST',
+        body: { targetServerId: target.id },
+      });
       for (const job of res.jobs) {
         follow(job, { refresh: [['sites'], ['servers'], ...(job.siteSlug ? [['site', job.siteSlug]] : [])] });
       }
       void qc.invalidateQueries({ queryKey: ['sites'] });
-      onClose();
+      if (res.skipped.length === 0) onClose();
+      else setDone({ queued: res.jobs.length, skipped: res.skipped });
     } catch (err) {
       setError(err);
     } finally {
@@ -145,7 +165,21 @@ export function RecoverServerDialog({ server, onClose }: { server: ServerDto; on
   return (
     <Modal title={`Recover the sites of ${server.name}`} onClose={onClose} wide>
       <div className="space-y-4 text-sm">
-        {recovery.isPending ? (
+        {done ? (
+          <>
+            <p className="text-neutral-600">
+              {done.queued === 0 ? 'No site comes back.' : done.queued === 1 ? '1 site comes back.' : `${done.queued} sites come back.`} These do not:
+            </p>
+            <ul className="space-y-1">
+              {done.skipped.map((skip) => (
+                <li key={skip.slug}>
+                  <span className="font-medium">{r?.sites.find((site) => site.slug === skip.slug)?.title ?? skip.slug}</span>:{' '}
+                  <span className="text-neutral-600">{skip.reason}</span>
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : recovery.isPending ? (
           <Asking name={server.name} />
         ) : recovery.error ? (
           <ErrorNote error={recovery.error} />
@@ -208,9 +242,9 @@ export function RecoverServerDialog({ server, onClose }: { server: ServerDto; on
         )}
         <div className="flex justify-end gap-2">
           <Button variant="secondary" onClick={onClose}>
-            Cancel
+            {done ? 'Close' : 'Cancel'}
           </Button>
-          {r && (
+          {r && !done && (
             <Button
               disabled={count === 0 && keptElsewhere === 0}
               title={count === 0 ? 'No site can come back on this server.' : undefined}

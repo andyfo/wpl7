@@ -116,7 +116,8 @@ export async function repointSiteDns(
  * there keeps terminating TLS with the certificates it has, for clients on cached DNS answers and
  * for hostnames whose records were not (or could not be) updated, until the parked copy goes.
  * Returns the file's path, which the cleanup removes. A write that fails is a warning: stragglers
- * then get errors until DNS has moved.
+ * then get errors until DNS has moved. `required`: it throws instead, for a recovered site's
+ * handover, which is only done once its visitors are forwarded and is tried again (recover.ts).
  */
 export async function writeForwarding(
   ctx: JobContext<unknown>,
@@ -124,6 +125,7 @@ export async function writeForwarding(
   site: SiteRow,
   oldServer: ServerHandle,
   targetIp: string,
+  opts: { required?: boolean } = {},
 ): Promise<string> {
   const proxyPath = proxyConfigPathFor(s.config.srvRoot, site.slug);
   try {
@@ -143,6 +145,7 @@ export async function writeForwarding(
       }),
     );
   } catch (err) {
+    if (opts.required) throw new Error(`Could not write the forwarding config on "${oldServer.name}": ${errMsg(err)}`);
     ctx.warn(
       `Could not write the forwarding config on "${oldServer.name}" (${errMsg(err)}); ` +
         `stragglers on old DNS will get errors until it propagates.`,

@@ -14,7 +14,7 @@ import { proxyConfigPathFor, rmOn } from './moveHelpers.js';
 import { extraDbFile, manifestDatabases, otherAppRefusal, tsStamp } from '../../services/backup.js';
 import { restoreSiteOnServer, type ProtectionHold } from './restoreSite.js';
 import { backupImage, type PlacedImage } from './apps.js';
-import { appRows } from '../../services/appSpec.js';
+import { appRows, runningReference } from '../../services/appSpec.js';
 import { pinned, pullAuthFor, pullPinned } from '../../services/appImages.js';
 import { repointSiteDns, writeForwarding, type DnsRepoint } from './siteHandover.js';
 import { finalizeCleanup } from './move.js';
@@ -120,6 +120,9 @@ async function makeDeletedSite(
   }
   // Its job from here on: the site's page shows it, and no other job of the site starts beside it.
   s.db.update(jobs).set({ siteId }).where(eq(jobs.id, ctx.jobId)).run();
+  // And the backup it comes from is its own (services/recovery.ts picks only a site's own unasked). A
+  // recovery that fails deletes the row, which sets this back.
+  s.db.update(backups).set({ siteId }).where(eq(backups.id, backup.id)).run();
   ctx.info(`"${slug}" is back in the panel; bringing back its files and databases…`);
   return { siteId, backup, manifest };
 }
@@ -154,7 +157,7 @@ async function recoverSite(
     ctx.info(`Recovering "${site.slug}" from backup #${p.backupId} onto "${target.name}"…`);
     let state: RecoveryState = 'missing';
     if (!prepared) {
-      const reach = sameServer ? { answers: true, refusesKey: false } : await serverReach(s, fromServerId);
+      const reach = sameServer ? { answers: true, shutOut: null } : await serverReach(s, fromServerId);
       const now = await siteRecoveryState(s, site, { ...reach, exceptJobId: ctx.jobId });
       if (now.refusal) throw new Error(`${now.refusal} Nothing was changed.`);
       state = now.state;
@@ -195,7 +198,12 @@ async function recoverSite(
       backup = await s.offsite.fetchBackup(backup.id, checked.destinationId, ctx, { targetServerId: target.id });
     }
     const manifest = prepared ? prepared.manifest : await readManifestOn(target, backup.path);
-    if (manifest?.kind === 'external') {
+    // It lists the site's other databases, which no checksum covers: read as none, they would be
+    // left out and forgotten at the cutover.
+    if (!manifest) {
+      throw new Error(`Backup #${backup.id}'s manifest.json can't be read, so what the backup holds can't be told: pick another backup. Nothing was changed.`);
+    }
+    if (manifest.kind === 'external') {
       throw new Error('This is a backup of a site hosted elsewhere: it is restored by hand, from its download. Nothing was changed.');
     }
     const otherApp = otherAppRefusal(site, manifest);
@@ -602,7 +610,9 @@ async function handOverOnce(ctx: JobContext<unknown>, s: CoreServices, cleanup: 
   }
   // Where the site lives now, which a later move or recovery may have changed since this copy was parked.
   const ip = s.servers.rowById(forwardTo.serverId)?.publicIp || cleanup.targetIp;
-  await writeForwarding(ctx, s, forwardTo, old, ip);
+  // Not done until its visitors are forwarded: a write that fails leaves the handover pending, and it
+  // is queued again at the next start and every night (queueDueHandovers).
+  await writeForwarding(ctx, s, forwardTo, old, ip, { required: true });
   s.db
     .update(moveCleanups)
     .set({
@@ -641,12 +651,15 @@ async function recoveryImage(ctx: JobContext<unknown>, s: CoreServices, target: 
       ? 'The backup was taken on another image than the app runs now. It comes back on the one it runs, with the backup\'s files and databases. Restore the backup afterwards to go back to its image.'
       : 'The backup names no image: the app comes back on the one it runs.',
   );
-  if (now.source === 'registry' && now.reference && now.digest) {
-    const ref = pinned(now.reference, now.digest);
-    if (await target.docker.imageExists(ref)) return { ref, reference: now.reference, digest: now.digest, imageId: now.imageId, port: now.port };
+  if (now.source === 'registry' && now.digest) {
+    // By the reference it came by, as a move pulls it (apps.ts carryAppImage): the app's own may name
+    // another repository since, where that digest is not.
+    const reference = runningReference(s.db, now);
+    const ref = pinned(reference, now.digest);
+    if (await target.docker.imageExists(ref)) return { ref, reference, digest: now.digest, imageId: now.imageId, port: now.port };
     ctx.info(`Pulling the app's image, ${now.digest.slice(0, 19)}…, onto "${target.name}" by its digest…`);
-    const pulled = await pullPinned(target, now.reference, now.digest, pullAuthFor(now, now.reference), (line) => ctx.info(line));
-    return { ref: pulled.ref, reference: now.reference, digest: pulled.digest, imageId: pulled.imageId, port: now.port };
+    const pulled = await pullPinned(target, reference, now.digest, pullAuthFor(now, reference), (line) => ctx.info(line));
+    return { ref: pulled.ref, reference, digest: pulled.digest, imageId: pulled.imageId, port: now.port };
   }
   if (now.imageId && (await target.docker.imageExists(now.imageId))) return { ref: now.imageId, reference: '', digest: '', imageId: now.imageId, port: now.port };
   throw new Error(`The app's image was uploaded, and it is not on "${target.name}". Upload it again, then recover. Nothing was changed.`);

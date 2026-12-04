@@ -21,6 +21,7 @@ import { readMigrationFiles } from 'drizzle-orm/migrator';
 import { connectDb } from '../db/index.js';
 import { servers, settings } from '../db/schema.js';
 import { LOCAL_ENV_IP } from '../db/seed.js';
+import { RESTORED_FROM_SNAPSHOT } from '../db/restored.js';
 import {
   BACKUP_PROVIDERS,
   destinationProblems,
@@ -34,6 +35,7 @@ import {
 } from '../../shared/backupProviders.js';
 import type { DockerPort, RunResult } from '../services/docker.js';
 import { redactorFor } from '../services/offsite.js';
+import { backupRootProblem } from '../../shared/backupRoot.js';
 import { compareVersions } from '../services/updates.js';
 import { shellQuote } from '../servers/sshExec.js';
 import { confirm, type Prompter } from './prompt.js';
@@ -145,9 +147,10 @@ const HOSTNAME = /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:
 /**
  * What deploy/.env takes back from a snapshot, in the order setup.sh applies it, and what each
  * value must look like. These go into compose's interpolation, Traefik's router rules among it, so
- * a value that does not fit is left out: setup.sh then asks for it, or uses its default.
+ * a value that does not fit is left out: setup.sh then asks for it, or uses its default. A rule that
+ * is a function is also given the server's SRV_ROOT.
  */
-const ENV_RULES: [key: string, rule: RegExp][] = [
+const ENV_RULES: [key: string, rule: RegExp | ((value: string, srvRoot: string) => boolean)][] = [
   ['PANEL_DOMAIN', HOSTNAME],
   ['DEV_DOMAIN', HOSTNAME],
   ['ACME_EMAIL', /^[^\s@]+@[^\s@]+$/],
@@ -159,7 +162,9 @@ const ENV_RULES: [key: string, rule: RegExp][] = [
   ['SMTP_RELAYHOST', /^\S+$/],
   ['SMTP_USERNAME', /^.+$/],
   ['SMTP_PASSWORD', /^.+$/],
-  ['BACKUP_ROOT', /^\/(?!.*\.\.)[A-Za-z0-9._\-/]*$/],
+  // As Backups -> Storage takes a location: a folder with a space in its name is one. setup.sh writes
+  // such a value in quotes (provision/lib.sh wpl7_env_quote), and compose mounts it as it is.
+  ['BACKUP_ROOT', (value, srvRoot) => backupRootProblem(value, srvRoot) === null && value === value.trim()],
   ['HETZNER_API_KEY', /^[A-Za-z0-9._-]+$/],
   ['DO_AUTH_TOKEN', /^[A-Za-z0-9._-]+$/],
 ];
@@ -172,7 +177,7 @@ const CONTROL = /[\u0000-\u001f\u007f]/;
  * The deploy/.env values a snapshot gives setup.sh. A format 1 snapshot has no `env`, only the
  * panel's domain. Keys this does not know are ignored: a newer panel may write more.
  */
-export function envForSetup(manifest: SnapshotManifest): { values: Record<string, string>; dropped: string[] } {
+export function envForSetup(manifest: SnapshotManifest, srvRoot = '/srv'): { values: Record<string, string>; dropped: string[] } {
   const source: Record<string, string> = { ...manifest.env };
   if (!source.PANEL_DOMAIN && manifest.panelDomain) source.PANEL_DOMAIN = manifest.panelDomain;
   const values: Record<string, string> = {};
@@ -180,7 +185,7 @@ export function envForSetup(manifest: SnapshotManifest): { values: Record<string
   for (const [key, rule] of ENV_RULES) {
     const value = source[key];
     if (value === undefined || value === '') continue;
-    if (CONTROL.test(value) || !rule.test(value)) dropped.push(key);
+    if (CONTROL.test(value) || !(typeof rule === 'function' ? rule(value, srvRoot) : rule.test(value))) dropped.push(key);
     else values[key] = value;
   }
   return { values, dropped };
@@ -264,6 +269,23 @@ export function checkDatabase(file: string, migrationsFolder: string, made: { ve
           `Its database cannot go back a version. ${installHint(made.version)}`,
       );
     }
+  } finally {
+    sqlite.close();
+  }
+}
+
+/**
+ * Mark the restored database for the panel's first start on it (db/restored.ts): the jobs queued in
+ * it are canceled then, not run. `ts` names the snapshot, for the log.
+ */
+export function markRestored(file: string, ts: string | null): void {
+  const sqlite = new Database(file, { fileMustExist: true });
+  try {
+    connectDb(sqlite)
+      .insert(settings)
+      .values({ key: RESTORED_FROM_SNAPSHOT, value: JSON.stringify({ ts }), updatedAt: Date.now() })
+      .onConflictDoUpdate({ target: settings.key, set: { value: JSON.stringify({ ts }), updatedAt: Date.now() } })
+      .run();
   } finally {
     sqlite.close();
   }
@@ -552,8 +574,9 @@ async function askField(
         field.kind === 'textarea'
           ? await io.secretLines(`${label}: paste it, then press Enter. Nothing shows while you paste.${keep}`, PEM_END)
           : await io.secret(previousSecret ? `${label}, or Enter to keep the one typed before` : label);
-      if (answer.trim() === '' && previousSecret) return previousSecret;
-      if (answer.trim() !== '') return answer;
+      // Only an empty line means none: anything else is the secret, spaces and all.
+      if (answer === '' && previousSecret) return previousSecret;
+      if (answer !== '') return answer;
       if (!field.required) return '';
     }
   }
@@ -633,8 +656,9 @@ export async function promptDestination(io: Prompter, opts: { prefix?: string; p
     io.say('The passphrase and its salt, as the panel showed them when the destination was added.');
     let password = '';
     let salt = '';
-    while (password === '') password = (await io.secret('Passphrase')) || (previous?.crypt?.password ?? '');
-    while (salt === '') salt = (await io.secret('Salt')) || (previous?.crypt?.salt ?? '');
+    // Trimmed, as the panel trims them when they are given to it (OffsiteService adoptCryptKey).
+    while (password === '') password = (await io.secret('Passphrase')).trim() || (previous?.crypt?.password ?? '');
+    while (salt === '') salt = (await io.secret('Salt')).trim() || (previous?.crypt?.salt ?? '');
     crypt = { password, salt };
   }
   return { provider, config, secrets, crypt };
@@ -707,8 +731,11 @@ export async function restorePanel(req: RestoreRequest, deps: RestoreDeps): Prom
   await unpackDatabase(snapshot.db, prepared);
   checkDatabase(prepared, deps.migrationsFolder, { version: manifest?.panelVersion ?? null, running: deps.runningVersion });
   forgetOldMachine(prepared);
+  markRestored(prepared, snapshot.ts);
 
-  const { values, dropped } = manifest ? envForSetup(manifest) : { values: {}, dropped: [] };
+  // dbFile is <SRV_ROOT>/panel/panel.db.
+  const srvRoot = path.dirname(path.dirname(deps.dbFile));
+  const { values, dropped } = manifest ? envForSetup(manifest, srvRoot) : { values: {}, dropped: [] };
   if (dropped.length > 0) say(`Left out, as they do not look right: ${dropped.join(', ')}. setup.sh asks for these or uses its defaults.`);
   if (!manifest) say(`There is no ${SNAPSHOT_MANIFEST}, so setup.sh asks for the panel's domains as on a new install.`);
   if (req.envOut) {

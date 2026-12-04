@@ -739,6 +739,60 @@ export class OffsiteService {
     return { ok, failed, retrying, listed, verified };
   }
 
+  /**
+   * A copy whose backup's folder is gone from its server: a panel installed from its snapshot meets
+   * the night's uploads this way, as the old panel may have finished them after the snapshot was taken.
+   * Complete when what is at the copy's path is this backup's and passes Fetch back's checks on its own
+   * (remoteFetchable); BackupService.checkFiles then reads the backup as kept there only, once every
+   * copy of it is settled. Given up on when it is not whole there; asked again later when that could
+   * not be told.
+   */
+  private async settleFromDestination(
+    backup: BackupRow,
+    dest: BackupDestinationRow,
+    copy: BackupCopyRow,
+    names: string[] | null,
+    ctx: CopyLog,
+  ): Promise<false> {
+    const handle = this.servers.handleFor(backup.serverId);
+    const gone = `Backup #${backup.id}'s files are not on "${handle.name}" any more`;
+    if (names === null) throw new Error(`${gone}, and what is at "${dest.name}" could not be listed: it is asked again later`);
+    if (!names.includes('manifest.json') || !names.includes('sha256sums')) {
+      throw new NeedsLook(`${gone}, and "${dest.name}" has no whole copy of it: none can be made now.`, true);
+    }
+    // Its manifest.json names the site and the kind of backup: another backup at this path is not this one.
+    const remote = this.remoteFor(dest, backup, copy.remotePath);
+    let named: { slug?: unknown; type?: unknown } | null = null;
+    try {
+      const res = await this.rclone(handle, dest, ['cat', `${remote.target}/manifest.json`], {
+        timeoutMs: 10 * 60_000,
+        what: `manifest.json at ${dest.name}`,
+        tolerateFailure: true,
+      });
+      if (res.exitCode === 0) named = JSON.parse(res.stdout) as { slug?: unknown; type?: unknown };
+    } catch {
+      named = null;
+    }
+    if (named === null) throw new Error(`${gone}, and the manifest.json at "${dest.name}" could not be read: it is asked again later`);
+    if (named.slug !== backup.siteSlug || named.type !== backup.type) {
+      // Not this copy's path: nothing of it may ever be purged as this backup's (purgeCopies).
+      this.db.update(backupCopies).set({ startedAt: null, completedAt: null }).where(eq(backupCopies.id, copy.id)).run();
+      throw new NeedsLook(elsewhereMessage(backup.id, dest, copy.remotePath, 'manifest.json'));
+    }
+    const usable = await this.remoteFetchable(backup, dest, copy.remotePath, ctx);
+    if (usable === null) throw new Error(`${gone}. ${unsettledMessage(dest, 'whether Fetch back could use the copy there')}: it is asked again later`);
+    if (!usable) throw new NeedsLook(`${gone}, and its copy at "${dest.name}" is not whole - a file is missing there, or does not match its sha256sums -: none can be made now.`, true);
+    const now = Date.now();
+    this.db
+      .update(backupCopies)
+      .set({ status: 'complete', startedAt: copy.startedAt ?? now, completedAt: now, error: null, nextAttemptAt: null })
+      .where(eq(backupCopies.id, copy.id))
+      .run();
+    this.db.update(backupDestinations).set({ lastSuccessAt: now, lastError: null }).where(eq(backupDestinations.id, dest.id)).run();
+    ctx.info(`${gone}, and its copy at "${dest.name}" is whole: it is complete there.`);
+    return false;
+  }
+
   /** Upload one copy and compare it; true when compared as strictly as removing the files asks (verifyCopy). */
   private async uploadOne(
     backup: BackupRow,
@@ -764,6 +818,8 @@ export class OffsiteService {
     // back where rclone has no checksum: rclone skips an object of the right size - and time, where it
     // keeps one - as done. manifest.json, which nothing vouches for, is sent only where it is missing.
     const names = await this.listAt(handle, dest, remote.target);
+    // Nothing here to send, and nothing to compare with: what is at the copy's path settles it.
+    if ((await this.backup.folderGone(backup)) === true) return this.settleFromDestination(backup, dest, copy, names, ctx);
     const there =
       copy.startedAt !== null || copy.completedAt !== null || repairMarkerOf(copy) !== null || names === null || names.length > 0;
     if (there) {

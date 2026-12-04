@@ -40,7 +40,7 @@ import {
   OffsiteBadges,
   RestoreBackupDialog,
 } from '../components/backups/BackupParts';
-import { refusesPanelKey } from '../../../shared/servers';
+import { shutOut } from '../../../shared/servers';
 import { BackupSettingsSummary, SiteBackupSettings } from '../components/backups/SiteBackupSettings';
 import { WpAdminLoginButton } from '../components/WpAdminLoginButton';
 import { SiteLimitsCard } from '../components/SiteLimits';
@@ -272,7 +272,7 @@ function OverviewTab({ slug }: { slug: string }) {
   // refuses the panel's SSH key answers, and the site most likely still runs there.
   const siteServer = servers.data?.find((srv) => srv.id === s.serverId);
   const serverDown = s.containerState === 'unknown' && siteServer?.status === 'unreachable';
-  const keyRefused = serverDown && refusesPanelKey(siteServer?.lastError);
+  const out = serverDown ? shutOut(siteServer?.lastError) : null;
 
   const samples = history.data ?? [];
   const multiServer = meta.data?.multiServer ?? false;
@@ -310,11 +310,15 @@ function OverviewTab({ slug }: { slug: string }) {
           )}
         </div>
       )}
-      {serverDown && keyRefused && (
+      {serverDown && out && (
         <div className="rounded-xl border border-red-300 bg-red-50 p-4 text-sm text-red-800">
-          <div className="font-medium">Its server refuses the panel's SSH key</div>
+          <div className="font-medium">{out === 'key' ? "Its server refuses the panel's SSH key" : "Its server's SSH host key changed"}</div>
           <p className="mt-1">
-            The site most likely still runs on {s.serverName}. Add the panel's key there, as{' '}
+            {out === 'key' ? (
+              <>The site most likely still runs on {s.serverName}. Add the panel's key there, as </>
+            ) : (
+              <>The site may still run on {s.serverName}. Check it is the same machine, reinstalled, as </>
+            )}
             <Link to={`/servers/${s.serverId}`} className="underline">
               its page
             </Link>{' '}
@@ -322,7 +326,7 @@ function OverviewTab({ slug }: { slug: string }) {
           </p>
         </div>
       )}
-      {serverDown && !keyRefused && (
+      {serverDown && !out && (
         <div className="rounded-xl border border-red-300 bg-red-50 p-4 text-sm text-red-800">
           <div className="font-medium">Its server does not answer</div>
           <p className="mt-1">If {s.serverName} is gone, the site can come back from a backup on another server.</p>

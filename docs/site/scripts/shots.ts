@@ -154,9 +154,11 @@ const unreachableServer = (id: number) => async (page: Page) => {
                   note: b.note,
                   copies: b.copies.filter((c) => c.status === 'complete').map((c) => ({ destinationId: c.destinationId, name: c.destinationName })),
                   localServerId: b.filesPresent ? b.serverId : null,
+                  formerSite: false,
                 }))
                 .slice(0, 5),
               targets,
+              waiting: null,
             })),
           external: [],
           targets,

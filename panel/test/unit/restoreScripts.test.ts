@@ -68,6 +68,33 @@ describe('wpl7_env_set', () => {
   });
 });
 
+describe('wpl7_env_restored_and_dns', () => {
+  const apply = (restore: '0' | '1', provider: string, token: string) => {
+    const file = path.join(tmp(), '.env');
+    fs.writeFileSync(file, 'KEEP=as it was\n');
+    const res = shell('wpl7_env_restored_and_dns "$F" "$R" "$P" "$T"', {
+      F: file,
+      R: restore,
+      P: provider,
+      T: token,
+      RESTORED_HETZNER_API_KEY: 'the-old-token',
+      RESTORED_SMTP_PASSWORD: 'pa$word',
+      RESTORED_PANEL_DOMAIN: 'panel.example.com',
+    });
+    return { res, text: fs.readFileSync(file, 'utf8') };
+  };
+
+  it("writes the snapshot's values, then the token given to this run in place of the snapshot's", () => {
+    const given = apply('1', 'hetzner', 'a-rotated-token');
+    expect(given.res.stderr).toBe('');
+    expect(given.text).toBe('KEEP=as it was\nSMTP_PASSWORD="pa$$word"\nHETZNER_API_KEY=a-rotated-token\nDNS_PROVIDER=hetzner\n');
+    // No token given: the snapshot's stays.
+    expect(apply('1', 'hetzner', '').text).toBe('KEEP=as it was\nSMTP_PASSWORD="pa$$word"\nHETZNER_API_KEY=the-old-token\nDNS_PROVIDER=hetzner\n');
+    // Not a restore: nothing of a snapshot's.
+    expect(apply('0', 'digitalocean', 'tok').text).toBe('KEEP=as it was\nDNS_PROVIDER=digitalocean\nDO_AUTH_TOKEN=tok\n');
+  });
+});
+
 describe('wpl7_restore_env_read', () => {
   it('takes each known key as it is, runs nothing in it, and skips everything else', () => {
     const dir = tmp();

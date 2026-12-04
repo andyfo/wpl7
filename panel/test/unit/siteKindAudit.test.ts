@@ -141,6 +141,7 @@ const SITE_QUERY_REVIEW: Record<string, Record<string, Verdict>> = {
     serverRecoveryReport: both('its hosted sites by hostedSites(), and by externalSites() the ones hosted elsewhere it keeps backups for'),
     queueServerRecovery: both('its hosted sites by hostedSites(), and by externalSites() the ones hosted elsewhere it keeps backups for'),
     queueDeletedSiteRestore: both('a name is taken by a site of either kind'),
+    routesRefusal: both("where a route's other site is, by its name: an app routes only on a hosted site's hostname"),
   },
   'services/security.ts': {
     plan: hosted("s.status === 'running'"),
@@ -300,6 +301,7 @@ const SITE_APP_REVIEW: Record<string, Record<string, AppVerdict>> = {
     serverRecoveryReport: apps('a site of any app comes back from its backups'),
     queueServerRecovery: apps('a site of any app comes back from its backups'),
     queueDeletedSiteRestore: apps('a name is taken by a site of either app'),
+    routesRefusal: apps('a container app routes on the hostname of a site of any app'),
   },
   'services/quarantine.ts': { prune: ANY_SITE },
   'services/security.ts': {
@@ -518,6 +520,7 @@ const SITE_IMAGE_REVIEW: Record<string, Record<string, ImageVerdict>> = {
     serverRecoveryReport: images('a container app comes back too, with the image its backup names (backupImage)'),
     queueServerRecovery: images('a container app comes back too, with the image its backup names (backupImage)'),
     queueDeletedSiteRestore: images('a name is taken by a site of any app; a container app is refused once its manifest is read'),
+    routesRefusal: images('reads where a site is, never its image'),
   },
   'services/phpReleases.ts': {
     readSitePhp: siteImage('isContainerApp('),

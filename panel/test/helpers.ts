@@ -650,6 +650,7 @@ export class FakeDocker implements DockerPort {
     // Before `ephemeral`, which tests set to answer the transfers and the checks.
     if (/\bexec rclone lsf\b/.test(opts.cmd.join(' '))) return this.rcloneListing(opts);
     if (/\bexec rclone hashsum\b/.test(opts.cmd.join(' '))) return this.rcloneHashsum(opts);
+    if (/\bexec rclone cat\b/.test(opts.cmd.join(' '))) return this.rcloneCat(opts);
     if (this.ephemeral) return this.ephemeral(opts);
     if (opts.labels?.['wpl7.migration']) return this.migrationResult;
     return this.execQueue.shift() ?? this.execDefault;
@@ -664,6 +665,11 @@ export class FakeDocker implements DockerPort {
    * file listed there and matching, unless a test says otherwise. Whether the copy has a manifest.json
    * and a sha256sums at all is the listing's to say.
    */
+  /**
+   * What reading one file at an offsite destination answers (OffsiteService.settleFromDestination):
+   * nothing there, unless a test says otherwise.
+   */
+  rcloneCat: (opts: EphemeralOpts) => RunResult = () => ({ stdout: '', stderr: 'ERROR : error reading source: object not found', exitCode: 3 });
   rcloneHashsum: (opts: EphemeralOpts) => RunResult = () => ({
     stdout: '= db.sql.gz\n= files.tar.gz\n',
     stderr: 'NOTICE: S3 bucket b: 0 differences found\nNOTICE: S3 bucket b: 2 matching files',

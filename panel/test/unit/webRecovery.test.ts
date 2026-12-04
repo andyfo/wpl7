@@ -11,6 +11,7 @@ const backup = (id: number, patch: Partial<RecoveryBackupDto> = {}): RecoveryBac
   note: null,
   copies: [],
   localServerId: null,
+  formerSite: false,
   ...patch,
 });
 const names = (id: number) => ({ 1: 'local', 2: 'lost', 3: 'spare' })[id] ?? `server #${id}`;
@@ -28,6 +29,8 @@ describe('recovery dialogs', () => {
     expect(newestFor(list, 3)?.id).toBe(2);
     expect(newestFor(list, 2)?.id).toBe(1);
     expect(newestFor([backup(1, { localServerId: 2 })], 3)).toBeNull();
+    // One of a deleted site of the same name is only ever picked by hand.
+    expect(newestFor([backup(3, { copies: [{ destinationId: 5, name: 'bucket' }], formerSite: true }), ...list], 3)?.id).toBe(2);
   });
 
   it('brings a server back onto itself while it answers, else onto another one', () => {
@@ -55,6 +58,7 @@ describe('recovery dialogs', () => {
       refusal: null,
       backups: [backup(1, { copies: [{ destinationId: 5, name: 'bucket' }] })],
       targets: [{ id: 1, name: 'local', publicIp: '' }],
+      waiting: null,
       ...patch,
     });
     const local = { id: 1, name: 'local', publicIp: '' };
@@ -62,5 +66,8 @@ describe('recovery dialogs', () => {
     expect(recoveryLine(site({ refusal: 'It is being made.' }), local, names)).toEqual({ slug: 'shop', title: 'Shop', reason: 'It is being made.' });
     expect(recoveryLine(site({ backups: [backup(1, { localServerId: 2 })] }), local, names)).toMatchObject({ reason: 'No backup of it can reach local.' });
     expect(recoveryLine(site({ targets: [] }), local, names)).toMatchObject({ reason: "It can't come back on local." });
+    // A newer backup whose copy is still being settled: left out until then.
+    const waiting = recoveryLine(site({ waiting: { backupId: 7, createdAt: 1_800_000_000_000, destination: 'bucket' } }), local, names);
+    expect('reason' in waiting && waiting.reason).toMatch(/^Its backup of .+ still has its copy at bucket being made or checked\. It can come back from it once that is done\.$/);
   });
 });

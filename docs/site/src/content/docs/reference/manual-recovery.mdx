@@ -244,7 +244,8 @@ starts.
 By hand, install WPL7 with the old panel domain and dev domain, then restore `panel.db` as above.
 The mail hostname and the smarthost login are in the snapshot's `manifest.json`, under `env`. Then
 open the panel's own server under **Servers** and choose **Edit settings**. Check its **Public IP**,
-and switch on **Forget the pinned SSH host key**.
+and switch on **Forget the pinned SSH host key**. The jobs that were queued when the snapshot was
+taken run when the panel starts; `install.sh --restore` cancels them instead.
 
 ## Rebuild a site elsewhere
 

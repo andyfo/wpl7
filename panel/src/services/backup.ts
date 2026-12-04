@@ -560,6 +560,24 @@ export class BackupService {
   }
 
   /**
+   * Whether this backup's folder is gone from its server: not there, or holding neither its
+   * manifest.json nor its sha256sums, as Docker leaves a folder that was missing where something
+   * mounted it. A reinstalled disk, or a panel installed from its snapshot. Null when that could not be
+   * told, a backup root that is not there at all among it: an unmounted disk is no lost one.
+   */
+  async folderGone(backup: BackupRow): Promise<boolean | null> {
+    try {
+      const h = this.handleForBackup(backup);
+      if (!(await h.files.exists(this.rootOf(backup)))) return null;
+      const dir = this.backupDir(backup);
+      if (!(await h.files.exists(dir))) return true;
+      return !(await h.files.exists(path.join(dir, 'manifest.json'))) && !(await h.files.exists(path.join(dir, 'sha256sums')));
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Whether a copy of this backup's files, as they are on its server, is one Fetch back could use: its
    * manifest.json is there, and filesVouchedFor vouches for the rest - sha256sums there, and every file
    * it lists there and matching. Copied whole, they make a copy that passes Fetch back's checks

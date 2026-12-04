@@ -156,13 +156,15 @@ before. It then writes `/srv/panel/panel.db` with mode `0600`, and `setup.sh` re
 |---|---|
 | The panel's database, with its accounts, settings, sites, servers, destinations and DKIM keys | The snapshot |
 | `PANEL_DOMAIN`, `DEV_DOMAIN`, `ACME_EMAIL`, `DNS_PROVIDER`, `MAIL_HOSTNAME` | The snapshot, unless a flag of this run gives one |
-| `TLS_MODE`, `ACME_RESOLVER`, `SMTP_RELAYHOST`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `BACKUP_ROOT`, `HETZNER_API_KEY`, `DO_AUTH_TOKEN` | The snapshot |
+| `TLS_MODE`, `ACME_RESOLVER`, `SMTP_RELAYHOST`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `BACKUP_ROOT` | The snapshot |
+| `HETZNER_API_KEY`, `DO_AUTH_TOKEN` | The snapshot, unless `--dns-token-stdin` gives one |
 | `WPL7_CHANNEL` | The release `install.sh` installs. In a checkout, the snapshot |
 | `MARIADB_ROOT_PASSWORD`, `PANEL_SESSION_SECRET` | Generated new |
 | `SERVER_PUBLIC_IP` | Detected on this server, as on every install |
 | The panel's SSH key | Generated new. A snapshot never holds it |
 | The SSH host key the panel pinned for its own server | Cleared, so the panel pins this server's key when it first connects |
 | The public IP of the panel's own server | Cleared, so the panel takes `SERVER_PUBLIC_IP` when it first starts |
+| Jobs queued in the snapshot | Canceled when the panel first starts, not run: the old panel ran them, or canceled them, after the snapshot |
 
 A snapshot without `manifest.json` gives the database only, and `setup.sh` asks for the domains
 as on a new install. One made before 0.6.0 gives the panel's domain, and none of the other values

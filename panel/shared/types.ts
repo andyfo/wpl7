@@ -1384,6 +1384,11 @@ export interface RecoveryBackupDto {
   copies: { destinationId: number; name: string }[];
   /** The server whose disk holds its files, when the panel knows them there. */
   localServerId: number | null;
+  /**
+   * Taken of another site of this name, deleted since: never picked for it unasked. A slug is free
+   * again once its site is deleted, and its backups keep it.
+   */
+  formerSite: boolean;
 }
 
 export interface RecoveryTargetDto {
@@ -1405,6 +1410,12 @@ export interface SiteRecoveryDto {
   backups: RecoveryBackupDto[];
   /** Servers it can come back on: ok ones, its own only while it is `missing` there. */
   targets: RecoveryTargetDto[];
+  /**
+   * A newer backup than any it can come back from, whose files are gone from its server and whose
+   * offsite copy is still being made or checked, as after an install from a snapshot. Recover sites
+   * leaves the site out until it is settled; picked by hand, an older one goes.
+   */
+  waiting: { backupId: number; createdAt: number; destination: string } | null;
 }
 
 /** `GET /api/servers/:id/recovery`. */
