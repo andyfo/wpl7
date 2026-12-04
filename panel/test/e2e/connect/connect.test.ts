@@ -4,7 +4,7 @@
  * jobs and API. What the panel reads is compared with what WP-CLI says; what it changes is checked
  * on the site; its backup is restored by hand into a fresh WordPress, as the docs tell people to.
  *
- * Opt-in: needs Docker (the images and wordpress:cli for WP-CLI). Run it when the plugin, the
+ * Opt-in: needs Docker (the images, and wordpress:cli-2.12 for WP-CLI). Run it when the plugin, the
  * protocol (docs/internal/connect-protocol.md) or the panel's side of it changes:
  *
  *   WPL7_CONNECT_E2E=1 npx vitest run test/e2e/connect
@@ -95,13 +95,18 @@ async function until(what: string, check: () => boolean | Promise<boolean>, time
   throw new Error(`Timed out waiting for ${what}`);
 }
 
-/** WP-CLI, from the wordpress:cli image: the same phar runs on every PHP the cases have. */
+/**
+ * WP-CLI 2.12, from the wordpress:cli image: the same phar runs on every PHP the cases have. WP-CLI 3
+ * needs PHP 7.2.24, and the oldest case runs 7.1 (docs/internal/watchlist.md).
+ */
+const WP_CLI_IMAGE = 'wordpress:cli-2.12';
+
 async function wpCliPhar(): Promise<string> {
   // Kept for the next run: outside the run's own temp folder (test/globalSetup.ts).
-  const file = path.join(process.env.WPL7_TEST_CACHE ?? os.tmpdir(), 'wpl7-connect-e2e-wp-cli.phar');
+  const file = path.join(process.env.WPL7_TEST_CACHE ?? os.tmpdir(), 'wpl7-connect-e2e-wp-cli-2.12.phar');
   if (fs.existsSync(file)) return file;
   const name = `${RUN}-cli`;
-  await docker(['create', '--name', name, 'wordpress:cli']);
+  await docker(['create', '--name', name, WP_CLI_IMAGE]);
   try {
     await docker(['cp', `${name}:/usr/local/bin/wp`, file]);
   } finally {
@@ -364,6 +369,16 @@ describe.skipIf(!ENABLED).each(cases)('a site on $wp with $db, through WPL7 Conn
   const api = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, payload?: unknown) =>
     app.inject({ method, url, headers, ...(payload !== undefined ? { payload: payload as Record<string, unknown> } : {}) });
   const site = () => w.db.select().from(sites).where(eq(sites.slug, 'shop')).get()!;
+  /** Check again on the plugin's page, as the admin presses it: the error it leaves for the page, or false. */
+  const checkAgain = async () => {
+    const code = [
+      '$_REQUEST["_wpnonce"] = wp_create_nonce("wpl7_connect_check");',
+      'add_filter("wp_redirect", function () { echo wp_json_encode(get_transient("wpl7_connect_flash_" . get_current_user_id())); exit; });',
+      'WPL7_Connect_Admin::handle_check();',
+    ].join(' ');
+    const out = (await wp(['eval', code, '--user=admin'])).stdout;
+    return JSON.parse(out.trim().split('\n').at(-1)!) as string | false;
+  };
   const pluginVersion = async (slug: string) => (await wp(['plugin', 'get', slug, '--field=version'])).stdout.trim();
   const isActive = async (slug: string) => (await wp(['plugin', 'is-active', slug], { allowFail: true })).status === 0;
   /** A zip of one plugin file in the panel's catalog, by its folder; its catalog id. */
@@ -483,6 +498,10 @@ describe.skipIf(!ENABLED).each(cases)('a site on $wp with $db, through WPL7 Conn
     expect(dto.report).toMatchObject({ home: `http://${HOST}`, tablePrefix: 'shp_', title: 'Example Shop', loader: true, fsMethod: 'direct', fileMods: true });
     expect(dto.report!.admins.map((a) => a.login)).toEqual(['admin']);
     expect(dto.blockedReason).toBeNull();
+    // Check again while the site waits to be added sends the report again.
+    await wp(['option', 'delete', 'wpl7_connect_enrolled']);
+    expect(await checkAgain()).toBe(false);
+    expect(JSON.parse((await wp(['option', 'get', 'wpl7_connect_enrolled', '--format=json'])).stdout)).toHaveProperty('panel_version');
 
     const check = await api('POST', `/api/connections/${connectionId}/check`);
     expect(check.statusCode, check.body).toBe(200);
@@ -495,6 +514,8 @@ describe.skipIf(!ENABLED).each(cases)('a site on $wp with $db, through WPL7 Conn
     // The backups are the backup test's.
     await api('POST', `/api/jobs/${jobs[1]!.id}/cancel`);
     expect((await wp(['option', 'get', 'wpl7_connect_state'])).stdout.trim()).toBe('connected');
+    // Check again on a page opened before the site was added: the token is gone, and no error shows.
+    expect(await checkAgain()).toBe(false);
   }, 20 * 60_000);
 
   it('reads the plugins and themes as WP-CLI lists them', async () => {
@@ -724,6 +745,8 @@ describe.skipIf(!ENABLED).each(cases)('a site on $wp with $db, through WPL7 Conn
     expect(res.statusCode, res.body).toBe(200);
     expect(site().status).toBe('disconnected');
     expect((await wp(['option', 'get', 'wpl7_connect_state'])).stdout.trim()).toBe('disconnected');
+    // And on a page opened before the disconnect.
+    expect(await checkAgain()).toBe(false);
     const client = new ConnectClient({
       connectionId: conn.id,
       privateKey: conn.privateKey!,

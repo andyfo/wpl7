@@ -153,12 +153,14 @@ address on this machine or a private network.
 the first `home` it sees and refuses another. The plugin calls it only from its admin page,
 Settings > WPL7 Connect, which activation takes the administrator to (not from WP-CLI, not in a
 bulk activation). The page enrolls on its own when the plugin has a code and is `bound`, at most
-once a minute, and on **Connect** and **Check again**.
+once a minute, and on **Connect** and **Check again** while it is `bound` or `enrolled`. A page
+opened before the site was added, or disconnected, still has the button, and the token is gone by
+then: the button then only shows the page again (from plugin version 1.0.3).
 
 On 200 the plugin stores the connection id from the answer, which must be a JSON integer and
 replaces the one `connection.php` gave, and moves to `enrolled`. A 410 moves it
-to `disconnected` and forgets the token and the key. Any other failure keeps it `bound`, with the
-reason on the page.
+to `disconnected` and forgets the token and the key. Any other failure leaves the state as it
+was, with the reason on the page.
 
 ## 5. The report
 
