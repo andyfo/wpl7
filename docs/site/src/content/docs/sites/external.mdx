@@ -103,7 +103,8 @@ them as every backup is packed. Each backup after the first copies only what cha
 - Only `help` and the commands that a plugin
   [registered with WPL7 Connect](/docs/integrations/connect-commands/) run. WP-CLI's other commands
   do not.
-- WP Godmode does not register its command yet, so its chats cannot be reached on these sites.
+- WP Godmode needs version 2.0.3 or later on these sites. Earlier versions do not register
+  `godmode` with WPL7 Connect.
 - A rollback needs a writable `wp-content/mu-plugins`. WordPress core updates are not rolled back.
 - A host where WordPress cannot write its own files needs its FTP details in `wp-config.php` for
   updates.
