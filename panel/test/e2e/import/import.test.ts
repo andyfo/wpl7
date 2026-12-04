@@ -31,6 +31,7 @@ import { loadConfig } from '../../../src/config.js';
 import { jobs } from '../../../src/db/schema.js';
 import { hostExec } from '../../../src/lib/exec.js';
 import type { PullResponse, PullTransport } from '../../../src/services/importPull.js';
+import { IMPORT_SKIPS } from '../../../src/services/imports.js';
 import { sitePaths } from '../../../src/services/siteSpec.js';
 import type { ImportRunBody } from '../../../shared/schemas.js';
 import { makeApp, makeWorld, type TestWorld } from '../../helpers.js';
@@ -42,7 +43,8 @@ const RUN = `wpl7-e2e-${process.pid}`;
 const HOST = 'willow-pediatrics.example';
 const ADMIN_PASSWORD = 'e2e-Admin-Password-1';
 const MIB = 1024 * 1024;
-const WP_CLI = 'https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar';
+/** WP-CLI 2.12: WP-CLI 3 needs PHP 7.2.24, and the oldest cases run 7.1 (docs/internal/watchlist.md). */
+const WP_CLI = 'https://github.com/wp-cli/wp-cli/releases/download/v2.12.0/wp-cli-2.12.0.phar';
 
 interface Case {
   name: string;
@@ -249,7 +251,7 @@ describe.skipIf(!ENABLED).each(cases)('importing from $wp on $db', (c) => {
     await until('WordPress', async () => (await request(port, 'GET', '/wp-admin/install.php').catch(() => ({ status: 0 }))).status === 200);
 
     // Kept for the next run: outside the run's own temp folder (test/globalSetup.ts).
-    const cli = path.join(process.env.WPL7_TEST_CACHE ?? os.tmpdir(), 'wpl7-import-e2e-wp-cli.phar');
+    const cli = path.join(process.env.WPL7_TEST_CACHE ?? os.tmpdir(), 'wpl7-import-e2e-wp-cli-2.12.0.phar');
     if (!fs.existsSync(cli)) fs.writeFileSync(cli, Buffer.from(await (await fetch(WP_CLI)).arrayBuffer()));
     await docker(['cp', cli, `${names.wp}:/usr/local/bin/wp`]);
     await docker(['exec', names.wp, 'chmod', '755', '/usr/local/bin/wp']);
@@ -358,7 +360,8 @@ describe.skipIf(!ENABLED).each(cases)('importing from $wp on $db', (c) => {
     const missing: string[] = [];
     const differ: string[] = [];
     for (const [rel, e] of before) {
-      if (leftOutByPlugin(rel)) {
+      // Left out by the plugin, or by the panel.
+      if (leftOutByPlugin(rel) || IMPORT_SKIPS.includes(rel)) {
         if (rel !== 'wp-config.php') expect(after.has(rel), rel).toBe(false);
         continue;
       }

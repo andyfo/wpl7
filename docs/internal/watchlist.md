@@ -37,7 +37,7 @@ for a reason; remove one once there is nothing left to watch.
 | [PHP-FPM: the status line, and a header with no colon](#php-fpm-the-status-line-and-a-header-with-no-colon) | Low | 2026-11-01 09:08 UTC | `sapi_cgi_send_headers` on master still sends the stored status line first |
 | [Download Monitor and Complianz, as the page cache's design relies on them](#download-monitor-and-complianz-as-the-page-caches-design-relies-on-them) | Low | 2026-11-01 09:08 UTC | Download Monitor 5.3.6 and Complianz 7.5.6 as relied on; Cookiebot 4.7.5 reads its cookie in PHP |
 | [Cloudflare's request headers](#cloudflares-request-headers) | Low | 2026-11-01 09:08 UTC | Default and visitor location headers are on the list; `CF-Worker`, `CF-Connecting-O2O` and two managed transforms' are not |
-| [Docker: the firewall backend](#docker-the-firewall-backend) | Medium | 2026-12-04 10:42 UTC | Docker 29.10.1: nftables backend still experimental, iptables the default |
+| [Docker: the firewall backend](#docker-the-firewall-backend) | Medium | 2026-12-03 17:11 UTC | Docker 29.10.1: nftables backend still experimental, iptables the default; Docker's port rules still hook after -310 |
 | [Docker: the build cache and image names, as the nightly clean-up reads them](#docker-the-build-cache-and-image-names-as-the-nightly-clean-up-reads-them) | Medium | 2026-11-28 18:22 UTC | Docker 29.10.1: both prune parameters trim, oldest first; `all` would still remove shared layers first; GC policy and image listing unchanged |
 | [Docker: a CPU cap stays on a running container](#docker-a-cpu-cap-stays-on-a-running-container) | Low | 2026-10-19 16:22 UTC | Open upstream; worked around by a new container |
 | [Docker: a signal counts as stopping a container by hand](#docker-a-signal-counts-as-stopping-a-container-by-hand) | Medium | 2026-12-01 08:48 UTC | Unchanged up to Docker 29.10.1: any signal still sets the flag. 29.10.1 fixes `docker-default` denying signals inside a container on Ubuntu hosts that stack its profile, which the reload from inside needs |
@@ -49,9 +49,9 @@ for a reason; remove one once there is nothing left to watch.
 | [Traefik's image: busybox wget, tar and unzip](#traefiks-image-busybox-wget-tar-and-unzip) | Medium | 2026-11-14 20:51 UTC | traefik:v3.7 (3.7.19): all three answer as the way in and the mount unpacker use them |
 | [Docker: a container whose image a build deleted](#docker-a-container-whose-image-a-build-deleted) | Low | 2026-11-03 09:08 UTC | Docker 29.9.2: a build deletes the image on the containerd store, and keeps it on overlay2; the container still stops, renames and starts |
 | [boky/postfix: how the relay picks its hostname](#bokypostfix-how-the-relay-picks-its-hostname) | Medium | 2026-11-08 17:26 UTC | `latest` is v5.2.1; hostname logic as relied on; rspamd idle without keys |
-| [wordpress.org's checksum lists](#wordpressorgs-checksum-lists) | Medium | 2026-12-04 10:40 UTC | Both answer as expected for WordPress 7.1.5 and Akismet 5.7.2; the panel was not looked at for failed fetches |
-| [Search engines' crawler host names](#search-engines-crawler-host-names) | Medium | 2026-12-04 10:41 UTC | All six as listed; 158 of the 384 geo-crawl addresses in Google's list have Google Cloud names, down from 174 |
-| [AI assistants' address lists](#ai-assistants-address-lists) | Medium | 2026-12-04 10:43 UTC | All 13 lists pass, 1,221 ranges once merged (1,097 before): OpenAI's grew; `aiRanges.ts` refreshed. Anthropic's hosted browsers (Claude-Agent) publish only in a SAIL draft file, not taken |
+| [wordpress.org's checksum lists](#wordpressorgs-checksum-lists) | Medium | 2026-12-03 16:53 UTC | Both answer as expected for WordPress 7.1.5 and Akismet 5.7.2; no panel's scans looked at in this check |
+| [Search engines' crawler host names](#search-engines-crawler-host-names) | Medium | 2026-12-03 16:53 UTC | All six as listed; Google's page changed one example (2026-11-23); 158 of the 384 geo-crawl addresses in Google's list have Google Cloud names |
+| [AI assistants' address lists](#ai-assistants-address-lists) | Medium | 2026-12-03 16:52 UTC | All 13 lists pass, 1,222 ranges merged. New: Anthropic's `Claude-Agent` publishes 10 addresses in a TOML file (`/.well-known/sail`) the panel does not read |
 | [Traefik: the Cloudflare token from a file](#traefik-the-cloudflare-token-from-a-file) | Medium | 2026-11-08 17:27 UTC | lego v5.6.0 reads the file; Traefik keeps the client |
 | [Cloudflare: API tokens as the panel takes them](#cloudflare-api-tokens-as-the-panel-takes-them) | Medium | 2026-11-08 17:28 UTC | Formats and permissions as validated; new `cfoat_` (Wrangler OAuth, expiring) not refused |
 | [Cloudflare's and Jetpack's address lists](#cloudflares-and-jetpacks-address-lists) | Low | 2026-09-30 07:23 UTC | All three answer |
@@ -73,14 +73,13 @@ for a reason; remove one once there is nothing left to watch.
 | [WordPress's default From address](#wordpresss-default-from-address) | Medium | 2026-11-13 13:00 UTC | `wordpress@` and the home URL's host without `www.`, on 7.1.4, trunk and 7.2 Beta 5 |
 | [msmtp: one envelope sender, as `wpl7-sendmail` relies on it](#msmtp-one-envelope-sender-as-wpl7-sendmail-relies-on-it) | Low | 2026-11-11 23:04 UTC | msmtp 1.8.28 in the image, 1.8.34 upstream; nothing since changes the four behaviours; the engine mail tests pass |
 | [sodium_compat for PHP 7.0 in CI](#sodium_compat-for-php-70-in-ci) | Low | 2026-10-09 15:55 UTC | 1.24.2 is the newest 1.x and takes PHP 7; 2.x needs 8.1 |
+| [WP-CLI 2.12 in the plugins' Docker tests](#wp-cli-212-in-the-plugins-docker-tests) | Low | 2026-12-03 17:25 UTC | 2.12.0 is the last 2.x; WP-CLI 3 needs PHP 7.2.24, and the oldest cases run 7.1 |
 | [GNU tar: its words for a file that changes while it is read](#gnu-tar-its-words-for-a-file-that-changes-while-it-is-read) | Low | 2026-11-25 10:47 UTC | 1.35 on Ubuntu 24.04 and 26.04: exit 1 and three messages for a file changed, removed or shorter while read; exit 2 for one it cannot read |
 | [The MariaDB image's bash and client, as the database browser and imports rely on them](#the-mariadb-images-bash-and-client-as-the-database-browser-and-imports-rely-on-them) | Medium | 2026-11-19 08:16 UTC | `mariadb:11.4` (11.4.13 on Ubuntu 24.04, rebuilt 2026-11-11) has bash 5.2 with `/dev/tcp`, and its client refuses a dump's commands; the engine test passes |
 | [Adminer: the pinned build and its advisories](#adminer-the-pinned-build-and-its-advisories) | High | 2026-12-01 14:55 UTC | 6.3.1 is still the latest, pinned as `6.3.1-wpl7.1`; no new advisory; its base is still PHP 8.4.28 |
 | [wordpress.org's directory, as the panel's closed flag reads it](#wordpressorgs-directory-as-the-panels-closed-flag-reads-it) | Medium | 2026-11-19 11:43 UTC | The feed still calls `bbpress` and `bbpress-private-replies` closed and misses `captcha`; the directory answers as `wporgListing` reads them |
-| [Google's crawler address lists](#googles-crawler-address-lists) | Medium | 2026-12-04 10:40 UTC | Both answer: 589 prefixes, none wider than a /27 or a /64 |
+| [Google's crawler address lists](#googles-crawler-address-lists) | Medium | 2026-12-03 16:52 UTC | Both answer: 589 prefixes, none wider than a /27 or a /64; Google's page names no new list |
 | [ssh2: how a channel closes, as the panel's SSH channels rely on it](#ssh2-how-a-channel-closes-as-the-panels-ssh-channels-rely-on-it) | Low | 2026-11-15 10:57 UTC | 1.17.0 is the latest; channels half-open by default, `destroy()` never marks one destroyed, `'close'` waits for `'end'` or an unreadable stream |
-| [rclone: what install.sh --restore reads from it](#rclone-what-installsh---restore-reads-from-it) | Medium | 2026-11-21 10:15 UTC | `rclone/rclone:1.71` (v1.71.2): `lsf -R --files-only` lists the snapshots, exit 3 is a missing folder, crypt reads back with the pair; the engine test passes |
-| [Docker Compose: a quoted value in deploy/.env](#docker-compose-a-quoted-value-in-deployenv) | Medium | 2026-11-21 20:15 UTC | Compose v5.8.0, the newest, and v2.35.1: all 30 test values reach a container as `wpl7_env_set` was given them; the engine test passes |
 | [ssh2: ed25519 keys from its own generator](#ssh2-ed25519-keys-from-its-own-generator) | Low | 2026-11-24 14:29 UTC | Open upstream since 2024, fix #1515 waiting for review; 1.17.0 cuts 1 key in 256 short; the panel does not use it |
 | [Duplicator's package format, as New site reads it](#duplicators-package-format-as-new-site-reads-it) | Medium | 2026-11-25 10:03 UTC | Lite 5.2.0 is the latest; the plugin's own records as its installer leaves them, the same from 5.0.0 to 5.2.0 and in 1.5.17; on real WordPress, the first login after a 5.2.0 and a 1.5.11 package ends on Duplicator's own message |
 | [MariaDB: MySQL 8's collations](#mariadb-mysql-8s-collations) | Medium | 2026-11-24 08:46 UTC | 11.4.13 has MySQL 8.0's 44 `0900` collations, with the weights of the `uca1400` `nopad` ones they are mapped to; 11.4.4 has only the latter |
@@ -91,6 +90,8 @@ for a reason; remove one once there is nothing left to watch.
 | [rclone: its words for a failed connection, as the connection test reads them](#rclone-its-words-for-a-failed-connection-as-the-connection-test-reads-them) | Low | 2026-12-01 08:48 UTC | rclone 1.71.2: every message the test explains is worded as expected; `lsd` exits 3 for a missing directory or bucket; the engine test passes |
 | [Vitest: a stopped run and the global setup's teardown](#vitest-a-stopped-run-and-the-global-setups-teardown) | Low | 2026-11-26 13:47 UTC | 5.0.3 and 5.1.2, the latest: Ctrl-C and SIGTERM end `vitest run` with `process.exit()`, which skips the teardown; the `exit` hook deletes the run's temp folder |
 | [rclone: which destinations keep checksums, as a backup leaving the server relies on it](#rclone-which-destinations-keep-checksums-as-a-backup-leaving-the-server-relies-on-it) | Medium | 2026-11-29 20:16 UTC | rclone 1.76.0's docs: FTP keeps none; WebDAV keeps SHA1 and MD5 for Fastmail, ownCloud and Nextcloud only. In 1.71.0 and 1.76.0, `check` sums up "%d hashes could not be checked" and exits 0 for them |
+| [rclone: what install.sh --restore reads from it](#rclone-what-installsh---restore-reads-from-it) | Medium | 2026-11-21 10:15 UTC | `rclone/rclone:1.71` (v1.71.2): `lsf -R --files-only` lists the snapshots, exit 3 is a missing folder, crypt reads back with the pair; the engine test passes |
+| [Docker Compose: a quoted value in deploy/.env](#docker-compose-a-quoted-value-in-deployenv) | Medium | 2026-11-21 20:15 UTC | Compose v5.8.0, the newest, and v2.35.1: all 30 test values reach a container as `wpl7_env_set` was given them; the engine test passes |
 
 ## Traefik: an idle visitor's rate limit refills
 
@@ -584,13 +585,16 @@ for a reason; remove one once there is nothing left to watch.
 ## Docker: the firewall backend
 
 - **Priority:** Medium
-- **Last checked:** 2026-12-04 10:42 UTC. Docker Engine 29.10.1 (2026-11-24) is the latest, after
-  29.9.3 and 29.10.0. None of their notes changes the default backend or moves port forwarding:
-  29.9.3 fixes Swarm overlay encryption after firewalld flushes Docker's rules, and 29.10.0 lets an
-  engine on the nftables backend join a Swarm (experimental) and batches its nftables updates. The
-  nftables backend is still experimental. `selectFirewallBackend` in moby's
-  `daemon/libnetwork/firewall_linux.go` on `master`, unchanged since 2026-08-07, turns it on only
-  when `firewall-backend` is `nftables`, so the default is iptables (iptables-nft on Ubuntu).
+- **Last checked:** 2026-12-03 17:11 UTC. Docker Engine 29.10.1 (2026-11-24) is the latest, after
+  29.9.3 and 29.10.0; no newer release or pre-release is out. None of their notes changes the
+  default backend or moves port forwarding: their networking fixes are for Swarm, overlay
+  networks, firewalld and the nftables backend, whose port-publishing updates 29.10.0 batches. The
+  [nftables backend](https://docs.docker.com/engine/network/firewall-nftables/) is still marked
+  experimental. `selectFirewallBackend` in moby's `daemon/libnetwork/firewall_linux.go` is the same
+  at v29.10.1 and on `master`, unchanged since 2026-08-07: it turns nftables on only when
+  `firewall-backend` is `nftables`, so the default is iptables (iptables-nft on Ubuntu). The
+  nftables backend's port rules still hook `prerouting` at -300 (`raw-PREROUTING`) and -100
+  (`nat-PREROUTING`), from v29.9.2 to `master`: after -310.
 - **The problem:** blocked addresses are dropped by a table of our own, `inet wpl7`, hooked at
   `prerouting` priority -310, before Docker forwards the published ports (docs/security.md).
   This was tested on 2026-09-29 only with the iptables backend. That run used an Ubuntu 26.04
@@ -897,15 +901,16 @@ for a reason; remove one once there is nothing left to watch.
 ## wordpress.org's checksum lists
 
 - **Priority:** Medium
-- **Last checked:** 2026-12-04 10:40 UTC. Both answered 200 in the shape the panel reads, for the
+- **Last checked:** 2026-12-03 16:53 UTC. Both answered 200 in the shape the panel reads, for the
   latest WordPress and Akismet:
   - `https://api.wordpress.org/core/checksums/1.0/?version=7.1.5&locale=en_US` gives an md5 for
     each of 3,783 files (3,873 for `de_DE`).
   - `https://downloads.wordpress.org/plugin-checksums/akismet/5.7.2.json` gives an md5 and a
-    sha256 for each of 47 files.
-  - Nothing published still reads as none: a plugin version with no list answers 404, and a core
-    version that does not exist `{"checksums":false}`.
-  - No panel's scans were looked at for "could not be fetched" at this check.
+    sha256 for each of 47 files; 5.7.2 is still Akismet's latest.
+  - Nothing published still reads as none: a plugin version with no list (Akismet 5.7.99)
+    answers 404, and a core version that does not exist (7.1.99) `{"checksums":false}`.
+  - No panel was looked at in this check: no scan was read for checksums that could not be
+    fetched, or for being incomplete.
 - **The problem:** malware scans hold WordPress and directory plugins to these lists
   (`panel/src/services/integrityManifests.ts`), and neither is a documented, versioned API.
 - **Check:** fetch both. In the panel, look for scans that say "wordpress.org's checksums could
@@ -916,20 +921,25 @@ for a reason; remove one once there is nothing left to watch.
 ## Search engines' crawler host names
 
 - **Priority:** Medium
-- **Last checked:** 2026-12-04 10:41 UTC.
+- **Last checked:** 2026-12-03 16:53 UTC. Google's
   [Verify Google requests](https://developers.google.com/crawling/docs/crawlers-fetchers/verify-google-requests)
-  shows no date now. It lists `googlebot.com` for its common crawlers (`crawl-…`, and
-  `geo-crawl-….geo.googlebot.com`), `google.com` for the special-case ones
-  (`rate-limited-proxy-…`), and `googleusercontent.com` and `google-proxy-….google.com` for its
-  user-triggered fetchers. These resolved, and pointed back: `crawl-66-249-66-1.googlebot.com` (and
-  an IPv6 one), `geo-crawl-34-101-50-145.geo.googlebot.com`,
-  `rate-limited-proxy-66-249-90-77.google.com`, `msnbot-157-55-39-1.search.msn.com`,
-  `17-241-208-161.applebot.apple.com`, `5-255-231-1.spider.yandex.com`,
-  `baiduspider-220-181-108-100.crawl.baidu.com` and `petalbot-114-119-132-10.petalsearch.com`. Not
-  every address in Google's `common-crawlers.json` has a Googlebot name: of the 384 in its 23
-  geo-crawl prefixes, 158 answer to `<ip>.bc.googleusercontent.com` (174 on 2026-11-03), all of
-  `34.22.85.0/27` among them. The page's own example, `35.247.243.240`, now has a Googlebot name. A
-  Googlebot crawl from one of the others is not verified here.
+  was last updated 2026-11-23, and the old address still redirects there. Against the Wayback
+  Machine's copy of 2026-11-18, one example changed, in the sentence on Google's general address
+  list (Apps Scripts became Dialogflow webhooks). Its table is as before: `googlebot.com` for the
+  common crawlers (`crawl-…`, and `geo-crawl-….geo.googlebot.com`), `google.com` for the
+  special-case ones (`rate-limited-proxy-…`), and `….gae.googleusercontent.com` and
+  `google-proxy-….google.com` for the user-triggered fetchers. These resolved, and pointed back:
+  `crawl-66-249-66-1.googlebot.com` (and an IPv6 one), `geo-crawl-34-101-50-145.geo.googlebot.com`,
+  `rate-limited-proxy-66-249-90-77.google.com`, `msnbot-157-55-39-1.search.msn.com` (from
+  `bingbot.json`), `17-241-208-161.applebot.apple.com` (from Apple's `applebot.json`),
+  `5-255-231-1.spider.yandex.com`, `baiduspider-220-181-108-100.crawl.baidu.com` and
+  `petalbot-114-119-132-10.petalsearch.com`. No domain in `CRAWLERS` was found out of date:
+  Yandex's page still names `yandex.ru`, `yandex.net` and `yandex.com`; Baidu's own page was not
+  found, so `crawl.baidu.jp` was not confirmed. Not every address in Google's
+  `common-crawlers.json` has a Googlebot name: of the 384 in its 23 geo-crawl prefixes, 158 answer
+  to `<ip>.bc.googleusercontent.com` (174 on 2026-11-03): six in each /28 but `34.64.82.64/28`,
+  and all of `34.22.85.0/27`. The page's own example, `35.247.243.240`, now has a Googlebot name.
+  A Googlebot crawl from one of the others is not verified here.
 - **The problem:** attack detection never blocks a crawler it verified: reverse DNS under the
   engine's domain, confirmed forward (`CRAWLERS` in `panel/src/lib/crawlerVerify.ts`). A domain
   anyone can get a name under is a way past detection. Every Google Cloud machine answers to
@@ -945,22 +955,23 @@ for a reason; remove one once there is nothing left to watch.
 ## AI assistants' address lists
 
 - **Priority:** Medium
-- **Last checked:** 2026-12-04 10:43 UTC. All 13 lists answered at the URLs in `RANGE_SOURCES` and
-  passed the panel's checks: 1,221 ranges once merged, against 1,097 on 2026-11-03. OpenAI's grew
-  from 268 to 383, Google's user-triggered lists from 316 to 324 and Perplexity's from 9 to 10;
-  Anthropic's, Mistral's and DuckDuckGo's are as they were. `aiRanges.ts` was written again from
-  them. Each bot page names the lists `RANGE_SOURCES` reads, and no other list for its bots:
-  - OpenAI: GPTBot, OAI-SearchBot, ChatGPT-User and OAI-AdsBot, one list each.
-  - Anthropic: ClaudeBot, Claude-User and Claude-SearchBot, on `claude.com/crawling/bots.json`. A
-    note now names Claude-Agent, its hosted browsers (Claude Duet among them), on a page of its
-    own: their addresses are published only at `https://claude.com/.well-known/sail`, in the
-    format of an IETF draft (`draft-kelley-webbotauth-sail-00`), not as a list of ranges. Not taken:
-    the draft may change, and an agent a person drives is not a crawler.
-  - Google: Gemini Notebook and Google-Agent among the user-triggered fetchers, on the three lists.
-  - Perplexity: PerplexityBot and Perplexity-User, one list each.
-  - Mistral: MistralAI-User and MistralAI-Index, one list each. MistralAI-Training is named with no
-    list.
-  - DuckDuckGo: DuckAssistBot, one list.
+- **Last checked:** 2026-12-03 16:52 UTC. All 13 lists answered and passed the panel's checks:
+  1,222 ranges once merged, against 1,097 on 2026-11-03, and `aiRanges.ts` was rewritten.
+  OpenAI's went from 268 to 384, all from ChatGPT-User's list (367 prefixes, dated 2026-11-25),
+  Google's from 316 to 324 and Perplexity's from 9 to 10; Anthropic's 14, Mistral's 6 and
+  DuckDuckGo's 484 are as before. Each company's bot page still names these lists: OpenAI's four
+  (GPTBot, OAI-SearchBot, ChatGPT-User, OAI-AdsBot), Anthropic's one (ClaudeBot, Claude-User,
+  Claude-SearchBot), Google's three user-triggered lists (Gemini Notebook, `Google-Agent`),
+  Perplexity's two, Mistral's two and DuckDuckGo's DuckAssistBot. Mistral's `MistralAI-Training`
+  still has no published addresses. New: Anthropic's page names `Claude-Agent`, the browsers
+  Anthropic hosts for Claude's tasks (Claude Duet among them), and its
+  [own article](https://support.claude.com/en/articles/18234133) publishes their addresses at
+  `https://claude.com/.well-known/sail`, not in `bots.json`. That file is TOML
+  (`application/sail+toml`, schema `draft-kelley-webbotauth-sail-00`, modified 2026-11-14), with
+  10 single IPv4 addresses. None of them is in a list the panel reads, and its parsers read
+  neither TOML nor this schema. The widest ranges are still Google's `136.122.0.0/16` and
+  ChatGPT-User's `9.129.0.0/16`, both at `AI_WIDEST`: one more doubling and the refresh refuses
+  that company's lists.
 - **The problem:** attack detection and blocking by hand leave these addresses alone
   (`AI_SOURCES` in `panel/src/services/proxyRanges.ts`; the copies shipped are in
   `panel/src/services/aiRanges.ts`). The panel refreshes the lists weekly and keeps the last
@@ -1478,6 +1489,27 @@ for a reason; remove one once there is nothing left to watch.
 - **When it changes:** pin the last 1.x that installs (`paragonie/sodium_compat:^1.24`), or copy the
   sodium_compat WordPress 5.2 bundles into the test folder.
 
+## WP-CLI 2.12 in the plugins' Docker tests
+
+- **Priority:** Low
+- **Last checked:** 2026-12-03 17:25 UTC. WP-CLI 3.0.0 and 3.0.1 came out on 2026-12-01 and need
+  PHP 7.2.24. Both plugins' Docker tests took the newest WP-CLI, from the `wordpress:cli` image and
+  from the stable phar, so the Connect test's oldest case stopped at "WP-CLI requires PHP 7.2.24 or
+  newer", and the Migrate test's would too. Both now use 2.12.0, the last 2.x: `wordpress:cli-2.12`
+  and the release's own phar. The Connect test passes with it on WordPress 5.2 with PHP 7.1 and on
+  the latest WordPress.
+- **The problem:** `panel/test/e2e/connect/` and `panel/test/e2e/import/` set their sites up with
+  WP-CLI. Their oldest cases run WordPress 5.2 and 5.1 on PHP 7.1, for the plugins' floors (the
+  entries above), and WP-CLI 3 does not run there.
+- **Check:** `gh api repos/wp-cli/wp-cli/releases --jq '.[0:4][] | "\(.tag_name) \(.published_at)"'`
+  for WP-CLI 3's PHP floor and a newer 2.x, and whether `wordpress:cli-2.12` and
+  `https://github.com/wp-cli/wp-cli/releases/download/v2.12.0/wp-cli-2.12.0.phar` still download.
+- **When it changes:**
+  - **Both plugins' floors at PHP 7.2.24 or later:** move both tests to the newest WP-CLI, and
+    remove this entry.
+  - **A newer 2.x:** move both tests to it.
+  - **A 2.12 source gone:** take the phar from the other one.
+
 
 
 
@@ -1692,15 +1724,18 @@ for a reason; remove one once there is nothing left to watch.
 ## Google's crawler address lists
 
 - **Priority:** Medium
-- **Last checked:** 2026-12-04 10:40 UTC. Both lists answered at the URLs Google's
+- **Last checked:** 2026-12-03 16:52 UTC. Both lists answered at the URLs Google's
   [Verify Google requests](https://developers.google.com/crawling/docs/crawlers-fetchers/verify-google-requests)
-  page names, made 2026-12-03, and passed the panel's checks: 589 prefixes, as before.
+  page names, and passed the panel's checks: 589 prefixes, 95 ranges once merged, the same counts
+  as on 2026-11-03.
   - `common-crawlers.json`: 170 IPv4 and 147 IPv6 prefixes. The old `googlebot.json` URL
     redirects to it.
   - `special-crawlers.json`: 136 IPv4 and 136 IPv6 prefixes.
-  - None is wider than a /27 or a /64. 158 of the common crawlers' geo-crawl addresses answer to
-    `<ip>.bc.googleusercontent.com`, all of `34.22.85.0/27` among them (see the crawler host names
-    above).
+  - None is wider than a /27 or a /64. 158 of the common crawlers' addresses answer to
+    `<ip>.bc.googleusercontent.com`, all of `34.22.85.0/27` among them.
+  - The page, last updated 2026-11-23, names no new list. Its others are the three for
+    user-triggered fetchers and agents ([AI assistants' address lists](#ai-assistants-address-lists))
+    and `goog.json`, Google's general list, which covers more than its crawlers.
 - **The problem:** detection takes a visitor that claims to be Googlebot at its word when its
   address is on these lists (`googleCrawlers` in `panel/src/services/proxyRanges.ts`). Reverse
   DNS can't tell those addresses from any Google Cloud machine. The panel refreshes the lists
@@ -1757,55 +1792,6 @@ for a reason; remove one once there is nothing left to watch.
   channel stops being half-open by default, ending the panel's half would close the whole channel:
   `execWithInput` would lose a command's output after its input, and the forwarded socket's channel
   would need `allowHalfOpen` passed where ssh2 then takes it.
-
-## rclone: what install.sh --restore reads from it
-
-- **Priority:** Medium
-- **Last checked:** 2026-11-21 10:15 UTC. The pinned `rclone/rclone:1.71` is rclone v1.71.2.
-  `test/engine/snapshotRestore.test.ts` passes, 2 of 2, on a local folder remote in the clear and
-  through crypt.
-- **What we rely on:** `install.sh --restore` finds the panel's newest snapshot at a backup
-  destination with the panel's own rclone image (`panel/src/cli/snapshotRestore.ts`). Three
-  behaviours carry it:
-  - `rclone lsf -R --files-only --max-depth 2` on `<prefix>/panel` prints one relative path per
-    line, `<timestamp>/<file>`, which `snapshotsIn` reads.
-  - Exit code 3 means the folder is not there, and only that: the restore then says there is no
-    snapshot. Every run's output says "not found" in the config notice, so the words are no test.
-  - A crypt remote with the destination's passphrase and salt lists and copies the clear names;
-    without them it finds nothing, which the restore reports as "check the passphrase".
-- **The problem:** a change to any of the three would show as a restore that fails, or that finds
-  no snapshot where one is. Nothing else in the panel uses `lsf`.
-- **Check:** with Docker running, in `panel/`:
-  `WPL7_ENGINE_TESTS=1 npx vitest run test/engine/snapshotRestore.test.ts`. Read the rclone
-  changelog since the pinned version for `lsf` output and exit codes.
-- **When it changes:** adjust `snapshotsIn` or `RCLONE_DIRECTORY_NOT_FOUND`, and the engine test,
-  before moving `rcloneImage` in `panel/src/config.ts`.
-
-## Docker Compose: a quoted value in deploy/.env
-
-- **Priority:** Medium
-- **Last checked:** 2026-11-21 20:15 UTC. Docker Compose v5.8.0, the newest release (2026-11-17),
-  and v2.35.1: `test/engine/envFile.test.ts` passes, all 30 values reaching a container as given.
-  v5.8.0 was its release binary for macOS, checked against its `.sha256`.
-- **What we rely on:** every service in `deploy/docker-compose.yml` takes its settings from
-  `deploy/.env` through Compose, which reads the file by rules of its own. A value written plain has
-  `$` expanded and ` #…` cut off as a comment, and loses its quotes; one in double quotes reads
-  `\\` as `\`, `\"` as `"` and `$$` as `$`, and keeps the rest as it is, `#`, `'` and spaces
-  included. `wpl7_env_set` (`provision/lib.sh`) writes a value Compose would change in double quotes
-  with those escapes, and `wpl7_env_get` reads it back the same way. A value of characters Compose
-  leaves alone is written plain, so the scripts that grep the file read it as before.
-- **The problem:** a change to how Compose reads a double-quoted value would change the values on
-  their way into the containers: the smarthost login, the admin password of a first boot, a DNS
-  provider's token, the values `install.sh --restore` brings back. It would show as a login that
-  fails.
-- **Check:** with Docker running, in `panel/`:
-  `WPL7_ENGINE_TESTS=1 npx vitest run test/engine/envFile.test.ts`, once with the installed Compose
-  and once with the newest release's binary from `github.com/docker/compose/releases`, checked
-  against its `.sha256`, in `WPL7_ENGINE_COMPOSE`. Read the release notes since the last check for
-  `.env`, dotenv and interpolation. The `Env file` workflow runs the test with the runner's Compose
-  whenever `provision/lib.sh` changes.
-- **When it changes:** adjust `wpl7_env_quote` and `wpl7_env_get` in `provision/lib.sh`, and the
-  values in the engine test and in `test/unit/restoreScripts.test.ts`.
 
 ## ssh2: ed25519 keys from its own generator
 
@@ -2154,3 +2140,52 @@ for a reason; remove one once there is nothing left to watch.
   listing that answers otherwise only costs work: `listAt` then says something is there. If
   `hashsum` starts refusing a malformed line itself, the notice check can go; if its answers change,
   `remoteFetchable` reads a damaged copy as one it could not check, and keeps the files on the server.
+
+## rclone: what install.sh --restore reads from it
+
+- **Priority:** Medium
+- **Last checked:** 2026-11-21 10:15 UTC. The pinned `rclone/rclone:1.71` is rclone v1.71.2.
+  `test/engine/snapshotRestore.test.ts` passes, 2 of 2, on a local folder remote in the clear and
+  through crypt.
+- **What we rely on:** `install.sh --restore` finds the panel's newest snapshot at a backup
+  destination with the panel's own rclone image (`panel/src/cli/snapshotRestore.ts`). Three
+  behaviours carry it:
+  - `rclone lsf -R --files-only --max-depth 2` on `<prefix>/panel` prints one relative path per
+    line, `<timestamp>/<file>`, which `snapshotsIn` reads.
+  - Exit code 3 means the folder is not there, and only that: the restore then says there is no
+    snapshot. Every run's output says "not found" in the config notice, so the words are no test.
+  - A crypt remote with the destination's passphrase and salt lists and copies the clear names;
+    without them it finds nothing, which the restore reports as "check the passphrase".
+- **The problem:** a change to any of the three would show as a restore that fails, or that finds
+  no snapshot where one is. Nothing else in the panel uses `lsf`.
+- **Check:** with Docker running, in `panel/`:
+  `WPL7_ENGINE_TESTS=1 npx vitest run test/engine/snapshotRestore.test.ts`. Read the rclone
+  changelog since the pinned version for `lsf` output and exit codes.
+- **When it changes:** adjust `snapshotsIn` or `RCLONE_DIRECTORY_NOT_FOUND`, and the engine test,
+  before moving `rcloneImage` in `panel/src/config.ts`.
+
+## Docker Compose: a quoted value in deploy/.env
+
+- **Priority:** Medium
+- **Last checked:** 2026-11-21 20:15 UTC. Docker Compose v5.8.0, the newest release (2026-11-17),
+  and v2.35.1: `test/engine/envFile.test.ts` passes, all 30 values reaching a container as given.
+  v5.8.0 was its release binary for macOS, checked against its `.sha256`.
+- **What we rely on:** every service in `deploy/docker-compose.yml` takes its settings from
+  `deploy/.env` through Compose, which reads the file by rules of its own. A value written plain has
+  `$` expanded and ` #…` cut off as a comment, and loses its quotes; one in double quotes reads
+  `\\` as `\`, `\"` as `"` and `$$` as `$`, and keeps the rest as it is, `#`, `'` and spaces
+  included. `wpl7_env_set` (`provision/lib.sh`) writes a value Compose would change in double quotes
+  with those escapes, and `wpl7_env_get` reads it back the same way. A value of characters Compose
+  leaves alone is written plain, so the scripts that grep the file read it as before.
+- **The problem:** a change to how Compose reads a double-quoted value would change the values on
+  their way into the containers: the smarthost login, the admin password of a first boot, a DNS
+  provider's token, the values `install.sh --restore` brings back. It would show as a login that
+  fails.
+- **Check:** with Docker running, in `panel/`:
+  `WPL7_ENGINE_TESTS=1 npx vitest run test/engine/envFile.test.ts`, once with the installed Compose
+  and once with the newest release's binary from `github.com/docker/compose/releases`, checked
+  against its `.sha256`, in `WPL7_ENGINE_COMPOSE`. Read the release notes since the last check for
+  `.env`, dotenv and interpolation. The `Env file` workflow runs the test with the runner's Compose
+  whenever `provision/lib.sh` changes.
+- **When it changes:** adjust `wpl7_env_quote` and `wpl7_env_get` in `provision/lib.sh`, and the
+  values in the engine test and in `test/unit/restoreScripts.test.ts`.
