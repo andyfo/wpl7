@@ -696,6 +696,9 @@ import can go on after activating the plugin again. Deleting the plugin runs `un
 | `max_bytes` | A twelfth of `memory_limit` (after `wp_raise_memory_limit('admin')`), at least 256 KiB, at most 8 MiB |
 | `max_row_bytes` | An eighth of `memory_limit`, at least 1 MiB, at most 15 MiB |
 
+The panel refuses a gzip answer that unpacks to more than it may hold: a `range` past its
+`length`, a file of a `bundle` past 1 MiB or all of its files past 64 MiB, an `sql` page past 64 MiB.
+
 A request that runs out of time ends with what it has, and the next one goes on: the walk
 (`snapshot`), the `files` hashes, `bundle` and `sql` all stop at `max_ms` after doing at least one
 item. `budget_ms` on `snapshot` asks for less. The plugin uses no `exec`, no ZipArchive and no

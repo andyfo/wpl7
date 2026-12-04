@@ -44,6 +44,7 @@ const TEMPLATES: [RegExp, string][] = [
   [new RegExp(`^Unknown table '${N}'$`), "Unknown table '$1'"],
   [new RegExp(`^Unknown table '${N}' in (\\w+)$`), "Unknown table '$1' in $2"],
   [new RegExp(`^Unknown database '${N}'$`), "Unknown database '$1'"],
+  [new RegExp(`^Can't create database '${N}'; database exists$`), "Can't create database '$1'; database exists"],
   [new RegExp(`^Unknown column '${N}' in '${N}'$`), "Unknown column '$1' in '$2'"],
   [new RegExp(`^Data too long for column '${N}' at row (\\d+)$`), "Data too long for column '$1' at row $2"],
   [new RegExp(`^Data truncated for column '${N}' at row (\\d+)$`), "Data truncated for column '$1' at row $2"],

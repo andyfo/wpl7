@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { ConnectClient, connectCanonical, connectGlobalFlags, connectKeyPair, connectSignature } from '../../src/services/connectClient.js';
 import { PluginSourceError, type PullResponse, type PullTransport } from '../../src/services/pluginClient.js';
+import { FakeConnectedSite } from '../connectFake.js';
+import { fakeTable } from '../importFake.js';
 
 /** The panel's side of the Connect protocol, held to the shared vectors (panel/test/fixtures/connectProtocol.json). */
 
@@ -115,6 +117,19 @@ describe('the Connect client', () => {
     const answer = await client.update({ op: 'a'.repeat(16), kind: 'core', version: '7.1.3' }, { pollMs: 0 });
     expect(answer).toMatchObject({ state: 'done', result: { ok: true, to: '7.1.3' } });
     expect(polls).toBe(3);
+  });
+
+  it('refuses a page of SQL for a backup whose gzip unpacks past 64 MiB, for good', async () => {
+    const { privateKey, publicKey } = connectKeyPair();
+    const fake = new FakeConnectedSite({ connectionId: 7, publicKey, tables: [fakeTable('wp_options', [[1, 'x']])] });
+    const client = new ConnectClient({ connectionId: 7, privateKey, home: fake.home, endpoint: fake.endpoint, allowHttp: false, transport: fake.transport, lookup, sleep: async () => undefined });
+    await client.ping();
+    expect((await client.sql('wp_options', '', 65536)).sql).toContain("INSERT INTO `wp_options` (`id`,`value`) VALUES (1,'x');");
+    fake.gzipBombs.sql = 64 * 1024 * 1024 + 1;
+    const err = await client.sql('wp_options', '', 65536).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PluginSourceError);
+    expect(err).toMatchObject({ code: 'mangled', fatal: true, message: 'A page of wp_options arrived as gzip that unpacks to more than 64.0 MiB.' });
+    expect(fake.count('sql')).toBe(2);
   });
 });
 

@@ -4,6 +4,7 @@ import http from 'node:http';
 import https from 'node:https';
 import zlib from 'node:zlib';
 import type { LookupFunction } from 'node:net';
+import { formatBytes } from '../../shared/bytes.js';
 import { PANEL_VERSION } from '../lib/version.js';
 import { OutboundRefusedError, assertAllowedSource, type AllowedSource, type LookupFn } from '../lib/outboundGuard.js';
 
@@ -219,6 +220,29 @@ export interface SqlAnswer {
 
 export const sha256 = (data: Buffer) => crypto.createHash('sha256').update(data).digest('hex');
 
+/** The most an answer may be, and so the most gzip in one may unpack to. */
+const ANSWER_MAX = 64 * 1024 * 1024;
+/** The largest file a bundle carries: a larger one is refused in it, and goes through `range`. */
+const BUNDLE_FILE_MAX = 1024 * 1024;
+
+/**
+ * Gzip from the site, unpacked to `max` bytes at most, and never to more than an answer may be.
+ * zlib stops at the first block past it, so a small answer that would inflate a thousandfold
+ * never reaches the panel's memory. Gzip that unpacks to more, or not at all, is `mangled`, and
+ * fatal: asking again gets the same answer.
+ */
+function gunzipAtMost(data: Buffer, max: number, what: string): Buffer {
+  // zlib takes NaN for no limit at all, and a length can be NaN when a site's ping has no number.
+  const cap = Number.isNaN(max) ? ANSWER_MAX : Math.max(1, Math.min(max, ANSWER_MAX));
+  try {
+    return zlib.gunzipSync(data, { maxOutputLength: cap });
+  } catch (err) {
+    const over = (err as { code?: string }).code === 'ERR_BUFFER_TOO_LARGE';
+    const problem = over ? `unpacks to more than ${formatBytes(cap)}` : `does not unpack (${err instanceof Error ? err.message : String(err)})`;
+    throw new PluginSourceError(`${what} arrived as gzip that ${problem}.`, true, 'mangled');
+  }
+}
+
 /** How messages name the site and its plugin, for each protocol. */
 export interface PluginWords {
   /** "the old site" */
@@ -405,7 +429,7 @@ export class PluginClient {
       } else {
         const json = answer.json as { data?: string; size?: number; mtime?: number; sha256?: string };
         const raw = Buffer.from(String(json.data ?? ''), 'base64');
-        data = encoding === 'gzip' ? zlib.gunzipSync(raw) : raw;
+        data = encoding === 'gzip' ? gunzipAtMost(raw, length, `Part of file #${id}`) : raw;
         size = Number(json.size);
         mtime = Number(json.mtime);
         check = json.sha256 ?? null;
@@ -431,6 +455,7 @@ export class PluginClient {
     const answer = await this.call('bundle', { snapshot_id: snapshotId, ids, max_bytes: maxBytes, encoding });
     const json = answer.json as { files?: Record<string, unknown>[]; next?: number | null };
     const files: BundleFile[] = [];
+    let unpacked = 0;
     for (const f of json.files ?? []) {
       const id = Number(f.id);
       if (typeof f.error === 'string') {
@@ -438,7 +463,11 @@ export class PluginClient {
         continue;
       }
       const raw = Buffer.from(String(f.data ?? ''), 'base64');
-      const data = encoding === 'gzip' ? zlib.gunzipSync(raw) : raw;
+      const data = encoding === 'gzip' ? gunzipAtMost(raw, BUNDLE_FILE_MAX, `A file of the bundle (#${id})`) : raw;
+      // Each file under its cap, and still no more in all than an answer may be: a site that
+      // answers with more files than were asked for gets no further.
+      unpacked += data.length;
+      if (unpacked > ANSWER_MAX) throw new PluginSourceError(`The files of the bundle unpack to more than ${formatBytes(ANSWER_MAX)} in all.`, true, 'mangled');
       const sum = String(f.sha256 ?? '');
       if (sha256(data) !== sum) throw new PluginSourceError(`A file of the bundle arrived altered (#${id}).`, false, 'mangled');
       files.push({ id, size: Number(f.size), mtime: Number(f.mtime), sha256: sum, data, ...(f.changed ? { changed: true } : {}) });
@@ -461,7 +490,7 @@ export class PluginClient {
       skipped?: SqlAnswer['skipped'];
       warnings?: SqlAnswer['warnings'];
     };
-    const sql = typeof json.gz === 'string' ? zlib.gunzipSync(Buffer.from(json.gz, 'base64')).toString('utf8') : String(json.sql ?? '');
+    const sql = typeof json.gz === 'string' ? gunzipAtMost(Buffer.from(json.gz, 'base64'), ANSWER_MAX, `A page of ${table}`).toString('utf8') : String(json.sql ?? '');
     if (json.sha256 && sha256(Buffer.from(sql, 'utf8')) !== json.sha256) {
       throw new PluginSourceError(`A page of ${table} arrived altered.`, false, 'mangled');
     }
@@ -546,7 +575,7 @@ export class PluginClient {
    * caller handles itself.
    */
   protected async call(action: string, params: Record<string, unknown>, opts: CallOptions = {}): Promise<Answer> {
-    const maxBytes = opts.maxBytes ?? 64 * 1024 * 1024;
+    const maxBytes = opts.maxBytes ?? ANSWER_MAX;
     const attempts = opts.attempts ?? this.opts.attempts ?? 8;
     const timeoutMs = opts.timeoutMs ?? this.opts.timeoutMs ?? 60_000;
     const words = this.protocol.words;

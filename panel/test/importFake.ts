@@ -7,7 +7,7 @@ import { canonicalRequest, signRequest, type PullRequest, type PullResponse, typ
  * the protocol (docs/internal/import-protocol.md) answered over the client's transport, each
  * request's signature checked with the import's token. Files and tables live in memory. A test
  * makes it misbehave on purpose: fail an action, change a file between listing and reading, block
- * the REST route or raw bodies, run its clock fast.
+ * the REST route or raw bodies, run its clock fast, send gzip that unpacks past what was asked.
  */
 
 export type FakeFile = Buffer | string | { link: string } | 'dir';
@@ -37,6 +37,15 @@ interface Entry {
 }
 
 const sha256 = (data: Buffer | string) => crypto.createHash('sha256').update(data).digest('hex');
+
+let mibOfZeros: Buffer | null = null;
+/** `n` zero bytes as gzip a thousandth the size: members of 1 MiB one after another, which gunzip reads as one. */
+export function gzipOfZeros(n: number): Buffer {
+  mibOfZeros ??= zlib.gzipSync(Buffer.alloc(1024 * 1024));
+  const members: Buffer[] = [];
+  for (let left = n; left > 0; left -= 1024 * 1024) members.push(left >= 1024 * 1024 ? mibOfZeros : zlib.gzipSync(Buffer.alloc(left)));
+  return Buffer.concat(members);
+}
 
 /** A value as the plugin writes it into an INSERT line (A.9). */
 export function sqlLiteral(value: unknown, kind: FakeColumn['kind']): string {
@@ -78,6 +87,12 @@ export class FakeSourceSite {
   pageSize = 1000;
   /** Called with every action before it is answered. */
   onRequest: ((action: string, params: Record<string, unknown>) => void) | null = null;
+  /**
+   * Gzip of so many zero bytes, sent for these actions in place of what was asked: a hostile
+   * site's small answer that unpacks past what the protocol allows. The checksum stays the real
+   * data's, as the panel has to refuse before it gets that far.
+   */
+  gzipBombs: Partial<Record<'range' | 'bundle' | 'sql', number>> = {};
   /** Files that change after so many reads of them: a change in the middle of a read. */
   private changesAfter = new Map<string, { reads: number; content: Buffer }>();
   private reads = new Map<string, number>();
@@ -217,6 +232,12 @@ export class FakeSourceSite {
     return this.json(status, { error: { code, ...extra } });
   }
 
+  /** What the plugin's gzencode() makes of `data`, or the bomb a test has the site send instead. */
+  private gzip(action: 'range' | 'bundle' | 'sql', data: Buffer): Buffer {
+    const bomb = this.gzipBombs[action];
+    return bomb === undefined ? zlib.gzipSync(data) : gzipOfZeros(bomb);
+  }
+
   private walk(): void {
     this.files = [];
     let id = 0;
@@ -354,7 +375,7 @@ export class FakeSourceSite {
             body,
           };
         }
-        const data = encoding === 'gzip' ? zlib.gzipSync(slice) : slice;
+        const data = encoding === 'gzip' ? this.gzip('range', slice) : slice;
         return this.json(200, { data: data.toString('base64'), size: file.data!.length, mtime: file.mtime, sha256: sha256(slice) });
       }
       case 'bundle': {
@@ -383,7 +404,7 @@ export class FakeSourceSite {
           }
           used += file.data!.length;
           const listed = this.listed.get(id)!;
-          const data = p.encoding === 'gzip' ? zlib.gzipSync(file.data!) : file.data!;
+          const data = p.encoding === 'gzip' ? this.gzip('bundle', file.data!) : file.data!;
           out.push({
             id,
             size: file.data!.length,
@@ -419,7 +440,7 @@ export class FakeSourceSite {
         const body: Record<string, unknown> = { next, rows: rows.length, skipped: [], sha256: sha256(Buffer.from(sql)) };
         const removed = cursor === '' ? this.createComments[table.name] : undefined;
         if (removed) body.warnings = [{ code: 'create_comment', detail: removed }];
-        if (p.encoding === 'gzip') body.gz = zlib.gzipSync(Buffer.from(sql)).toString('base64');
+        if (p.encoding === 'gzip') body.gz = this.gzip('sql', Buffer.from(sql)).toString('base64');
         else body.sql = sql;
         return this.json(200, body);
       }
