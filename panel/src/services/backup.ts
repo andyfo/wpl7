@@ -411,6 +411,10 @@ export class BackupService {
           offsiteEnabled: site.offsiteEnabled === 1,
           backupKeepDays: site.backupKeepDays,
           backupBeforeUpdates: site.backupBeforeUpdates,
+          backupCron: site.backupCron,
+          backupRetention: site.backupRetention,
+          remoteBackupRetention: site.remoteBackupRetention,
+          remoteBackupKeepDays: site.remoteBackupKeepDays,
         },
         /**
          * A container app's image, which a restore puts back (handlers/backups.ts), and the mounts in

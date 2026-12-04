@@ -371,7 +371,11 @@ describe('recovery', () => {
 
   it('makes a deleted site again from a backup kept only offsite', async () => {
     const w = await makeWorld({ exec: hostExec });
-    const site = await makeSite(w);
+    const made = await makeSite(w);
+    // Its backups' own settings, as its sheet saves them: they come back with it.
+    const own = { backupCron: '15 4 * * 1', backupRetention: 3, remoteBackupRetention: 12, remoteBackupKeepDays: 40, backupKeepDays: 20 };
+    w.db.update(sites).set(own).where(eq(sites.id, made.id)).run();
+    const site = w.db.select().from(sites).where(eq(sites.id, made.id)).get()!;
     const backup = await w.core.backup.create(site, 'final', {});
     const remote = fs.mkdtempSync(path.join(w.config.srvRoot, 'remote-'));
     fs.cpSync(backup.path, remote, { recursive: true });
@@ -397,6 +401,7 @@ describe('recovery', () => {
       status: 'running',
       serverId: 1,
       wpAdminEmail: 'boss@example.com',
+      ...own,
     });
     expect(back.dbPassword).not.toBe(site.dbPassword);
     // Its own dev hostname is its own, not "another site's".
@@ -579,6 +584,32 @@ describe('recovery', () => {
     expect(row.backupBeforeUpdates).toBeNull();
     expect(JSON.parse(row.cacheRules!)).toMatchObject({ off: [] });
     expect(warnings.join('\n')).toMatch(/not a valid hostname/);
+  });
+
+  it("takes a deleted site's own backup settings from its manifest only as its settings sheet would take them now", async () => {
+    const w = await makeWorld();
+    const { siteRowFromManifest } = await import('../../src/services/recovery.js');
+    const rowOf = (own: Record<string, unknown>) => {
+      const warnings: string[] = [];
+      const row = siteRowFromManifest(w.core, 'shop', { slug: 'shop', domains: ['shop.example'], site: own }, w.servers.rowById(1)!, (m) => warnings.push(m));
+      return { row, said: warnings.join('\n') };
+    };
+    const kept = rowOf({ backupCron: '15 4 * * 1', backupRetention: 3, remoteBackupRetention: 12, remoteBackupKeepDays: 40, offsiteEnabled: false });
+    expect(kept.row).toMatchObject({ backupCron: '15 4 * * 1', backupRetention: 3, remoteBackupRetention: 12, remoteBackupKeepDays: 40, offsiteEnabled: 0 });
+    expect(kept.said).not.toMatch(/backup/i);
+
+    const odd = rowOf({ backupCron: 'every day', backupRetention: -1, remoteBackupRetention: 1.5, remoteBackupKeepDays: 1e9 });
+    expect(odd.row).toMatchObject({ backupCron: null, backupRetention: null, remoteBackupRetention: null, remoteBackupKeepDays: null });
+    expect(odd.said).toContain("The backup's own schedule, every day, is not one the panel takes");
+
+    // None on the server, with no destination that copies scheduled backups to keep them at.
+    const none = rowOf({ backupRetention: 0, remoteBackupRetention: 5 });
+    expect(none.row).toMatchObject({ backupRetention: null, remoteBackupRetention: null, offsiteEnabled: 1 });
+    expect(none.said).toContain("Its own backup counts can't be kept now (keeping none on the server needs a remote destination that copies scheduled backups), so it follows Settings → Backups.");
+    // None on the server, and not copied either: kept nowhere.
+    const nowhere = rowOf({ backupRetention: 0, offsiteEnabled: false });
+    expect(nowhere.row).toMatchObject({ backupRetention: null, offsiteEnabled: 1 });
+    expect(nowhere.said).toContain('so it follows Settings → Backups, and its backups are copied.');
   });
 
   it("removes the copy an earlier move parked on the target, its forwarding file too, before the site comes back there", async () => {

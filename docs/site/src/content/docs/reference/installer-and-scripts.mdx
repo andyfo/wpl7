@@ -140,7 +140,7 @@ pulls the released panel and site images. In a git checkout, `setup.sh` sets
 
 ### Restore from a panel snapshot
 
-<Since v="0.4.3" /> A restore runs before `deploy/.env` is written and before the panel first
+<Since v="0.6.0" /> A restore runs before `deploy/.env` is written and before the panel first
 starts. `setup.sh` pulls the panel image of the release it installs, or builds it in a checkout. It
 runs `node dist/src/cli/restore.js` in that image, with Docker's socket and `/srv` mounted at the
 same paths and no network of its own. The restore starts rclone in a container beside it, as the
@@ -165,7 +165,7 @@ before. It then writes `/srv/panel/panel.db` with mode `0600`, and `setup.sh` re
 | The public IP of the panel's own server | Cleared, so the panel takes `SERVER_PUBLIC_IP` when it first starts |
 
 A snapshot without `manifest.json` gives the database only, and `setup.sh` asks for the domains
-as on a new install. One made before 0.4.3 gives the panel's domain, and none of the other values
+as on a new install. One made before 0.6.0 gives the panel's domain, and none of the other values
 above: add a smarthost's login and a DNS provider's token to `deploy/.env` afterwards. Cloudflare's
 token is in the database either way.
 

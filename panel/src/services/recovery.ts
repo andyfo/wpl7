@@ -12,6 +12,8 @@ import { containerName, dbIdentifier } from '../lib/slug.js';
 import { jobLabel } from '../../shared/jobTypes.js';
 import {
   MAX_BACKUP_KEEP_DAYS,
+  MAX_BACKUP_RETENTION,
+  MAX_REMOTE_BACKUP_RETENTION,
   TABLE_PREFIX_RE,
   backupBeforeUpdatesValues,
   cpuLimitSchema,
@@ -23,6 +25,8 @@ import {
 } from '../../shared/schemas.js';
 import { parseSiteCacheRules } from '../../shared/cacheRules.js';
 import { refusesPanelKey } from '../../shared/servers.js';
+import { changeProblem, countsOf } from './backupPolicy.js';
+import { customCronProblem } from './schedules.js';
 import type {
   RecoveryBackupDto,
   RecoveryState,
@@ -534,11 +538,20 @@ export interface BackupManifest {
     offsiteEnabled?: boolean;
     backupKeepDays?: number | null;
     backupBeforeUpdates?: string | null;
+    backupCron?: string | null;
+    backupRetention?: number | null;
+    remoteBackupRetention?: number | null;
+    remoteBackupKeepDays?: number | null;
   };
 }
 
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const str = (v: unknown): string | null => (typeof v === 'string' ? v : null);
+/** A whole number from 0 to `max`, or null. */
+const count = (v: unknown, max: number): number | null => {
+  const n = num(v);
+  return n !== null && Number.isInteger(n) && n >= 0 && n <= max ? n : null;
+};
 
 /**
  * The row of a deleted site, made from its backup's manifest, on `target`. Its name is the
@@ -606,7 +619,25 @@ export function siteRowFromManifest(
   };
   const webRoot = app === 'php' ? valid(webRootSchema, manifest.webRoot) : '';
   if (app === 'php' && webRoot === null) warn("The backup's web root is not one the panel takes: the site's folder is its web root.");
-  const keepDays = num(own.backupKeepDays);
+  // Its backups' own settings, as its backup settings sheet would take them now (routes/sites.ts).
+  let backupCron = str(own.backupCron);
+  if (backupCron !== null && customCronProblem(backupCron) !== null) {
+    warn(`The backup's own schedule, ${backupCron}, is not one the panel takes: the site follows the one in Settings → Backups.`);
+    backupCron = null;
+  }
+  let counts = {
+    backupRetention: count(own.backupRetention, MAX_BACKUP_RETENTION),
+    remoteBackupRetention: count(own.remoteBackupRetention, MAX_REMOTE_BACKUP_RETENTION),
+    offsiteEnabled: own.offsiteEnabled === false ? 0 : 1,
+  };
+  // None on the server needs a destination that copies them, and a number there: Settings may have
+  // changed since the backup, and what a site keeps has to be kept somewhere.
+  const countsTrouble = changeProblem(countsOf(s.settings, null), countsOf(s.settings, counts), s.offsite.copiesScheduledBackups());
+  if (countsTrouble) {
+    const copiedNow = counts.offsiteEnabled === 0;
+    warn(`Its own backup counts can't be kept now (${countsTrouble}), so it follows Settings → Backups${copiedNow ? ', and its backups are copied' : ''}.`);
+    counts = { backupRetention: null, remoteBackupRetention: null, offsiteEnabled: 1 };
+  }
   const isLive = typeof own.isLive === 'boolean' ? own.isLive : devHostname === null || domains[0] !== devHostname;
   // A WordPress site always has a database; a PHP site has one when its backup says so.
   const withDatabase = app === 'wordpress' || manifest.database === true;
@@ -651,8 +682,10 @@ export function siteRowFromManifest(
     memoryLimitMb: valid(memoryLimitMbSchema, own.memoryLimitMb),
     pidsLimit: valid(pidsLimitSchema, own.pidsLimit),
     backupsEnabled: own.backupsEnabled === false ? 0 : 1,
-    offsiteEnabled: own.offsiteEnabled === false ? 0 : 1,
-    backupKeepDays: keepDays !== null && Number.isInteger(keepDays) && keepDays >= 0 && keepDays <= MAX_BACKUP_KEEP_DAYS ? keepDays : null,
+    backupCron,
+    ...counts,
+    backupKeepDays: count(own.backupKeepDays, MAX_BACKUP_KEEP_DAYS),
+    remoteBackupKeepDays: count(own.remoteBackupKeepDays, MAX_BACKUP_KEEP_DAYS),
     backupBeforeUpdates: (backupBeforeUpdatesValues as readonly string[]).includes(String(own.backupBeforeUpdates)) ? String(own.backupBeforeUpdates) : null,
     createdAt: now,
     updatedAt: now,

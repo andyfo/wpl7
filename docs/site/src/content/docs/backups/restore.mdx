@@ -87,6 +87,10 @@ On **Backups → All backups**, a deleted site's backup has **Restore**. Pick th
 and the site is made again under its name, with the domains and settings in the backup. A backup
 kept only offsite is downloaded first.
 
+Its own backup settings come back too. Counts that **Settings → Backups** can't keep now, such as
+none on the server with no destination to copy to, give way to those in Settings, and the job's log
+says so. The site is in no group but **All websites**.
+
 A domain another site has taken since is left out. The site's database gets a new password, which
 WordPress reads by itself. A PHP site with its own database config needs it there, from the
 **Database** tab. A site that does not answer once it is back is a warning in the log, not a failed
