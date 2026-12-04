@@ -37,7 +37,7 @@ for a reason; remove one once there is nothing left to watch.
 | [PHP-FPM: the status line, and a header with no colon](#php-fpm-the-status-line-and-a-header-with-no-colon) | Low | 2026-11-01 09:08 UTC | `sapi_cgi_send_headers` on master still sends the stored status line first |
 | [Download Monitor and Complianz, as the page cache's design relies on them](#download-monitor-and-complianz-as-the-page-caches-design-relies-on-them) | Low | 2026-11-01 09:08 UTC | Download Monitor 5.3.6 and Complianz 7.5.6 as relied on; Cookiebot 4.7.5 reads its cookie in PHP |
 | [Cloudflare's request headers](#cloudflares-request-headers) | Low | 2026-11-01 09:08 UTC | Default and visitor location headers are on the list; `CF-Worker`, `CF-Connecting-O2O` and two managed transforms' are not |
-| [Docker: the firewall backend](#docker-the-firewall-backend) | Medium | 2026-11-03 08:38 UTC | Docker 29.9.2: nftables backend still experimental, iptables the default |
+| [Docker: the firewall backend](#docker-the-firewall-backend) | Medium | 2026-12-04 10:42 UTC | Docker 29.10.1: nftables backend still experimental, iptables the default |
 | [Docker: the build cache and image names, as the nightly clean-up reads them](#docker-the-build-cache-and-image-names-as-the-nightly-clean-up-reads-them) | Medium | 2026-11-28 18:22 UTC | Docker 29.10.1: both prune parameters trim, oldest first; `all` would still remove shared layers first; GC policy and image listing unchanged |
 | [Docker: a CPU cap stays on a running container](#docker-a-cpu-cap-stays-on-a-running-container) | Low | 2026-10-19 16:22 UTC | Open upstream; worked around by a new container |
 | [Docker: a signal counts as stopping a container by hand](#docker-a-signal-counts-as-stopping-a-container-by-hand) | Medium | 2026-12-01 08:48 UTC | Unchanged up to Docker 29.10.1: any signal still sets the flag. 29.10.1 fixes `docker-default` denying signals inside a container on Ubuntu hosts that stack its profile, which the reload from inside needs |
@@ -49,9 +49,9 @@ for a reason; remove one once there is nothing left to watch.
 | [Traefik's image: busybox wget, tar and unzip](#traefiks-image-busybox-wget-tar-and-unzip) | Medium | 2026-11-14 20:51 UTC | traefik:v3.7 (3.7.19): all three answer as the way in and the mount unpacker use them |
 | [Docker: a container whose image a build deleted](#docker-a-container-whose-image-a-build-deleted) | Low | 2026-11-03 09:08 UTC | Docker 29.9.2: a build deletes the image on the containerd store, and keeps it on overlay2; the container still stops, renames and starts |
 | [boky/postfix: how the relay picks its hostname](#bokypostfix-how-the-relay-picks-its-hostname) | Medium | 2026-11-08 17:26 UTC | `latest` is v5.2.1; hostname logic as relied on; rspamd idle without keys |
-| [wordpress.org's checksum lists](#wordpressorgs-checksum-lists) | Medium | 2026-11-03 08:38 UTC | Both answer as expected for WordPress 7.1.4 and Akismet 5.7.2; no scan failed to fetch them |
-| [Search engines' crawler host names](#search-engines-crawler-host-names) | Medium | 2026-11-03 08:44 UTC | All six as listed; 174 of the 384 geo-crawl addresses in Google's list have Google Cloud names |
-| [AI assistants' address lists](#ai-assistants-address-lists) | Medium | 2026-11-03 09:24 UTC | All 13 lists pass; Google's and Perplexity's are read from their new URLs |
+| [wordpress.org's checksum lists](#wordpressorgs-checksum-lists) | Medium | 2026-12-04 10:40 UTC | Both answer as expected for WordPress 7.1.5 and Akismet 5.7.2; the panel was not looked at for failed fetches |
+| [Search engines' crawler host names](#search-engines-crawler-host-names) | Medium | 2026-12-04 10:41 UTC | All six as listed; 158 of the 384 geo-crawl addresses in Google's list have Google Cloud names, down from 174 |
+| [AI assistants' address lists](#ai-assistants-address-lists) | Medium | 2026-12-04 10:43 UTC | All 13 lists pass, 1,221 ranges once merged (1,097 before): OpenAI's grew; `aiRanges.ts` refreshed. Anthropic's hosted browsers (Claude-Agent) publish only in a SAIL draft file, not taken |
 | [Traefik: the Cloudflare token from a file](#traefik-the-cloudflare-token-from-a-file) | Medium | 2026-11-08 17:27 UTC | lego v5.6.0 reads the file; Traefik keeps the client |
 | [Cloudflare: API tokens as the panel takes them](#cloudflare-api-tokens-as-the-panel-takes-them) | Medium | 2026-11-08 17:28 UTC | Formats and permissions as validated; new `cfoat_` (Wrangler OAuth, expiring) not refused |
 | [Cloudflare's and Jetpack's address lists](#cloudflares-and-jetpacks-address-lists) | Low | 2026-09-30 07:23 UTC | All three answer |
@@ -77,7 +77,7 @@ for a reason; remove one once there is nothing left to watch.
 | [The MariaDB image's bash and client, as the database browser and imports rely on them](#the-mariadb-images-bash-and-client-as-the-database-browser-and-imports-rely-on-them) | Medium | 2026-11-19 08:16 UTC | `mariadb:11.4` (11.4.13 on Ubuntu 24.04, rebuilt 2026-11-11) has bash 5.2 with `/dev/tcp`, and its client refuses a dump's commands; the engine test passes |
 | [Adminer: the pinned build and its advisories](#adminer-the-pinned-build-and-its-advisories) | High | 2026-12-01 14:55 UTC | 6.3.1 is still the latest, pinned as `6.3.1-wpl7.1`; no new advisory; its base is still PHP 8.4.28 |
 | [wordpress.org's directory, as the panel's closed flag reads it](#wordpressorgs-directory-as-the-panels-closed-flag-reads-it) | Medium | 2026-11-19 11:43 UTC | The feed still calls `bbpress` and `bbpress-private-replies` closed and misses `captcha`; the directory answers as `wporgListing` reads them |
-| [Google's crawler address lists](#googles-crawler-address-lists) | Medium | 2026-11-03 09:35 UTC | Both answer: 589 prefixes, none wider than a /27 or a /64 |
+| [Google's crawler address lists](#googles-crawler-address-lists) | Medium | 2026-12-04 10:40 UTC | Both answer: 589 prefixes, none wider than a /27 or a /64 |
 | [ssh2: how a channel closes, as the panel's SSH channels rely on it](#ssh2-how-a-channel-closes-as-the-panels-ssh-channels-rely-on-it) | Low | 2026-11-15 10:57 UTC | 1.17.0 is the latest; channels half-open by default, `destroy()` never marks one destroyed, `'close'` waits for `'end'` or an unreadable stream |
 | [rclone: what install.sh --restore reads from it](#rclone-what-installsh---restore-reads-from-it) | Medium | 2026-11-21 10:15 UTC | `rclone/rclone:1.71` (v1.71.2): `lsf -R --files-only` lists the snapshots, exit 3 is a missing folder, crypt reads back with the pair; the engine test passes |
 | [Docker Compose: a quoted value in deploy/.env](#docker-compose-a-quoted-value-in-deployenv) | Medium | 2026-11-21 20:15 UTC | Compose v5.8.0, the newest, and v2.35.1: all 30 test values reach a container as `wpl7_env_set` was given them; the engine test passes |
@@ -584,14 +584,13 @@ for a reason; remove one once there is nothing left to watch.
 ## Docker: the firewall backend
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-03 08:38 UTC. Docker Engine 29.9.2 (2026-10-20) is the latest, after
-  29.8.2, 29.9.0 and 29.9.1. None of their notes changes the default backend or moves port
-  forwarding: their networking fixes are for inter-container communication, firewalld zones,
-  Swarm and overlay networks. The
-  [nftables backend](https://docs.docker.com/engine/network/firewall-nftables/) is still marked
-  experimental. `selectFirewallBackend` in moby's `daemon/libnetwork/firewall_linux.go`, at
-  v29.9.2 and on `master`, turns it on only when `firewall-backend` is `nftables`, so the default
-  is iptables (iptables-nft on Ubuntu).
+- **Last checked:** 2026-12-04 10:42 UTC. Docker Engine 29.10.1 (2026-11-24) is the latest, after
+  29.9.3 and 29.10.0. None of their notes changes the default backend or moves port forwarding:
+  29.9.3 fixes Swarm overlay encryption after firewalld flushes Docker's rules, and 29.10.0 lets an
+  engine on the nftables backend join a Swarm (experimental) and batches its nftables updates. The
+  nftables backend is still experimental. `selectFirewallBackend` in moby's
+  `daemon/libnetwork/firewall_linux.go` on `master`, unchanged since 2026-08-07, turns it on only
+  when `firewall-backend` is `nftables`, so the default is iptables (iptables-nft on Ubuntu).
 - **The problem:** blocked addresses are dropped by a table of our own, `inet wpl7`, hooked at
   `prerouting` priority -310, before Docker forwards the published ports (docs/security.md).
   This was tested on 2026-09-29 only with the iptables backend. That run used an Ubuntu 26.04
@@ -898,16 +897,15 @@ for a reason; remove one once there is nothing left to watch.
 ## wordpress.org's checksum lists
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-03 08:38 UTC. Both answered 200 in the shape the panel reads, for the
+- **Last checked:** 2026-12-04 10:40 UTC. Both answered 200 in the shape the panel reads, for the
   latest WordPress and Akismet:
-  - `https://api.wordpress.org/core/checksums/1.0/?version=7.1.4&locale=en_US` gives an md5 for
-    each of 3,782 files (3,872 for `de_DE`).
+  - `https://api.wordpress.org/core/checksums/1.0/?version=7.1.5&locale=en_US` gives an md5 for
+    each of 3,783 files (3,873 for `de_DE`).
   - `https://downloads.wordpress.org/plugin-checksums/akismet/5.7.2.json` gives an md5 and a
     sha256 for each of 47 files.
   - Nothing published still reads as none: a plugin version with no list answers 404, and a core
     version that does not exist `{"checksums":false}`.
-  - In a panel, no scan since the last check says the checksums could not be fetched, and none
-    is incomplete.
+  - No panel's scans were looked at for "could not be fetched" at this check.
 - **The problem:** malware scans hold WordPress and directory plugins to these lists
   (`panel/src/services/integrityManifests.ts`), and neither is a documented, versioned API.
 - **Check:** fetch both. In the panel, look for scans that say "wordpress.org's checksums could
@@ -918,20 +916,20 @@ for a reason; remove one once there is nothing left to watch.
 ## Search engines' crawler host names
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-03 08:44 UTC. Google's page has moved to
-  [Verify Google requests](https://developers.google.com/crawling/docs/crawlers-fetchers/verify-google-requests),
-  and the old address redirects there; it was last updated 2026-03-20. It lists `googlebot.com`
-  for its common crawlers (`crawl-…`, and `geo-crawl-….geo.googlebot.com`) and `google.com` for
-  the special-case ones (AdsBot); `googleusercontent.com`, and `google-proxy-….google.com`, are
-  for its user-triggered fetchers. These resolved, and pointed back:
-  `crawl-66-249-66-1.googlebot.com` (and an IPv6 one), `geo-crawl-34-101-50-145.geo.googlebot.com`,
-  `rate-limited-proxy-66-249-90-77.google.com`, `msnbot-157-55-39-1.search.msn.com` (from
-  `bingbot.json`), `17-241-208-161.applebot.apple.com` (from Apple's `applebot.json`),
-  `5-255-231-1.spider.yandex.com`, `baiduspider-220-181-108-100.crawl.baidu.com` and
-  `petalbot-114-119-132-10.petalsearch.com`. Not every address in Google's `common-crawlers.json`
-  has a Googlebot name: of the 384 in its 23 geo-crawl prefixes, 174 answer to
-  `<ip>.bc.googleusercontent.com`, among them all of `34.22.85.0/27` and the page's own example,
-  `35.247.243.240`. A Googlebot crawl from one of those is not verified here.
+- **Last checked:** 2026-12-04 10:41 UTC.
+  [Verify Google requests](https://developers.google.com/crawling/docs/crawlers-fetchers/verify-google-requests)
+  shows no date now. It lists `googlebot.com` for its common crawlers (`crawl-…`, and
+  `geo-crawl-….geo.googlebot.com`), `google.com` for the special-case ones
+  (`rate-limited-proxy-…`), and `googleusercontent.com` and `google-proxy-….google.com` for its
+  user-triggered fetchers. These resolved, and pointed back: `crawl-66-249-66-1.googlebot.com` (and
+  an IPv6 one), `geo-crawl-34-101-50-145.geo.googlebot.com`,
+  `rate-limited-proxy-66-249-90-77.google.com`, `msnbot-157-55-39-1.search.msn.com`,
+  `17-241-208-161.applebot.apple.com`, `5-255-231-1.spider.yandex.com`,
+  `baiduspider-220-181-108-100.crawl.baidu.com` and `petalbot-114-119-132-10.petalsearch.com`. Not
+  every address in Google's `common-crawlers.json` has a Googlebot name: of the 384 in its 23
+  geo-crawl prefixes, 158 answer to `<ip>.bc.googleusercontent.com` (174 on 2026-11-03), all of
+  `34.22.85.0/27` among them. The page's own example, `35.247.243.240`, now has a Googlebot name. A
+  Googlebot crawl from one of the others is not verified here.
 - **The problem:** attack detection never blocks a crawler it verified: reverse DNS under the
   engine's domain, confirmed forward (`CRAWLERS` in `panel/src/lib/crawlerVerify.ts`). A domain
   anyone can get a name under is a way past detection. Every Google Cloud machine answers to
@@ -947,24 +945,22 @@ for a reason; remove one once there is nothing left to watch.
 ## AI assistants' address lists
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-03 09:24 UTC. All 13 lists answered and passed the panel's checks
-  (1,097 ranges once merged, the same as on 2026-10-31), each named on its company's bot page:
-  OpenAI's four (GPTBot, OAI-SearchBot, ChatGPT-User, OAI-AdsBot), Anthropic's one (ClaudeBot,
-  Claude-User, Claude-SearchBot), Google's three user-triggered lists (Gemini Notebook,
-  `Google-Agent`), Perplexity's two, Mistral's two and DuckDuckGo's DuckAssistBot. Two lists had
-  moved:
-  - Google's are now under `/static/crawling/ipranges/`. The old fetchers URL redirects, but the
-    old agents URL still answers with a copy last modified 2026-03-03: 4 ranges against 20,
-    missing `136.121.40.0/21` and `74.125.232.0/25`, and with a `2001:4860:c::/48` that Google
-    has since narrowed to eight /124s. `RANGE_SOURCES` now reads the new paths, and
-    `user-triggered-fetchers-google.json` (the Google-owned fetchers, `google-proxy-….google.com`),
-    which Google's page names with the other two.
-  - Perplexity's page links its two from `www.perplexity.ai`; the `www.perplexity.com` URLs
-    redirect there.
-  Mistral's page has a `MistralAI-Training` crawler with no published addresses, so there is no
-  list to add. The widest ranges are Google's `136.122.0.0/16` and ChatGPT-User's
-  `9.129.0.0/16`, which is Microsoft's and in Azure's `AzureCloud` service tag. It was a /17 on
-  2026-09-30 and is now at `AI_WIDEST`: one more doubling and the refresh refuses OpenAI's lists.
+- **Last checked:** 2026-12-04 10:43 UTC. All 13 lists answered at the URLs in `RANGE_SOURCES` and
+  passed the panel's checks: 1,221 ranges once merged, against 1,097 on 2026-11-03. OpenAI's grew
+  from 268 to 383, Google's user-triggered lists from 316 to 324 and Perplexity's from 9 to 10;
+  Anthropic's, Mistral's and DuckDuckGo's are as they were. `aiRanges.ts` was written again from
+  them. Each bot page names the lists `RANGE_SOURCES` reads, and no other list for its bots:
+  - OpenAI: GPTBot, OAI-SearchBot, ChatGPT-User and OAI-AdsBot, one list each.
+  - Anthropic: ClaudeBot, Claude-User and Claude-SearchBot, on `claude.com/crawling/bots.json`. A
+    note now names Claude-Agent, its hosted browsers (Claude Duet among them), on a page of its
+    own: their addresses are published only at `https://claude.com/.well-known/sail`, in the
+    format of an IETF draft (`draft-kelley-webbotauth-sail-00`), not as a list of ranges. Not taken:
+    the draft may change, and an agent a person drives is not a crawler.
+  - Google: Gemini Notebook and Google-Agent among the user-triggered fetchers, on the three lists.
+  - Perplexity: PerplexityBot and Perplexity-User, one list each.
+  - Mistral: MistralAI-User and MistralAI-Index, one list each. MistralAI-Training is named with no
+    list.
+  - DuckDuckGo: DuckAssistBot, one list.
 - **The problem:** attack detection and blocking by hand leave these addresses alone
   (`AI_SOURCES` in `panel/src/services/proxyRanges.ts`; the copies shipped are in
   `panel/src/services/aiRanges.ts`). The panel refreshes the lists weekly and keeps the last
@@ -1696,14 +1692,15 @@ for a reason; remove one once there is nothing left to watch.
 ## Google's crawler address lists
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-03 09:35 UTC. Both lists answered at the URLs Google's
+- **Last checked:** 2026-12-04 10:40 UTC. Both lists answered at the URLs Google's
   [Verify Google requests](https://developers.google.com/crawling/docs/crawlers-fetchers/verify-google-requests)
-  page names, and passed the panel's checks: 589 prefixes, 95 ranges once merged.
+  page names, made 2026-12-03, and passed the panel's checks: 589 prefixes, as before.
   - `common-crawlers.json`: 170 IPv4 and 147 IPv6 prefixes. The old `googlebot.json` URL
     redirects to it.
   - `special-crawlers.json`: 136 IPv4 and 136 IPv6 prefixes.
-  - None is wider than a /27 or a /64. Some of the common crawlers' addresses answer to
-    `<ip>.bc.googleusercontent.com`, all of `34.22.85.0/27` among them.
+  - None is wider than a /27 or a /64. 158 of the common crawlers' geo-crawl addresses answer to
+    `<ip>.bc.googleusercontent.com`, all of `34.22.85.0/27` among them (see the crawler host names
+    above).
 - **The problem:** detection takes a visitor that claims to be Googlebot at its word when its
   address is on these lists (`googleCrawlers` in `panel/src/services/proxyRanges.ts`). Reverse
   DNS can't tell those addresses from any Google Cloud machine. The panel refreshes the lists
