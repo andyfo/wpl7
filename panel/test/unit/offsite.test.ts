@@ -252,19 +252,29 @@ describe('uploading', () => {
     fs.rmSync(backup.path, { recursive: true, force: true });
     w.docker.rcloneListing = () => ({ stdout: 'db.sql.gz\nfiles.tar.gz\nmanifest.json\nsha256sums\n', stderr: '', exitCode: 0 });
     const manifest = (patch: object) => () => ({ stdout: JSON.stringify({ slug: 'demo', type: 'scheduled', ...patch }), stderr: '', exitCode: 0 });
+    let bytes = backup.sizeBytes!;
+    w.docker.ephemeral = (opts) =>
+      /exec rclone size /.test(opts.cmd.join(' ')) ? { stdout: JSON.stringify({ count: 4, bytes }), stderr: '', exitCode: 0 } : { stdout: '', stderr: '', exitCode: 0 };
+    const attempt = async () => {
+      w.offsite.requeue(backup);
+      await expect(w.offsite.uploadBackup(backup.id)).rejects.toThrow(/every destination/);
+      return copiesOf(w, backup.id)[0]!;
+    };
+    const notTaken = (why: string) =>
+      `Backup #${backup.id}'s files are not on "local" any more, and what is at its copy's path at "${dest.name}" is not taken as its copy: ${why}. Look at ${copiesOf(w, backup.id)[0]!.remotePath} there by hand.`;
 
     // Another backup's files at its path are not this backup's copy.
     w.docker.rcloneCat = manifest({ slug: 'other' });
-    await expect(w.offsite.uploadBackup(backup.id)).rejects.toThrow(/every destination/);
-    expect(copiesOf(w, backup.id)[0]).toMatchObject({ status: 'failed', startedAt: null, completedAt: null });
-    expect(copiesOf(w, backup.id)[0]!.error).toMatch(/^Something else is at the path of backup #\d+'s copy at "bucket": its manifest\.json is not this backup's/);
+    expect(await attempt()).toMatchObject({ status: 'failed', startedAt: null, completedAt: null, nextAttemptAt: null, error: notTaken('its manifest.json names another backup') });
+    // Nor another backup of the same site and kind: its size is another.
+    w.docker.rcloneCat = manifest({});
+    bytes = backup.sizeBytes! + 1;
+    expect(await attempt()).toMatchObject({ status: 'failed', completedAt: null, error: notTaken(`it holds ${bytes} bytes, and the backup ${backup.sizeBytes}`) });
 
     // Not whole there: a file does not match.
-    w.docker.rcloneCat = manifest({});
+    bytes = backup.sizeBytes!;
     w.docker.rcloneHashsum = () => ({ stdout: '', stderr: 'NOTICE: S3 bucket b: 1 differences found\nNOTICE: S3 bucket b: 1 matching files', exitCode: 1 });
-    w.offsite.requeue(backup);
-    await expect(w.offsite.uploadBackup(backup.id)).rejects.toThrow(/every destination/);
-    expect(copiesOf(w, backup.id)[0]!.error).toBe(
+    expect((await attempt()).error).toBe(
       `Backup #${backup.id}'s files are not on "local" any more, and its copy at "${dest.name}" is not whole - a file is missing there, or does not match its sha256sums -: none can be made now.`,
     );
 
@@ -277,6 +287,44 @@ describe('uploading', () => {
     expect(fs.existsSync(backup.path)).toBe(false);
     expect(await w.core.backup.checkFiles(1)).toMatchObject({ gone: 1 });
     expect(w.db.select().from(backups).where(eq(backups.id, backup.id)).get()!.filesPresent).toBe(0);
+  });
+
+  it("settles a second destination's copy of a backup kept only offsite by then", async () => {
+    const { w, backup } = await uploadWorld();
+    addDestination(w, { name: 'second', backfill: 'all' });
+    w.offsite.tick();
+    const [first, second] = copiesOf(w, backup.id).sort((a, b) => a.destinationId - b.destinationId);
+    // As a snapshot had them: one copy complete, the other still being made.
+    w.db.update(backupCopies).set({ status: 'complete', completedAt: Date.now() }).where(eq(backupCopies.id, first!.id)).run();
+    w.db.update(backupCopies).set({ status: 'uploading', startedAt: Date.now() }).where(eq(backupCopies.id, second!.id)).run();
+    // On a panel installed from it: the folder is gone, so the files check keeps the backup offsite only.
+    fs.rmSync(backup.path, { recursive: true, force: true });
+    expect(await w.core.backup.checkFiles(1)).toMatchObject({ gone: 1 });
+    w.db.delete(jobs).run();
+
+    // Its other copy is still settled, from what that destination holds.
+    expect(w.offsite.tick().enqueued).toBe(1);
+    expect(w.db.select().from(jobs).where(eq(jobs.type, 'backup.offsite')).all()).toHaveLength(1);
+    w.docker.rcloneListing = () => ({ stdout: 'db.sql.gz\nfiles.tar.gz\nmanifest.json\nsha256sums\n', stderr: '', exitCode: 0 });
+    w.docker.rcloneCat = () => ({ stdout: JSON.stringify({ slug: 'demo', type: 'scheduled' }), stderr: '', exitCode: 0 });
+    w.docker.ephemeral = (opts) =>
+      /exec rclone size /.test(opts.cmd.join(' ')) ? { stdout: JSON.stringify({ count: 4, bytes: backup.sizeBytes }), stderr: '', exitCode: 0 } : { stdout: '', stderr: '', exitCode: 0 };
+    await w.offsite.uploadBackup(backup.id);
+    expect(copiesOf(w, backup.id).map((c) => c.status)).toEqual(['complete', 'complete']);
+    expect(rcloneCalls(w).filter((c) => /exec rclone (copy|check) /.test(c.argv))).toEqual([]);
+  });
+
+  it('never sends what a folder holds for a backup kept only offsite: its copy is settled where it is', async () => {
+    const { w, backup } = await uploadWorld();
+    // Its row says its files left the server; what its folder holds now may be another backup's.
+    w.db.update(backups).set({ filesPresent: 0 }).where(eq(backups.id, backup.id)).run();
+    w.docker.rcloneListing = () => ({ stdout: 'db.sql.gz\nfiles.tar.gz\nmanifest.json\nsha256sums\n', stderr: '', exitCode: 0 });
+    w.docker.rcloneCat = () => ({ stdout: JSON.stringify({ slug: 'demo', type: 'scheduled' }), stderr: '', exitCode: 0 });
+    w.docker.ephemeral = (opts) =>
+      /exec rclone size /.test(opts.cmd.join(' ')) ? { stdout: JSON.stringify({ count: 4, bytes: backup.sizeBytes }), stderr: '', exitCode: 0 } : { stdout: '', stderr: '', exitCode: 0 };
+    await w.offsite.uploadBackup(backup.id);
+    expect(copiesOf(w, backup.id)[0]!.status).toBe('complete');
+    expect(rcloneCalls(w).filter((c) => /exec rclone (copy|check) /.test(c.argv))).toEqual([]);
   });
 
   it('marks the copy complete and stamps the destination', async () => {

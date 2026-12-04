@@ -2,12 +2,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { and, eq } from 'drizzle-orm';
-import { backupCopies, backups, jobs, moveCleanups, servers, siteDatabases, sites, type SiteRow } from '../../src/db/schema.js';
+import { backupCopies, backupDestinations, backups, jobs, moveCleanups, servers, siteDatabases, sites, type SiteRow } from '../../src/db/schema.js';
 import { addContainerApp, addPhpSite, fakeExecOk, FakeDnsProvider, makeApp, makeWorld, waitFor, type FakeServerPorts, type TestWorld } from '../helpers.js';
 import { sitePaths } from '../../src/services/siteSpec.js';
 import { hostExec, type ExecPort } from '../../src/lib/exec.js';
 import { externalWorld } from '../connectWorld.js';
 import { autoFinalizeMoves } from '../../src/services/housekeeping.js';
+import { jobConflict } from '../../src/lib/errors.js';
 import { alertStates } from '../../src/db/schema.js';
 import { JobContext } from '../../src/jobs/context.js';
 import { panelSnapshot } from '../../src/jobs/handlers/offsite.js';
@@ -52,10 +53,10 @@ async function logOf(w: TestWorld, jobId: number): Promise<string> {
   return w.db.select().from(jobLogs).where(eq(jobLogs.jobId, jobId)).all().map((l) => l.message).join('\n');
 }
 
-async function makeSite(w: TestWorld): Promise<SiteRow> {
+async function makeSite(w: TestWorld, title = 'Bakery'): Promise<SiteRow> {
   seedCoreFilesOnStart(w);
   const { site, job } = w.deps.sites.create({
-    title: 'Bakery',
+    title,
     domainMode: 'dev',
     adminUser: 'boss',
     adminEmail: 'boss@example.com',
@@ -90,30 +91,39 @@ function switchableExec(): ExecPort & { down: boolean; error: string } {
   return exec;
 }
 
-/** A destination with a complete copy of `backupId`, whose files are in `remote`; `server` downloads from it. */
-function offsiteCopy(w: TestWorld, backupId: number, remote: string, server: FakeServerPorts | null): number {
-  const dest = w.offsite.create({
-    name: 'bucket',
-    provider: 's3',
-    config: { accessKeyId: 'AKIA', region: 'eu-central-1', bucket: 'b', prefix: 'panel.example.com' },
-    secrets: { secretAccessKey: 'sekrit' },
-  });
-  w.db
-    .insert(backupCopies)
-    .values({ backupId, destinationId: dest.id, status: 'complete', remotePath: 'b/panel.example.com/x', createdAt: Date.now() })
-    .run();
+/**
+ * A destination with a complete copy of `backupId`, whose files are in `remote`; `server` downloads
+ * from it. `destinationId` puts it at a destination made before, `remotePath` where it is there.
+ */
+function offsiteCopy(
+  w: TestWorld,
+  backupId: number,
+  remote: string,
+  server: FakeServerPorts | null,
+  opts: { destinationId?: number; remotePath?: string } = {},
+): number {
+  const destinationId =
+    opts.destinationId ??
+    w.offsite.create({
+      name: 'bucket',
+      provider: 's3',
+      config: { accessKeyId: 'AKIA', region: 'eu-central-1', bucket: 'b', prefix: 'panel.example.com' },
+      secrets: { secretAccessKey: 'sekrit' },
+    }).id;
+  const remotePath = opts.remotePath ?? 'b/panel.example.com/x';
+  w.db.insert(backupCopies).values({ backupId, destinationId, status: 'complete', remotePath, createdAt: Date.now() }).run();
   const docker = server?.docker ?? w.docker;
   const real = docker.runEphemeral.bind(docker);
   docker.runEphemeral = async (opts: EphemeralOpts): Promise<RunResult> => {
     const res = await real(opts);
-    if (opts.cmd.join(' ').includes('rclone copy DEST:')) {
+    if (opts.cmd.join(' ').includes(`rclone copy DEST:${remotePath} `)) {
       const bind = opts.binds![0]!.split(':')[0]!;
       const into = server?.root ? path.join(server.root, path.relative(w.config.srvRoot, bind)) : bind;
       fs.cpSync(remote, into, { recursive: true });
     }
     return res;
   };
-  return dest.id;
+  return destinationId;
 }
 
 /**
@@ -137,6 +147,39 @@ async function siteOnLostServer(w: TestWorld, target: FakeServerPorts) {
   w.dbAdmin.databases.delete(site.dbName);
   w.docker.containers.delete(site.containerName);
   return { site: w.db.select().from(sites).where(eq(sites.id, site.id)).get()!, backup, destinationId, lost, exec };
+}
+
+/** Another site on the lost server of siteOnLostServer, its backup copied at the same destination. */
+async function alsoOnLostServer(w: TestWorld, target: FakeServerPorts, lostId: number, destinationId: number, title: string) {
+  const site = await makeSite(w, title);
+  const backup = await w.core.backup.create(site, 'scheduled', {});
+  const remote = fs.mkdtempSync(path.join(w.config.srvRoot, 'remote-'));
+  fs.cpSync(backup.path, remote, { recursive: true });
+  offsiteCopy(w, backup.id, remote, target, { destinationId, remotePath: `b/panel.example.com/${site.slug}` });
+  w.db.update(sites).set({ serverId: lostId }).where(eq(sites.id, site.id)).run();
+  w.db.update(backups).set({ serverId: lostId }).where(eq(backups.id, backup.id)).run();
+  fs.rmSync(sitePaths(w.config, site.slug).root, { recursive: true, force: true });
+  fs.rmSync(backup.path, { recursive: true, force: true });
+  w.dbAdmin.databases.delete(site.dbName);
+  w.docker.containers.delete(site.containerName);
+  return { site: w.db.select().from(sites).where(eq(sites.id, site.id)).get()!, backup };
+}
+
+/** A recovery of `lead` that brings `follower` back with it, queued as Recover sites queues one (services/recovery.ts). */
+function queueTogether(w: TestWorld, targetId: number, lead: { site: SiteRow; backupId: number; destinationId: number }, follower: { site: SiteRow; backupId: number; destinationId: number }) {
+  const leader = w.worker.enqueue(
+    'site.recover',
+    { siteId: lead.site.id, backupId: lead.backupId, destinationId: lead.destinationId, targetServerId: targetId, asNew: false, together: [follower.site.id] },
+    { id: lead.site.id, slug: lead.site.slug },
+    { serverId: targetId },
+  );
+  const waiting = w.worker.enqueue(
+    'site.recover',
+    { siteId: follower.site.id, backupId: follower.backupId, destinationId: follower.destinationId, targetServerId: targetId, asNew: false, recoveredBy: leader.id },
+    { id: follower.site.id, slug: follower.site.slug },
+    { serverId: targetId },
+  );
+  return { leader, waiting };
 }
 
 describe('recovery', () => {
@@ -306,12 +349,13 @@ describe('recovery', () => {
     expect(JSON.parse(job.payload)).toMatchObject({ backupId: backup.id });
   });
 
-  it('brings an app back only with the site whose hostname it routes on', async () => {
+  it('brings an app back only with the site whose hostname it routes on, in one job, both or neither', async () => {
     const w = await makeWorld({ exec: hostExec });
     const s2 = w.addSshServer('s2', { real: true, publicIp: '203.0.113.20' });
     const { site, backup, destinationId, lost } = await siteOnLostServer(w, s2);
     const host = site.devHostname!;
     const app = addContainerApp(w, 'shopapp', { serverId: lost.id, status: 'stopped', routes: [{ host, match: 'prefix', path: '/api' }] });
+    // Its copy at the destination is gone: the app can't come back.
     const appBackup = w.db
       .insert(backups)
       .values({ siteId: app.id, siteSlug: app.slug, type: 'scheduled', status: 'complete', path: path.join(w.config.paths.backups, 'shopapp', '20261201-030000'), serverId: lost.id, filesPresent: 1, createdAt: Date.now() })
@@ -321,18 +365,134 @@ describe('recovery', () => {
 
     // Either alone would leave the app's routes on a hostname that leads to another server.
     await expect(queueSiteRecovery(w.core, site, { backupId: backup.id, targetServerId: s2.id })).rejects.toThrow(
-      `The container app "shopapp" has routes on ${host}, which belongs to it, and is not on "s2": recover them together, or change those routes first.`,
+      `The container app "shopapp" has routes on ${host}, which belongs to it, and is not on "s2": recover them together with Recover sites, or change those routes first.`,
     );
     await expect(queueSiteRecovery(w.core, app, { backupId: appBackup.id, targetServerId: s2.id })).rejects.toThrow(
-      `It has routes on ${host}, which "${site.slug}" holds, and that is not on "s2": recover them together, or take those routes off first.`,
+      `It has routes on ${host}, which "${site.slug}" holds, and that is not on "s2": recover them together with Recover sites, or take those routes off first.`,
     );
     const alone = await queueServerRecovery(w.core, lost.id, { targetServerId: s2.id, slugs: ['shopapp'] });
     expect(alone.jobs).toEqual([]);
     expect(alone.skipped.map((skip) => skip.slug)).toEqual(['shopapp']);
-    // Together, both go.
+
+    // Together: one job brings both, and the app's own job waits on it.
     const both = await queueServerRecovery(w.core, lost.id, { targetServerId: s2.id });
     expect(both.skipped).toEqual([]);
-    expect(both.jobs.map((job) => job.siteSlug).sort()).toEqual([site.slug, 'shopapp'].sort());
+    const [lead, waiting] = both.jobs;
+    expect(JSON.parse(lead!.payload)).toMatchObject({ siteId: site.id, together: [app.id] });
+    expect(JSON.parse(waiting!.payload)).toMatchObject({ siteId: app.id, recoveredBy: lead!.id });
+    // The app does not come back, so neither does the site: what was built of it is undone.
+    const done = await runJob(w, lead!.id);
+    expect(done.status).toBe('failed');
+    expect(w.db.select().from(sites).where(eq(sites.id, site.id)).get()!.serverId).toBe(lost.id);
+    expect(s2.docker.containers.has(site.containerName)).toBe(false);
+    expect(s2.dbAdmin.databases.has(site.dbName)).toBe(false);
+    expect(w.db.select().from(moveCleanups).all()).toEqual([]);
+    expect(await logOf(w, lead!.id)).toContain(`Nothing of "${site.slug}" is left on "s2"; the site is as it was.`);
+    expect(w.db.select().from(jobs).where(eq(jobs.id, waiting!.id)).get()).toMatchObject({
+      status: 'failed',
+      error: `It comes back only with "${site.slug}", in job #${lead!.id}, which failed. Nothing was changed.`,
+    });
+  });
+
+  it('cuts over the sites of one recovery together, and ends their jobs with it', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const s2 = w.addSshServer('s2', { real: true, publicIp: '203.0.113.20' });
+    const first = await siteOnLostServer(w, s2);
+    const second = await alsoOnLostServer(w, s2, first.lost.id, first.destinationId, 'Cafe');
+    const { leader, waiting } = queueTogether(
+      w,
+      s2.id,
+      { site: first.site, backupId: first.backup.id, destinationId: first.destinationId },
+      { site: second.site, backupId: second.backup.id, destinationId: first.destinationId },
+    );
+
+    const done = await runJob(w, leader.id);
+    expect(done.error).toBeNull();
+    for (const site of [first.site, second.site]) {
+      expect(w.db.select().from(sites).where(eq(sites.id, site.id)).get()).toMatchObject({ serverId: s2.id, status: 'running' });
+      expect(s2.docker.containers.get(site.containerName)).toBe('running');
+    }
+    expect(w.db.select().from(moveCleanups).all().map((c) => c.siteSlug).sort()).toEqual([first.site.slug, second.site.slug].sort());
+    // Its own job ended with that one, without running.
+    expect(w.db.select().from(jobs).where(eq(jobs.id, waiting.id)).get()).toMatchObject({ status: 'succeeded', result: JSON.stringify({ recoveredBy: leader.id }) });
+    expect(await logOf(w, waiting.id)).toBe(`"${second.site.slug}" came back on "s2" in job #${leader.id}, with "${first.site.slug}", whose routes it shares.`);
+    expect(JSON.parse(done.result!)).toMatchObject({ slug: first.site.slug, together: [{ slug: second.site.slug, toServerId: s2.id }] });
+  });
+
+  it('brings none of them back when the job of one was canceled, before the recovery started or while it ran', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const s2 = w.addSshServer('s2', { real: true, publicIp: '203.0.113.20' });
+    const first = await siteOnLostServer(w, s2);
+    const second = await alsoOnLostServer(w, s2, first.lost.id, first.destinationId, 'Cafe');
+    const members = [
+      { site: first.site, backupId: first.backup.id, destinationId: first.destinationId },
+      { site: second.site, backupId: second.backup.id, destinationId: first.destinationId },
+    ] as const;
+    const untouched = () => {
+      for (const site of [first.site, second.site]) {
+        expect(w.db.select().from(sites).where(eq(sites.id, site.id)).get()!.serverId).toBe(first.lost.id);
+        expect(s2.docker.containers.has(site.containerName)).toBe(false);
+      }
+      expect(w.db.select().from(moveCleanups).all()).toEqual([]);
+    };
+
+    // Canceled before it started.
+    const before = queueTogether(w, s2.id, ...members);
+    expect(w.worker.cancel(before.waiting.id)).toBe('canceled');
+    const refused = await runJob(w, before.leader.id);
+    expect(refused.error).toContain(`"${second.site.slug}" comes back only with this site, and its job no longer waits for this one: it was canceled, or ran. Nothing was changed.`);
+    untouched();
+
+    // Canceled while the other was being built: the cutover finds it gone.
+    const during = queueTogether(w, s2.id, ...members);
+    const start = s2.docker.onStart;
+    s2.docker.onStart = (name) => {
+      start?.(name);
+      if (name === second.site.containerName) w.worker.cancel(during.waiting.id);
+    };
+    const stopped = await runJob(w, during.leader.id);
+    expect(stopped.error).toBe(`Job #${during.waiting.id} of "${second.site.slug}", which comes back only with "${first.site.slug}", "${second.site.slug}", was canceled meanwhile. Nothing was changed.`);
+    untouched();
+  });
+
+  it('says which recoveries it queued: a site that gained a job meanwhile is left out, and a group not queued whole is none', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const s2 = w.addSshServer('s2', { real: true, publicIp: '203.0.113.20' });
+    const first = await siteOnLostServer(w, s2);
+    const second = await alsoOnLostServer(w, s2, first.lost.id, first.destinationId, 'Cafe');
+    // A job of its own on the second site, started while the first was looked at.
+    const busy = w.worker.enqueue('demo', { steps: 1 });
+    const activeSiteJob = w.worker.activeSiteJob.bind(w.worker);
+    let asked = 0;
+    w.worker.activeSiteJob = (siteId: number) => (siteId === second.site.id && ++asked >= 2 ? busy : activeSiteJob(siteId));
+    const res = await queueServerRecovery(w.core, first.lost.id, { targetServerId: s2.id });
+    expect(res.jobs.map((job) => job.siteSlug)).toEqual([first.site.slug]);
+    expect(res.skipped).toHaveLength(1);
+    expect(res.skipped[0]!.slug).toBe(second.site.slug);
+    expect(res.skipped[0]!.reason).toMatch(new RegExp(`^Job #${busy.id} \\(.+\\) is on it\\. Wait for it, or cancel it under Jobs\\.$`));
+    w.worker.activeSiteJob = activeSiteJob;
+    w.db.delete(jobs).run();
+
+    // An app and the site it routes on, whose second job can't be queued: the first is taken back.
+    const app = addContainerApp(w, 'shopapp', { serverId: first.lost.id, status: 'stopped', routes: [{ host: first.site.devHostname!, match: 'prefix', path: '/api' }] });
+    const appBackup = w.db
+      .insert(backups)
+      .values({ siteId: app.id, siteSlug: app.slug, type: 'scheduled', status: 'complete', path: path.join(w.config.paths.backups, 'shopapp', '20261201-030000'), serverId: first.lost.id, filesPresent: 1, createdAt: Date.now() })
+      .returning()
+      .get();
+    w.db.insert(backupCopies).values({ backupId: appBackup.id, destinationId: first.destinationId, status: 'complete', remotePath: 'b/panel.example.com/shopapp', createdAt: Date.now() }).run();
+    const enqueue = w.worker.enqueue.bind(w.worker);
+    w.worker.enqueue = ((type, payload, site, opts) => {
+      if (site?.id === app.id) throw jobConflict('Site "shopapp" already has an active job');
+      return enqueue(type, payload, site, opts);
+    }) as typeof w.worker.enqueue;
+    const group = await queueServerRecovery(w.core, first.lost.id, { targetServerId: s2.id, slugs: [first.site.slug, 'shopapp'] });
+    expect(group.jobs).toEqual([]);
+    expect(group.skipped.map((skip) => [skip.slug, skip.reason])).toEqual([
+      [first.site.slug, 'Site "shopapp" already has an active job'],
+      ['shopapp', 'Site "shopapp" already has an active job'],
+    ]);
+    expect(w.db.select().from(jobs).where(eq(jobs.type, 'site.recover')).all().map((job) => job.status)).toEqual(['canceled']);
   });
 
   it('refuses a site that is still on its server, and one whose server answers', async () => {
@@ -844,6 +1004,33 @@ describe('recovery', () => {
     const after = await queueServerRecovery(w.core, 1, { targetServerId: 1 });
     expect(after.skipped).toEqual([]);
     expect(JSON.parse(after.jobs[0]!.payload)).toMatchObject({ backupId: newest.id, destinationId });
+  });
+
+  it('waits for no copy at a destination that is switched off, which the uploader passes over', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = await makeSite(w);
+    const older = await w.core.backup.create(site, 'scheduled', {});
+    const remote = fs.mkdtempSync(path.join(w.config.srvRoot, 'remote-'));
+    fs.cpSync(older.path, remote, { recursive: true });
+    const destinationId = offsiteCopy(w, older.id, remote, null);
+    const newest = await w.core.backup.create(site, 'scheduled', {});
+    const off = w.offsite.create({
+      name: 'off',
+      provider: 's3',
+      config: { accessKeyId: 'AKIA', region: 'eu-central-1', bucket: 'c', prefix: 'panel.example.com' },
+      secrets: { secretAccessKey: 'sekrit' },
+    });
+    w.db.update(backupDestinations).set({ enabled: 0 }).where(eq(backupDestinations.id, off.id)).run();
+    w.db.insert(backupCopies).values({ backupId: newest.id, destinationId: off.id, status: 'pending', remotePath: 'c/panel.example.com/y', createdAt: Date.now() }).run();
+    w.dbAdmin.databases.delete(site.dbName);
+    w.docker.containers.delete(site.containerName);
+    fs.rmSync(older.path, { recursive: true, force: true });
+    fs.rmSync(newest.path, { recursive: true, force: true });
+
+    expect((await siteRecoveryReport(w.core, site)).waiting).toBeNull();
+    const { jobs: queued, skipped } = await queueServerRecovery(w.core, 1, { targetServerId: 1 });
+    expect(skipped).toEqual([]);
+    expect(JSON.parse(queued[0]!.payload)).toMatchObject({ backupId: older.id, destinationId });
   });
 
   it("stops before it changes anything when a backup's files left the target after it was picked", async () => {

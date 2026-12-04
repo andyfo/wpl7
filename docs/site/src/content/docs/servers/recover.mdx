@@ -42,18 +42,20 @@ from its [offsite copy](/docs/backups/offsite/) and builds the site on the serve
 4. Confirm. The button says how many sites come back. Sites left out when you confirm, and why,
    show then.
 
-Each site gets a job of its own. The jobs run one after another on the target server.
+Each site gets a job of its own. The jobs run one after another on the target server. A site that
+another job got meanwhile is left out, and the dialog then lists it with why.
 
 **Recover sites** takes each site's own backups only. A backup of a deleted site that had the
 same name shows in the site's **Recover** dialog, to pick by hand.
 
 A container app that routes paths on another site's hostname comes back with that site, onto
-the same server, or neither does.
+the same server, in one job: both of them, or neither. **Recover** on one of them alone is
+refused; use **Recover sites**, or take those routes off first.
 
 After the panel's own server is installed from its snapshot, the offsite copies that were still
-being made then are checked where they are. A site whose newest backup is still being checked
-is left out of **Recover sites** until it is done. Its **Recover** dialog lets you pick an older
-one.
+being made then are checked where they are. A site whose newest backup is still being checked,
+at a destination that is switched on, is left out of **Recover sites** until it is done. Its
+**Recover** dialog lets you pick an older one.
 
 ## Recover one site
 

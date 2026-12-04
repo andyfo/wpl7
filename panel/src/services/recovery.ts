@@ -143,8 +143,11 @@ interface StateInput {
   shutOut?: 'key' | 'hostKey' | null;
   /** Its server's databases, asked once per server; only when it answers. */
   dbs?: { names: Set<string> } | { error: string };
-  /** The job asking, which is the site's active job itself (jobs/handlers/recover.ts). */
-  exceptJobId?: number;
+  /**
+   * The jobs asking, which are the site's active job themselves (jobs/handlers/recover.ts): the
+   * recovery's own, and the jobs of the sites that come back in it.
+   */
+  exceptJobIds?: readonly number[];
 }
 
 /** Where a site stands, and why it can't be recovered when it can't. */
@@ -160,7 +163,7 @@ export async function siteRecoveryState(
     return { state: 'busy', refusal: site.status === 'provisioning' ? 'It is being made.' : 'It is being deleted.' };
   }
   const job = s.worker.activeSiteJob(site.id);
-  if (job && job.id !== input.exceptJobId) {
+  if (job && !input.exceptJobIds?.includes(job.id)) {
     return {
       state: 'busy',
       refusal: `Job #${job.id} (${jobLabel(job.type)}) is ${job.type === 'site.recover' ? 'bringing it back' : 'on it'}. Wait for it, or cancel it under Jobs.`,
@@ -279,7 +282,8 @@ function settlingBackup(s: CoreServices, site: SiteRow, than: number, gone: Read
       .select({ status: backupCopies.status, nextAttemptAt: backupCopies.nextAttemptAt, name: backupDestinations.name })
       .from(backupCopies)
       .innerJoin(backupDestinations, eq(backupDestinations.id, backupCopies.destinationId))
-      .where(eq(backupCopies.backupId, row.id))
+      // Only what the uploader settles: it passes over a switched-off destination.
+      .where(and(eq(backupCopies.backupId, row.id), eq(backupDestinations.enabled, 1)))
       .all()
       .find((c) => c.status === 'pending' || c.status === 'uploading' || (c.status === 'failed' && c.nextAttemptAt !== null));
     if (copy) return { backup: row, destination: copy.name };
@@ -462,21 +466,55 @@ export function checkRecoverRequest(
  * services/sites.ts). Fine when the other is on the target already, or comes back there in the same
  * request (`together`). Null when nothing is in the way.
  */
-function routesRefusal(s: CoreServices, site: SiteRow, target: ServerRow, together: ReadonlySet<string>): string | null {
+export function routesRefusal(s: CoreServices, site: SiteRow, target: ServerRow, together: ReadonlySet<string>): string | null {
   const away = (slug: string) => !together.has(slug) && s.db.select({ serverId: sites.serverId }).from(sites).where(eq(sites.slug, slug)).get()?.serverId !== target.id;
   const onIt = appsRoutingOn(s.db, site).filter((r) => away(r.slug));
   if (onIt.length > 0) {
     const apps = [...new Set(onIt.map((r) => `"${r.slug}"`))].join(', ');
-    return `The container app ${apps} has routes on ${[...new Set(onIt.map((r) => r.host))].join(', ')}, which belongs to it, and is not on "${target.name}": recover them together, or change those routes first.`;
+    return `The container app ${apps} has routes on ${[...new Set(onIt.map((r) => r.host))].join(', ')}, which belongs to it, and is not on "${target.name}": recover them together with Recover sites, or change those routes first.`;
   }
   if (isContainerApp(site)) {
     const borrowed = s.apps.detail(site).routes.filter((r) => r.borrowedFrom !== null && away(r.borrowedFrom));
     if (borrowed.length > 0) {
       const owners = [...new Set(borrowed.map((r) => `"${r.borrowedFrom}"`))].join(', ');
-      return `It has routes on ${[...new Set(borrowed.map((r) => r.host))].join(', ')}, which ${owners} holds, and that is not on "${target.name}": recover them together, or take those routes off first.`;
+      return `It has routes on ${[...new Set(borrowed.map((r) => r.host))].join(', ')}, which ${owners} holds, and that is not on "${target.name}": recover them together with Recover sites, or take those routes off first.`;
     }
   }
   return null;
+}
+
+/** The sites this one shares routes with: the apps with a path on its hostnames, and, for an app, the sites whose hostnames it has paths on. */
+function routeLinks(s: CoreServices, site: SiteRow): string[] {
+  const linked = appsRoutingOn(s.db, site).map((r) => r.slug);
+  if (isContainerApp(site)) {
+    for (const route of s.apps.detail(site).routes) if (route.borrowedFrom !== null) linked.push(route.borrowedFrom);
+  }
+  return linked;
+}
+
+/** These sites grouped by the routes they share, each group in the order given: one recovery job each (recoverSites). */
+function routeGroups<T extends { site: SiteRow }>(s: CoreServices, plans: T[]): T[][] {
+  const bySlug = new Map(plans.map((plan) => [plan.site.slug, plan]));
+  const placed = new Set<string>();
+  const groups: T[][] = [];
+  for (const plan of plans) {
+    if (placed.has(plan.site.slug)) continue;
+    const group: T[] = [];
+    const next = [plan];
+    placed.add(plan.site.slug);
+    while (next.length > 0) {
+      const current = next.shift()!;
+      group.push(current);
+      for (const slug of routeLinks(s, current.site)) {
+        const linked = bySlug.get(slug);
+        if (!linked || placed.has(slug)) continue;
+        placed.add(slug);
+        next.push(linked);
+      }
+    }
+    groups.push(group.sort((a, b) => plans.indexOf(a) - plans.indexOf(b)));
+  }
+  return groups;
 }
 
 /** `POST /api/sites/:slug/recover`: one site, from the backup asked for. */
@@ -573,21 +611,85 @@ export async function queueServerRecovery(
       dropped = true;
     }
   }
-  const jobs = planned.map(({ site, checked }) =>
-    s.worker.enqueue(
-      'site.recover',
-      { siteId: site.id, backupId: checked.backup.row.id, destinationId: checked.destinationId, targetServerId: target.id, asNew: false },
-      { id: site.id, slug: site.slug },
-      { serverId: target.id },
-    ),
-  );
+  // One job a group, the sites it shares routes with coming back in it, all of them or none. Each of
+  // those has a job of its own that waits on it and holds its site meanwhile.
+  const jobs: JobRow[] = [];
+  for (const group of routeGroups(s, planned)) {
+    // Checked again right before, with nothing awaited from here to the last insert: a site may have
+    // gained a job of its own while the others were looked at.
+    const busy = group.flatMap((plan) => {
+      const job = s.worker.activeSiteJob(plan.site.id);
+      return job ? [{ slug: plan.site.slug, job }] : [];
+    });
+    if (busy.length > 0) {
+      for (const plan of group) {
+        const own = busy.find((b) => b.slug === plan.site.slug);
+        skipped.push({
+          slug: plan.site.slug,
+          reason: own
+            ? `Job #${own.job.id} (${jobLabel(own.job.type)}) is on it. Wait for it, or cancel it under Jobs.`
+            : `It comes back only with ${busy.map((b) => `"${b.slug}"`).join(', ')}, which another job is on.`,
+        });
+      }
+      continue;
+    }
+    const queued: JobRow[] = [];
+    try {
+      const [lead, ...rest] = group;
+      const leader = s.worker.enqueue(
+        'site.recover',
+        {
+          siteId: lead!.site.id,
+          backupId: lead!.checked.backup.row.id,
+          destinationId: lead!.checked.destinationId,
+          targetServerId: target.id,
+          asNew: false,
+          together: rest.map((plan) => plan.site.id),
+        },
+        { id: lead!.site.id, slug: lead!.site.slug },
+        { serverId: target.id },
+      );
+      queued.push(leader);
+      for (const plan of rest) {
+        queued.push(
+          s.worker.enqueue(
+            'site.recover',
+            {
+              siteId: plan.site.id,
+              backupId: plan.checked.backup.row.id,
+              destinationId: plan.checked.destinationId,
+              targetServerId: target.id,
+              asNew: false,
+              recoveredBy: leader.id,
+            },
+            { id: plan.site.id, slug: plan.site.slug },
+            { serverId: target.id },
+          ),
+        );
+      }
+      jobs.push(...queued);
+    } catch (err) {
+      if (!(err instanceof AppError)) throw err;
+      // None of the group, then: what was queued of it is canceled before any of it runs.
+      for (const job of queued) s.worker.cancel(job.id);
+      for (const plan of group) skipped.push({ slug: plan.site.slug, reason: err.message });
+    }
+  }
 
   const external: string[] = [];
   if (target.id !== serverId) {
     const kept = s.db.select().from(sites).where(and(eq(sites.serverId, serverId), externalSites())).all();
     for (const site of kept) {
       if (body.slugs && !body.slugs.includes(site.slug)) continue;
-      const updated = await s.connections.update(site, { storageServerId: target.id });
+      let updated: SiteRow;
+      try {
+        updated = await s.connections.update(site, { storageServerId: target.id });
+      } catch (err) {
+        // The jobs above are queued whatever becomes of this one: it is reported with them.
+        if (!(err instanceof AppError)) throw err;
+        skipped.push({ slug: site.slug, reason: err.message });
+        continue;
+      }
       // A copy on the old server is no longer the one the next backup builds on: it starts over.
       await s.externalBackups.forgetMirror(site).catch(() => undefined);
       if (updated.serverId === target.id) external.push(site.slug);

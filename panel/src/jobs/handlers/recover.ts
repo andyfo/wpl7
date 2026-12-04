@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { appRoutes, appSettings, backups, jobs, moveCleanups, siteDatabases, sites, type BackupRow, type MoveCleanupRow, type SiteRow } from '../../db/schema.js';
 import type { CoreServices } from '../../services/index.js';
 import type { ServerHandle } from '../../servers/registry.js';
-import type { JobContext } from '../context.js';
+import { JobContext } from '../context.js';
 import { assertPhpImage, siteImage, sitePaths } from '../../services/siteSpec.js';
 import { hasDatabase, isContainerApp, isExternal, isPhpSite } from '../../lib/siteKind.js';
 import { loadSite, probeOptsFor, probeSite, removeSiteContainers, rewriteWordPressUrls, siteDomains, siteUrl, stopGraceOf, updateSiteRow, writeSiteJson } from './shared.js';
@@ -18,7 +18,7 @@ import { appRows, runningReference } from '../../services/appSpec.js';
 import { pinned, pullAuthFor, pullPinned } from '../../services/appImages.js';
 import { repointSiteDns, writeForwarding, type DnsRepoint } from './siteHandover.js';
 import { finalizeCleanup } from './move.js';
-import { checkRecoverRequest, serverAnswers, serverReach, siteRecoveryState, siteRowFromManifest, type BackupManifest } from '../../services/recovery.js';
+import { checkRecoverRequest, routesRefusal, serverAnswers, serverReach, siteRecoveryState, siteRowFromManifest, type BackupManifest } from '../../services/recovery.js';
 import { TABLE_PREFIX_RE } from '../../../shared/schemas.js';
 import type { RecoveryState } from '../../../shared/types.js';
 
@@ -30,6 +30,14 @@ export const siteRecoverPayload = z.object({
   targetServerId: z.number().int(),
   /** A deleted site made again from this backup (services/recovery.ts): its row is new, and goes again on a failure. */
   asNew: z.boolean().default(false),
+  /**
+   * Sites that share routes with this one - a container app's path on another site's hostname -,
+   * which come back in this job with it, all of them or none (recoverSites). Each has a job of its
+   * own that waits on this one (`recoveredBy`) and holds its site meanwhile.
+   */
+  together: z.array(z.number().int()).default([]),
+  /** This site comes back in that job, with the sites it shares routes with: this job only says how that went. */
+  recoveredBy: z.number().int().optional(),
 });
 
 const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -56,9 +64,72 @@ async function readManifestOn(h: ServerHandle, dir: string): Promise<BackupManif
  * day later. On its own server, what is left of the site is set aside rather than deleted.
  */
 export async function siteRecover(ctx: JobContext<z.infer<typeof siteRecoverPayload>>, s: CoreServices): Promise<void> {
-  if (!ctx.payload.asNew) return recoverSite(ctx, s, ctx.payload.siteId, null);
-  const made = await makeDeletedSite(ctx, s);
-  return recoverSite(ctx, s, made.siteId, made);
+  const p = ctx.payload;
+  if (p.recoveredBy !== undefined) return recoveredWith(ctx, s, p.recoveredBy);
+  if (p.asNew) {
+    const made = await makeDeletedSite(ctx, s);
+    return recoverSites(ctx, s, [{ siteId: made.siteId, backupId: made.backup.id, destinationId: null, prepared: made }], []);
+  }
+  const followers = waitingWith(s, ctx.jobId, p.together);
+  const members: Member[] = [{ siteId: p.siteId, backupId: p.backupId, destinationId: p.destinationId, prepared: null }, ...followers.map((f) => f.member)];
+  return recoverSites(ctx, s, members, followers.map((f) => f.jobId));
+}
+
+/**
+ * The jobs of the sites that come back in this one (`together`), each still waiting on it. One that
+ * no longer waits - canceled, or run before this one - means none of them may come back now.
+ */
+function waitingWith(s: CoreServices, jobId: number, together: number[]): { jobId: number; member: Member }[] {
+  if (together.length === 0) return [];
+  const waiting = s.db
+    .select({ id: jobs.id, payload: jobs.payload })
+    .from(jobs)
+    .where(and(eq(jobs.type, 'site.recover'), eq(jobs.status, 'queued')))
+    .all()
+    .flatMap((job) => {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(job.payload);
+      } catch {
+        return [];
+      }
+      const payload = siteRecoverPayload.safeParse(parsed);
+      return payload.success && payload.data.recoveredBy === jobId ? [{ jobId: job.id, payload: payload.data }] : [];
+    });
+  return together.map((siteId) => {
+    const found = waiting.find((w) => w.payload.siteId === siteId);
+    if (!found) {
+      let name = `site #${siteId}`;
+      try {
+        name = `"${loadSite(s.db, siteId).slug}"`;
+      } catch {
+        // deleted meanwhile: its number names it
+      }
+      throw new Error(`${name} comes back only with this site, and its job no longer waits for this one: it was canceled, or ran. Nothing was changed.`);
+    }
+    return {
+      jobId: found.jobId,
+      member: { siteId, backupId: found.payload.backupId, destinationId: found.payload.destinationId, prepared: null },
+    };
+  });
+}
+
+/**
+ * The job of a site that comes back in another one (`recoveredBy`), with the sites it shares routes
+ * with. That job settles this one when it ends (recoverSites): this runs only when it did not, the
+ * other job canceled before it started, or this one started first.
+ */
+async function recoveredWith(ctx: JobContext<z.infer<typeof siteRecoverPayload>>, s: CoreServices, leaderId: number): Promise<void> {
+  const leader = s.db.select({ status: jobs.status }).from(jobs).where(eq(jobs.id, leaderId)).get();
+  if (leader?.status === 'succeeded') {
+    ctx.info(`It came back in job #${leaderId}, with the sites it shares routes with.`);
+    return;
+  }
+  throw new Error(
+    leader?.status === 'queued' || leader?.status === 'running'
+      ? `It comes back in job #${leaderId}, with the sites it shares routes with, and that job has not started. Nothing was changed, and that job now brings none of them back: recover them again.`
+      : `It comes back only with the sites it shares routes with, in job #${leaderId}, which did not bring them back. Nothing was changed.`,
+  );
 }
 
 /**
@@ -127,399 +198,167 @@ async function makeDeletedSite(
   return { siteId, backup, manifest };
 }
 
-async function recoverSite(
+/** A site a recovery job brings back, and the backup it comes from. */
+interface Member {
+  siteId: number;
+  backupId: number;
+  /** A destination with a complete copy, or null for the backup's own files on the target. */
+  destinationId: number | null;
+  /** A deleted site made again: its row is new, and its backup is on the target already. */
+  prepared: Prepared | null;
+}
+
+/** A site of a recovery, built on the target and not cut over yet (stageRecovery). */
+interface Staged {
+  site: SiteRow;
+  prepared: Prepared | null;
+  fromServerId: number;
+  fromName: string;
+  sameServer: boolean;
+  paths: ReturnType<typeof sitePaths>;
+  primary: string;
+  domains: string[];
+  wasStopped: boolean;
+  extrasBefore: string[];
+  backup: BackupRow;
+  destinationId: number | null;
+  recovering: SiteRow;
+  appImage: PlacedImage | null;
+  inBackup: string[];
+  onTarget: Set<string>;
+  aside: string | null;
+  protection: ProtectionHold;
+}
+
+const probeTimeoutOf = (s: CoreServices) => Math.max(s.config.probeTimeoutMs, 60_000);
+
+/**
+ * Bring sites back from their backups, all of them or none: one, or several that share routes - a
+ * container app's path on another site's hostname -, which have to land on one server together. Each
+ * is built on the target in turn (stageRecovery), every step undone on a failure; then they are cut
+ * over in one transaction, and the steps after it run for each (finishRecovery). `followers` are the
+ * jobs of the sites after the first, which wait on this one and end with it.
+ */
+async function recoverSites(
   ctx: JobContext<z.infer<typeof siteRecoverPayload>>,
   s: CoreServices,
-  siteId: number,
-  prepared: Prepared | null,
+  members: Member[],
+  followers: number[],
 ): Promise<void> {
-  const p = ctx.payload;
-  let site = loadSite(s.db, siteId);
+  const target = s.servers.handleFor(ctx.payload.targetServerId);
+  const slugs = members.map((member) => loadSite(s.db, member.siteId).slug);
+  const names = slugs.map((slug) => `"${slug}"`).join(', ');
+  const except = [ctx.jobId, ...followers];
+  const together = new Set(slugs);
+  const releases: (() => Promise<void>)[] = [];
+  const staged: Staged[] = [];
+  let committed = false;
+  try {
+    for (const member of members) staged.push(await stageRecovery(ctx, s, member, { target, except, together, releases }));
+
+    // ------------------------------------------------------------ 5: cutover, of every site at once
+    const cleanupIds: (number | null)[] = [];
+    s.db.transaction(() => {
+      // One whose job was canceled while the others were built: none of them comes back.
+      for (const [i, id] of followers.entries()) {
+        if (s.db.select({ status: jobs.status }).from(jobs).where(eq(jobs.id, id)).get()?.status !== 'queued') {
+          throw new Error(`Job #${id} of "${slugs[i + 1]}", which comes back only with ${names}, was canceled meanwhile. Nothing was changed.`);
+        }
+      }
+      for (const st of staged) cleanupIds.push(commitRecovery(s, st, target));
+      // Their jobs end with this one.
+      const now = Date.now();
+      for (const id of followers) {
+        s.db
+          .update(jobs)
+          .set({ status: 'succeeded', startedAt: now, finishedAt: now, result: JSON.stringify({ recoveredBy: ctx.jobId }) })
+          .where(eq(jobs.id, id))
+          .run();
+      }
+    });
+    ctx.clearCompensations(); // the target is authoritative now - never tear it down below
+    committed = true;
+    for (const [i, id] of followers.entries()) {
+      new JobContext(id, {}, s.db).info(`"${slugs[i + 1]}" came back on "${target.name}" in job #${ctx.jobId}, with "${slugs[0]}", whose routes it shares.`);
+    }
+
+    const results: Record<string, unknown>[] = [];
+    let failed: unknown = null;
+    for (const [i, st] of staged.entries()) {
+      try {
+        results.push(await finishRecovery(ctx, s, st, target, cleanupIds[i] ?? null));
+      } catch (err) {
+        failed ??= err;
+      }
+    }
+    if (failed !== null) throw failed;
+    ctx.setResult(results.length === 1 ? results[0]! : { ...results[0]!, together: results.slice(1) });
+    ctx.info('Recovery complete.');
+  } catch (err) {
+    ctx.error(`Recovery failed: ${errMsg(err)}`);
+    if (committed) {
+      ctx.error(
+        `The recovery itself SUCCEEDED - ${names} ${slugs.length === 1 ? 'lives' : 'live'} on "${target.name}" - but a follow-up step ` +
+          `(DNS, or the old server) failed. Nothing was rolled back. Check the DNS records above.`,
+      );
+      throw err;
+    }
+    await ctx.runCompensations();
+    for (const [i, member] of members.entries()) {
+      if (member.prepared) {
+        // The site was made for this recovery: without it, its backups read as a deleted site's again.
+        s.db.delete(sites).where(eq(sites.id, member.siteId)).run();
+        ctx.info(`Nothing of "${slugs[i]}" is left on "${target.name}"; its backups are as they were.`);
+      } else {
+        ctx.info(`Nothing of "${slugs[i]}" is left on "${target.name}"; the site is as it was. Running the recovery again is safe.`);
+      }
+    }
+    // Their jobs end with this one, and say why.
+    const now = Date.now();
+    for (const id of followers) {
+      const error = `It comes back only with "${slugs[0]}", in job #${ctx.jobId}, which failed. Nothing was changed.`;
+      const ended = s.db
+        .update(jobs)
+        .set({ status: 'failed', startedAt: now, finishedAt: now, error })
+        .where(and(eq(jobs.id, id), eq(jobs.status, 'queued')))
+        .run().changes;
+      if (ended > 0) new JobContext(id, {}, s.db).error(error);
+    }
+    throw err;
+  } finally {
+    for (const release of releases.reverse()) await release();
+  }
+}
+
+/**
+ * One site of a recovery, built on the target: checked, its backup brought there, the way cleared,
+ * the site made from the backup. Every step pushes its undoing onto the job (`ctx`), and `releases`
+ * gets what to let go of once the job ends, either way. Nothing points at the target yet.
+ */
+async function stageRecovery(
+  ctx: JobContext<z.infer<typeof siteRecoverPayload>>,
+  s: CoreServices,
+  member: Member,
+  opts: { target: ServerHandle; except: number[]; together: ReadonlySet<string>; releases: (() => Promise<void>)[] },
+): Promise<Staged> {
+  const { target } = opts;
+  const prepared = member.prepared;
+  const site = loadSite(s.db, member.siteId);
   const fromServerId = site.serverId;
   const fromName = s.servers.rowById(fromServerId)?.name ?? `server #${fromServerId}`;
-  const target = s.servers.handleFor(p.targetServerId);
   const sameServer = target.id === fromServerId;
   const paths = sitePaths(s.config, site.slug);
   const domains = siteDomains(site);
   const primary = domains[0]!;
   // A stopped site comes back stopped: it runs on the target only for the probe.
   const wasStopped = site.status === 'stopped';
-  const probeTimeout = Math.max(s.config.probeTimeoutMs, 60_000);
   const extrasBefore = s.databases.extraNames(site.id);
+  const protection: ProtectionHold = { release: null };
+  let resumeFtp: (() => void) | null = null;
+  let aside: string | null = null;
 
   s.monitor.busySlugs.add(site.slug);
-  let committed = false;
-  let resumeFtp: (() => void) | null = null;
-  const protection: ProtectionHold = { release: null };
-  let aside: string | null = null;
-  try {
-    // ------------------------------------------------------------ 0: preflight
-    ctx.info(`Recovering "${site.slug}" from backup #${p.backupId} onto "${target.name}"…`);
-    let state: RecoveryState = 'missing';
-    if (!prepared) {
-      const reach = sameServer ? { answers: true, shutOut: null } : await serverReach(s, fromServerId);
-      const now = await siteRecoveryState(s, site, { ...reach, exceptJobId: ctx.jobId });
-      if (now.refusal) throw new Error(`${now.refusal} Nothing was changed.`);
-      state = now.state;
-    }
-    const checked = checkRecoverRequest(s, site, state, {
-      backupId: prepared?.backup.id ?? p.backupId,
-      // A deleted site's backup is on the target by now (makeDeletedSite).
-      destinationId: prepared ? null : p.destinationId,
-      targetServerId: p.targetServerId,
-    });
-    const blocker = s.backup.deletionBlocker(checked.backup.row, [ctx.jobId]);
-    if (blocker) throw new Error(`${blocker}. Nothing was changed.`);
-
-    const alive = await target.exec.run('true', [], { timeoutMs: 30_000 });
-    if (alive.exitCode !== 0) throw new Error(`"${target.name}" does not answer: ${alive.stderr.trim().slice(0, 200)}`);
-    if ((await target.docker.containerState('wpl7-mariadb')) !== 'running') {
-      throw new Error(`MariaDB is not running on "${target.name}". Nothing was changed.`);
-    }
-    const targetBackupRoot = s.backup.rootFor(target);
-    const need = Math.max((site.diskBytes ?? 0) * 2.5, (checked.backup.row.sizeBytes ?? 0) * 4);
-    const disk = await target.files.statvfs(targetBackupRoot).catch(() => null);
-    if (disk && need > 0 && disk.freeBytes < need) {
-      throw new Error(
-        `Not enough free disk on "${target.name}": ${Math.round(disk.freeBytes / 1e6)}MB free, ~${Math.round(need / 1e6)}MB needed. Nothing was changed.`,
-      );
-    }
-    if (!disk) ctx.warn(`Could not read the free disk space on "${target.name}"; continuing.`);
-    await target.files.mkdirp(s.config.paths.plugins);
-    ctx.checkCanceled();
-
-    // ------------------------------------------------------------ 1: the backup, on the target
-    let backup: BackupRow = checked.backup.row;
-    if (prepared) {
-      // Fetched and checked already, to read the manifest the site was made from.
-    } else if (checked.destinationId === null) {
-      await checkFilesOn(ctx, s, target, backup);
-    } else {
-      backup = await s.offsite.fetchBackup(backup.id, checked.destinationId, ctx, { targetServerId: target.id });
-    }
-    const manifest = prepared ? prepared.manifest : await readManifestOn(target, backup.path);
-    // It lists the site's other databases, which no checksum covers: read as none, they would be
-    // left out and forgotten at the cutover.
-    if (!manifest) {
-      throw new Error(`Backup #${backup.id}'s manifest.json can't be read, so what the backup holds can't be told: pick another backup. Nothing was changed.`);
-    }
-    if (manifest.kind === 'external') {
-      throw new Error('This is a backup of a site hosted elsewhere: it is restored by hand, from its download. Nothing was changed.');
-    }
-    const otherApp = otherAppRefusal(site, manifest);
-    if (otherApp) throw new Error(otherApp);
-    ctx.checkCanceled();
-
-    // ------------------------------------------------------------ 2: what the backup says
-    // Kept on a copy of the row until the cutover: a recovery that fails leaves the row as it was.
-    const recovering: SiteRow = { ...site, serverId: target.id };
-    const offered = s.settings.get('phpVersions') ?? [];
-    if (!isContainerApp(site) && manifest?.phpVersion && manifest.phpVersion !== site.phpVersion) {
-      if (offered.includes(manifest.phpVersion)) {
-        ctx.info(`The backup was taken on PHP ${manifest.phpVersion}; the site comes back on it.`);
-        recovering.phpVersion = manifest.phpVersion;
-      } else {
-        ctx.warn(`The backup was taken on PHP ${manifest.phpVersion}, which is no longer offered; the site comes back on PHP ${site.phpVersion}.`);
-      }
-    }
-    const prefix = manifest?.tablePrefix;
-    if (site.app === 'wordpress' && prefix && TABLE_PREFIX_RE.test(prefix) && prefix !== site.tablePrefix) {
-      ctx.info(`The backup's tables start with ${prefix}, not ${site.tablePrefix}; the site comes back with ${prefix}.`);
-      recovering.tablePrefix = prefix;
-    }
-    if (isPhpSite(site) && typeof manifest?.webRoot === 'string' && manifest.webRoot !== site.webRoot) {
-      const where = (root: string) => (root === '' ? "the site's folder" : root);
-      ctx.warn(`The backup was taken with the web root ${where(manifest.webRoot)}; the site keeps ${where(site.webRoot)}. Change it in Settings if the files need the other.`);
-    }
-    if (hasDatabase(site) && backup.hasDatabase !== 1) {
-      throw new Error(`Backup #${backup.id} holds no database, and "${site.slug}" has one: pick a backup that holds it. Nothing was changed.`);
-    }
-    if (!hasDatabase(site) && backup.hasDatabase === 1) {
-      ctx.warn('The backup holds a database, and the site has none now: it comes back without it. Its dump stays in the backup.');
-    }
-
-    // The backup's other databases must land on names that are free there and belong to no other site.
-    const inBackup = manifestDatabases(manifest);
-    const onTarget = new Set(inBackup.length > 0 || sameServer ? (await target.dbAdmin.inventory()).map((r) => r.name) : []);
-    if (inBackup.length > 0) {
-      const taken = inBackup.filter((n) => onTarget.has(n));
-      if (taken.length > 0) {
-        throw new Error(
-          `"${target.name}" already has a database called ${taken.join(', ')}. ` +
-            (sameServer ? 'Restore the site instead, or delete it under Databases.' : 'Delete it under Databases if no site needs it, then recover again.') +
-            ' Nothing was changed.',
-        );
-      }
-      for (const name of inBackup) {
-        const owner = s.db.select().from(siteDatabases).where(eq(siteDatabases.name, name)).get();
-        if (owner && owner.siteId !== site.id) throw new Error(`The backup's database ${name} is another site's now. Nothing was changed.`);
-      }
-    }
-
-    if (!isContainerApp(site)) {
-      await ensureSiteImage(ctx, target, s.config, recovering.phpVersion);
-      if (isPhpSite(site)) await assertPhpImage(target, siteImage(recovering.phpVersion));
-      // Its drop-in would stay behind with no Redis to talk to.
-      if (site.objectCache === 1 && (await target.docker.imageStack(siteImage(recovering.phpVersion))) === 1) {
-        throw new Error(`"${target.name}" has no object cache yet, because it still has the old site image. Update that server first, or switch this site's object cache off. Nothing was changed.`);
-      }
-    }
-    if (isContainerApp(site) && !sameServer) {
-      // Its plain http routes need a Traefik there that can answer them, as a move checks.
-      const enabled = s.db.select({ scheme: appRoutes.scheme }).from(appRoutes).where(and(eq(appRoutes.siteId, site.id), eq(appRoutes.enabled, 1))).all();
-      await s.apps.assertHttpRoutesOn(target.id, enabled);
-    }
-    const appImage = isContainerApp(site) ? await recoveryImage(ctx, s, target, site, manifest) : null;
-    ctx.checkCanceled();
-
-    // ------------------------------------------------------------ 3: clear the way on the target
-    if (sameServer) {
-      // A deleted site's name may still have a database there that no site uses: someone's data,
-      // which is not this recovery's to drop.
-      if (prepared && hasDatabase(site) && (await target.dbAdmin.inventory()).some((r) => r.name === site.dbName)) {
-        throw new Error(`A database called ${site.dbName} is on "${target.name}" and no site uses it. Delete it under Databases, then try again. Nothing was changed.`);
-      }
-      // What is left of the site there is not a working site, but it is not ours to delete either:
-      // set aside, then kept for a day as the restore keeps the files it replaces.
-      resumeFtp = await s.ftp.suspendSite(site);
-      await removeSiteContainers(target.docker, site.containerName, isContainerApp(site) ? { volumes: true } : undefined);
-      if (hasDatabase(site)) await target.dbAdmin.dropSiteDb(site.dbName, site.dbUser);
-      if (await target.files.exists(paths.root)) {
-        const setAside = `${paths.root}.pre-recover-${tsStamp(new Date())}`;
-        await target.files.rename(paths.root, setAside);
-        aside = setAside;
-        ctx.info(`What was left in the site's folder is set aside in ${setAside}.`);
-        ctx.pushCompensation('put the site folder back', async () => {
-          await rmOn(target, s.config.paths.sites, site.slug);
-          await target.files.rename(setAside, paths.root);
-        });
-      }
-    } else {
-      // Leftovers of the slug there are garbage: an earlier attempt, or the copy a move away from
-      // that server parked, which this recovery supersedes.
-      for (const parked of pendingCleanupsOn(s, site.id, target.id)) {
-        // Removed as a finalize removes it, its forwarding file with it: this recovery takes its place.
-        ctx.info(`Removing the copy an earlier move parked on "${target.name}": this recovery takes its place.`);
-        await finalizeCleanup(ctx, s, parked);
-      }
-      if ((await target.docker.containerState(site.containerName)) !== 'missing') {
-        ctx.warn(`Removing leftover container ${site.containerName} on "${target.name}"`);
-      }
-      await removeSiteContainers(target.docker, site.containerName, isContainerApp(site) ? { volumes: true } : undefined);
-      if (await target.files.exists(paths.root)) {
-        ctx.warn(`Removing leftover files on "${target.name}"`);
-        await rmOn(target, s.config.paths.sites, site.slug);
-      }
-      if (hasDatabase(site)) await target.dbAdmin.dropSiteDb(site.dbName, site.dbUser);
-    }
-
-    // Databases the backup holds that the site no longer lists come back as the site's.
-    const reserved: number[] = [];
-    for (const name of inBackup.filter((n) => !extrasBefore.includes(n))) {
-      const id = s.databases.reserve(site.id, name, null);
-      if (id === null) throw new Error(`The backup's database ${name} is another site's now. Nothing was changed.`);
-      reserved.push(id);
-    }
-    if (reserved.length > 0) {
-      ctx.pushCompensation('forget the databases reserved for the recovery', async () => {
-        s.db.delete(siteDatabases).where(inArray(siteDatabases.id, reserved)).run();
-      });
-    }
-
-    // ------------------------------------------------------------ 4: the site, built on the target
-    await restoreSiteOnServer(
-      ctx,
-      s,
-      target,
-      recovering,
-      domains,
-      {
-        kind: 'archive',
-        filesTarGz: path.join(backup.path, 'files.tar.gz'),
-        dbSqlGz: hasDatabase(site) ? path.join(backup.path, 'db.sql.gz') : null,
-        extraDbs: inBackup.map((name) => ({ name, sqlGz: path.join(backup.path, extraDbFile(name)) })),
-        ranOnFpm: manifest?.stack === 2,
-      },
-      {
-        routing: true,
-        requireWpConfig: site.app === 'wordpress',
-        protection,
-        // A deleted site made again has no other copy for a rollback to leave in place, and the
-        // same backup would fail the same way again: it stays, to be repaired, and is checked once
-        // it is in (step 5). A PHP site's own config still names its database user's old password.
-        probe: prepared
-          ? null
-          : {
-              host: primary,
-              timeoutMs: probeTimeout,
-              message: wasStopped ? `Probing the site on "${target.name}" (it is started briefly for this)…` : `Probing the site on "${target.name}"…`,
-            },
-        ...(appImage ? { appImage: appImage.ref } : {}),
-      },
-    );
-
-    // On its own server its user was made again, without the grants it had on the databases it keeps there.
-    if (sameServer && hasDatabase(site)) {
-      for (const name of extrasBefore.filter((n) => !inBackup.includes(n) && onTarget.has(n))) {
-        await target.dbAdmin.grantDb(name, site.dbUser);
-        ctx.info(`Database ${name} is not in this backup and stays as it is there, the site's as before.`);
-      }
-    }
-
-    // Its address may have changed since the backup: WordPress follows the site's current one.
-    const listed = Array.isArray(manifest?.domains) ? (manifest.domains as unknown[]) : [];
-    const backupPrimary = typeof listed[0] === 'string' ? listed[0] : undefined;
-    if (backupPrimary && backupPrimary !== primary) {
-      if (site.app === 'wordpress') {
-        const rewrite = rewriteWordPressUrls(ctx, s, target, recovering, siteUrl(s.config, backupPrimary), siteUrl(s.config, primary), true);
-        // A WordPress that does not run can't be rewritten either: a deleted site stays regardless.
-        await (prepared
-          ? rewrite.catch((err: unknown) => {
-              ctx.warn(`WordPress's URLs still say ${backupPrimary}, as they could not be rewritten to ${primary}: ${errMsg(err)}`);
-            })
-          : rewrite);
-      } else if (!isContainerApp(site)) {
-        ctx.info(`The backup used ${backupPrimary}. If the site's own config names its address, change it there to ${primary}.`);
-      }
-    }
-    ctx.checkCanceled();
-    if (wasStopped) {
-      ctx.info('The site was stopped; stopping it again.');
-      await target.docker.stopContainer(site.containerName, stopGraceOf(s.db, site));
-    }
-
-    // ------------------------------------------------------------ 5: cutover
-    let cleanupId: number | null = null;
-    // Added after the backup: gone with the lost server, unless the site came back on its own server,
-    // where such a database is still there and stays the site's.
-    const dropped = extrasBefore.filter((n) => !inBackup.includes(n) && !(sameServer && onTarget.has(n)));
-    s.db.transaction(() => {
-      updateSiteRow(s.db, site.id, {
-        serverId: target.id,
-        phpVersion: recovering.phpVersion,
-        tablePrefix: recovering.tablePrefix,
-        status: wasStopped ? 'stopped' : 'running',
-      });
-      if (appImage) {
-        s.db
-          .update(appSettings)
-          .set({ imageId: appImage.imageId, ...(appImage.digest ? { digest: appImage.digest } : {}), updatedAt: Date.now() })
-          .where(eq(appSettings.siteId, site.id))
-          .run();
-      }
-      // Added after this backup: they were on the old server only, and they did not come back.
-      if (dropped.length > 0) {
-        s.db.delete(siteDatabases).where(and(eq(siteDatabases.siteId, site.id), inArray(siteDatabases.name, dropped))).run();
-      }
-      if (!sameServer) {
-        cleanupId = s.db
-          .insert(moveCleanups)
-          .values({
-            siteId: site.id,
-            siteSlug: site.slug,
-            sourceServerId: fromServerId,
-            targetServerId: target.id,
-            containerName: site.containerName,
-            dbName: site.dbName,
-            dbUser: site.dbUser,
-            extraDbs: extrasBefore.length > 0 ? JSON.stringify(extrasBefore) : null,
-            filesPath: paths.root,
-            verifyHosts: JSON.stringify(domains),
-            targetIp: target.row.publicIp,
-            proxyConfigPath: proxyConfigPathFor(s.config.srvRoot, site.slug),
-            status: 'pending',
-            handover: 'pending',
-            createdAt: Date.now(),
-          })
-          .returning({ id: moveCleanups.id })
-          .get().id;
-      }
-    });
-    ctx.clearCompensations(); // the target is authoritative now - never tear it down below
-    committed = true;
-    ctx.info(`"${site.slug}" now lives on "${target.name}", as it was in backup #${backup.id}.`);
-    for (const name of dropped) ctx.warn(`Database ${name} was added after this backup, so it is not in it. It was on "${fromName}" only.`);
-
-    site = loadSite(s.db, site.id);
-    await writeSiteJson(target, s, site);
-    protection.release?.();
-    protection.release = null;
-    await s.security.kick(target.id);
-    if (!sameServer) void s.security.kick(fromServerId);
-    if (isContainerApp(site)) await s.appRoutes.kick(target.id);
-    void s.ftp.kick(target.id);
-    s.databases.kick(target.id);
-
-    if (aside) {
-      // Whole - files, mounts kept out of backups, quarantine - and removed a day from now by
-      // BackupService.gcSafetyCopies, which reads the time in its name.
-      ctx.info(`What was left of the site there is kept for a day in ${aside}.`);
-    }
-
-    if (prepared) {
-      ctx.info(`Checking that the site answers on "${target.name}"…`);
-      // No live HTTP in unit tests; the container state is the check there, as in restoreSiteOnServer.
-      const answers =
-        s.config.nodeEnv === 'test'
-          ? (await target.docker.containerState(site.containerName)) === 'running'
-          : await probeSite(target, site.containerName, primary, probeTimeout, probeOptsFor(site)).catch(() => false);
-      if (!answers) {
-        ctx.warn(
-          isPhpSite(site) && hasDatabase(site)
-            ? "The site does not answer yet. Its database user has a new password: put it in the site's own config, from the Database tab."
-            : 'The site does not answer yet. It stays as the backup brought it back: check its logs, or restore another backup.',
-        );
-      }
-    }
-
-    const dns: DnsRepoint = await repointSiteDns(ctx, s, site, target, { fromName, sameServer, madeAgain: prepared !== null });
-
-    // ------------------------------------------------------------ 6: the old server
-    if (cleanupId !== null) {
-      // One way to the old server, a job of its own in its lane: the server answering again queues
-      // the same job, and two of them must not stop the same copy at once.
-      if (await serverAnswers(s, fromServerId)) {
-        queueHandovers(s, fromServerId);
-        ctx.info(`"${fromName}" answers: a job of its own stops the old copy there and forwards its visitors here.`);
-      } else {
-        ctx.warn(
-          `"${fromName}" does not answer. If it answers again, the panel stops the old copy there, ` +
-            'forwards its visitors here, and removes it a day later.',
-        );
-      }
-    }
-
-    ctx.setResult({
-      slug: site.slug,
-      fromServerId,
-      toServerId: target.id,
-      backupId: backup.id,
-      destinationId: checked.destinationId,
-      backupCreatedAt: backup.createdAt,
-      url: siteUrl(s.config, primary),
-      cleanupId,
-      dns,
-    });
-    ctx.info('Recovery complete.');
-  } catch (err) {
-    ctx.error(`Recovery failed: ${errMsg(err)}`);
-    if (committed) {
-      ctx.error(
-        `The recovery itself SUCCEEDED - "${site.slug}" lives on "${target.name}" - but a follow-up step ` +
-          `(DNS, or the old server) failed. Nothing was rolled back. Check the DNS records above.`,
-      );
-      throw err;
-    }
-    await ctx.runCompensations();
-    if (p.asNew) {
-      // The site was made for this recovery: without it, its backups read as a deleted site's again.
-      s.db.delete(sites).where(eq(sites.id, site.id)).run();
-      ctx.info(`Nothing of "${site.slug}" is left on "${target.name}"; its backups are as they were.`);
-    } else {
-      ctx.info(`Nothing of "${site.slug}" is left on "${target.name}"; the site is as it was. Running the recovery again is safe.`);
-    }
-    throw err;
-  } finally {
+  opts.releases.push(async () => {
     s.monitor.busySlugs.delete(site.slug);
     resumeFtp?.();
     if (protection.release) {
@@ -527,7 +366,393 @@ async function recoverSite(
       await s.security.kick(target.id);
       if (isContainerApp(site)) await s.appRoutes.kick(target.id);
     }
+  });
+
+  // ------------------------------------------------------------ 0: preflight
+  ctx.info(`Recovering "${site.slug}" from backup #${member.backupId} onto "${target.name}"…`);
+  let state: RecoveryState = 'missing';
+  if (!prepared) {
+    const reach = sameServer ? { answers: true, shutOut: null } : await serverReach(s, fromServerId);
+    const now = await siteRecoveryState(s, site, { ...reach, exceptJobIds: opts.except });
+    if (now.refusal) throw new Error(`${now.refusal} Nothing was changed.`);
+    state = now.state;
   }
+  const checked = checkRecoverRequest(s, site, state, {
+    backupId: prepared?.backup.id ?? member.backupId,
+    // A deleted site's backup is on the target by now (makeDeletedSite).
+    destinationId: prepared ? null : member.destinationId,
+    targetServerId: target.id,
+  });
+  // The sites it shares routes with come back in this job too, or are on the target already.
+  const routes = routesRefusal(s, site, target.row, opts.together);
+  if (routes) throw new Error(`${routes} Nothing was changed.`);
+  const blocker = s.backup.deletionBlocker(checked.backup.row, opts.except);
+  if (blocker) throw new Error(`${blocker}. Nothing was changed.`);
+
+  const alive = await target.exec.run('true', [], { timeoutMs: 30_000 });
+  if (alive.exitCode !== 0) throw new Error(`"${target.name}" does not answer: ${alive.stderr.trim().slice(0, 200)}`);
+  if ((await target.docker.containerState('wpl7-mariadb')) !== 'running') {
+    throw new Error(`MariaDB is not running on "${target.name}". Nothing was changed.`);
+  }
+  const targetBackupRoot = s.backup.rootFor(target);
+  const need = Math.max((site.diskBytes ?? 0) * 2.5, (checked.backup.row.sizeBytes ?? 0) * 4);
+  const disk = await target.files.statvfs(targetBackupRoot).catch(() => null);
+  if (disk && need > 0 && disk.freeBytes < need) {
+    throw new Error(
+      `Not enough free disk on "${target.name}": ${Math.round(disk.freeBytes / 1e6)}MB free, ~${Math.round(need / 1e6)}MB needed. Nothing was changed.`,
+    );
+  }
+  if (!disk) ctx.warn(`Could not read the free disk space on "${target.name}"; continuing.`);
+  await target.files.mkdirp(s.config.paths.plugins);
+  ctx.checkCanceled();
+
+  // ------------------------------------------------------------ 1: the backup, on the target
+  let backup: BackupRow = checked.backup.row;
+  if (prepared) {
+    // Fetched and checked already, to read the manifest the site was made from.
+  } else if (checked.destinationId === null) {
+    await checkFilesOn(ctx, s, target, backup);
+  } else {
+    backup = await s.offsite.fetchBackup(backup.id, checked.destinationId, ctx, { targetServerId: target.id });
+  }
+  const manifest = prepared ? prepared.manifest : await readManifestOn(target, backup.path);
+  // It lists the site's other databases, which no checksum covers: read as none, they would be
+  // left out and forgotten at the cutover.
+  if (!manifest) {
+    throw new Error(`Backup #${backup.id}'s manifest.json can't be read, so what the backup holds can't be told: pick another backup. Nothing was changed.`);
+  }
+  if (manifest.kind === 'external') {
+    throw new Error('This is a backup of a site hosted elsewhere: it is restored by hand, from its download. Nothing was changed.');
+  }
+  const otherApp = otherAppRefusal(site, manifest);
+  if (otherApp) throw new Error(otherApp);
+  ctx.checkCanceled();
+
+  // ------------------------------------------------------------ 2: what the backup says
+  // Kept on a copy of the row until the cutover: a recovery that fails leaves the row as it was.
+  const recovering: SiteRow = { ...site, serverId: target.id };
+  const offered = s.settings.get('phpVersions') ?? [];
+  if (!isContainerApp(site) && manifest?.phpVersion && manifest.phpVersion !== site.phpVersion) {
+    if (offered.includes(manifest.phpVersion)) {
+      ctx.info(`The backup was taken on PHP ${manifest.phpVersion}; the site comes back on it.`);
+      recovering.phpVersion = manifest.phpVersion;
+    } else {
+      ctx.warn(`The backup was taken on PHP ${manifest.phpVersion}, which is no longer offered; the site comes back on PHP ${site.phpVersion}.`);
+    }
+  }
+  const prefix = manifest?.tablePrefix;
+  if (site.app === 'wordpress' && prefix && TABLE_PREFIX_RE.test(prefix) && prefix !== site.tablePrefix) {
+    ctx.info(`The backup's tables start with ${prefix}, not ${site.tablePrefix}; the site comes back with ${prefix}.`);
+    recovering.tablePrefix = prefix;
+  }
+  if (isPhpSite(site) && typeof manifest?.webRoot === 'string' && manifest.webRoot !== site.webRoot) {
+    const where = (root: string) => (root === '' ? "the site's folder" : root);
+    ctx.warn(`The backup was taken with the web root ${where(manifest.webRoot)}; the site keeps ${where(site.webRoot)}. Change it in Settings if the files need the other.`);
+  }
+  if (hasDatabase(site) && backup.hasDatabase !== 1) {
+    throw new Error(`Backup #${backup.id} holds no database, and "${site.slug}" has one: pick a backup that holds it. Nothing was changed.`);
+  }
+  if (!hasDatabase(site) && backup.hasDatabase === 1) {
+    ctx.warn('The backup holds a database, and the site has none now: it comes back without it. Its dump stays in the backup.');
+  }
+
+  // The backup's other databases must land on names that are free there and belong to no other site.
+  const inBackup = manifestDatabases(manifest);
+  const onTarget = new Set(inBackup.length > 0 || sameServer ? (await target.dbAdmin.inventory()).map((r) => r.name) : []);
+  if (inBackup.length > 0) {
+    const taken = inBackup.filter((n) => onTarget.has(n));
+    if (taken.length > 0) {
+      throw new Error(
+        `"${target.name}" already has a database called ${taken.join(', ')}. ` +
+          (sameServer ? 'Restore the site instead, or delete it under Databases.' : 'Delete it under Databases if no site needs it, then recover again.') +
+          ' Nothing was changed.',
+      );
+    }
+    for (const name of inBackup) {
+      const owner = s.db.select().from(siteDatabases).where(eq(siteDatabases.name, name)).get();
+      if (owner && owner.siteId !== site.id) throw new Error(`The backup's database ${name} is another site's now. Nothing was changed.`);
+    }
+  }
+
+  if (!isContainerApp(site)) {
+    await ensureSiteImage(ctx, target, s.config, recovering.phpVersion);
+    if (isPhpSite(site)) await assertPhpImage(target, siteImage(recovering.phpVersion));
+    // Its drop-in would stay behind with no Redis to talk to.
+    if (site.objectCache === 1 && (await target.docker.imageStack(siteImage(recovering.phpVersion))) === 1) {
+      throw new Error(`"${target.name}" has no object cache yet, because it still has the old site image. Update that server first, or switch this site's object cache off. Nothing was changed.`);
+    }
+  }
+  if (isContainerApp(site) && !sameServer) {
+    // Its plain http routes need a Traefik there that can answer them, as a move checks.
+    const enabled = s.db.select({ scheme: appRoutes.scheme }).from(appRoutes).where(and(eq(appRoutes.siteId, site.id), eq(appRoutes.enabled, 1))).all();
+    await s.apps.assertHttpRoutesOn(target.id, enabled);
+  }
+  const appImage = isContainerApp(site) ? await recoveryImage(ctx, s, target, site, manifest) : null;
+  ctx.checkCanceled();
+
+  // ------------------------------------------------------------ 3: clear the way on the target
+  if (sameServer) {
+    // A deleted site's name may still have a database there that no site uses: someone's data,
+    // which is not this recovery's to drop.
+    if (prepared && hasDatabase(site) && (await target.dbAdmin.inventory()).some((r) => r.name === site.dbName)) {
+      throw new Error(`A database called ${site.dbName} is on "${target.name}" and no site uses it. Delete it under Databases, then try again. Nothing was changed.`);
+    }
+    // What is left of the site there is not a working site, but it is not ours to delete either:
+    // set aside, then kept for a day as the restore keeps the files it replaces.
+    resumeFtp = await s.ftp.suspendSite(site);
+    await removeSiteContainers(target.docker, site.containerName, isContainerApp(site) ? { volumes: true } : undefined);
+    if (hasDatabase(site)) await target.dbAdmin.dropSiteDb(site.dbName, site.dbUser);
+    if (await target.files.exists(paths.root)) {
+      const setAside = `${paths.root}.pre-recover-${tsStamp(new Date())}`;
+      await target.files.rename(paths.root, setAside);
+      aside = setAside;
+      ctx.info(`What was left in the site's folder is set aside in ${setAside}.`);
+      ctx.pushCompensation('put the site folder back', async () => {
+        await rmOn(target, s.config.paths.sites, site.slug);
+        await target.files.rename(setAside, paths.root);
+      });
+    }
+  } else {
+    // Leftovers of the slug there are garbage: an earlier attempt, or the copy a move away from
+    // that server parked, which this recovery supersedes.
+    for (const parked of pendingCleanupsOn(s, site.id, target.id)) {
+      // Removed as a finalize removes it, its forwarding file with it: this recovery takes its place.
+      ctx.info(`Removing the copy an earlier move parked on "${target.name}": this recovery takes its place.`);
+      await finalizeCleanup(ctx, s, parked);
+    }
+    if ((await target.docker.containerState(site.containerName)) !== 'missing') {
+      ctx.warn(`Removing leftover container ${site.containerName} on "${target.name}"`);
+    }
+    await removeSiteContainers(target.docker, site.containerName, isContainerApp(site) ? { volumes: true } : undefined);
+    if (await target.files.exists(paths.root)) {
+      ctx.warn(`Removing leftover files on "${target.name}"`);
+      await rmOn(target, s.config.paths.sites, site.slug);
+    }
+    if (hasDatabase(site)) await target.dbAdmin.dropSiteDb(site.dbName, site.dbUser);
+  }
+
+  // Databases the backup holds that the site no longer lists come back as the site's.
+  const reserved: number[] = [];
+  for (const name of inBackup.filter((n) => !extrasBefore.includes(n))) {
+    const id = s.databases.reserve(site.id, name, null);
+    if (id === null) throw new Error(`The backup's database ${name} is another site's now. Nothing was changed.`);
+    reserved.push(id);
+  }
+  if (reserved.length > 0) {
+    ctx.pushCompensation('forget the databases reserved for the recovery', async () => {
+      s.db.delete(siteDatabases).where(inArray(siteDatabases.id, reserved)).run();
+    });
+  }
+
+  // ------------------------------------------------------------ 4: the site, built on the target
+  await restoreSiteOnServer(
+    ctx,
+    s,
+    target,
+    recovering,
+    domains,
+    {
+      kind: 'archive',
+      filesTarGz: path.join(backup.path, 'files.tar.gz'),
+      dbSqlGz: hasDatabase(site) ? path.join(backup.path, 'db.sql.gz') : null,
+      extraDbs: inBackup.map((name) => ({ name, sqlGz: path.join(backup.path, extraDbFile(name)) })),
+      ranOnFpm: manifest?.stack === 2,
+    },
+    {
+      routing: true,
+      requireWpConfig: site.app === 'wordpress',
+      protection,
+      // A deleted site made again has no other copy for a rollback to leave in place, and the
+      // same backup would fail the same way again: it stays, to be repaired, and is checked once
+      // it is in (finishRecovery). A PHP site's own config still names its database user's old password.
+      probe: prepared
+        ? null
+        : {
+            host: primary,
+            timeoutMs: probeTimeoutOf(s),
+            message: wasStopped ? `Probing the site on "${target.name}" (it is started briefly for this)…` : `Probing the site on "${target.name}"…`,
+          },
+      ...(appImage ? { appImage: appImage.ref } : {}),
+    },
+  );
+
+  // On its own server its user was made again, without the grants it had on the databases it keeps there.
+  if (sameServer && hasDatabase(site)) {
+    for (const name of extrasBefore.filter((n) => !inBackup.includes(n) && onTarget.has(n))) {
+      await target.dbAdmin.grantDb(name, site.dbUser);
+      ctx.info(`Database ${name} is not in this backup and stays as it is there, the site's as before.`);
+    }
+  }
+
+  // Its address may have changed since the backup: WordPress follows the site's current one.
+  const listed = Array.isArray(manifest?.domains) ? (manifest.domains as unknown[]) : [];
+  const backupPrimary = typeof listed[0] === 'string' ? listed[0] : undefined;
+  if (backupPrimary && backupPrimary !== primary) {
+    if (site.app === 'wordpress') {
+      const rewrite = rewriteWordPressUrls(ctx, s, target, recovering, siteUrl(s.config, backupPrimary), siteUrl(s.config, primary), true);
+      // A WordPress that does not run can't be rewritten either: a deleted site stays regardless.
+      await (prepared
+        ? rewrite.catch((err: unknown) => {
+            ctx.warn(`WordPress's URLs still say ${backupPrimary}, as they could not be rewritten to ${primary}: ${errMsg(err)}`);
+          })
+        : rewrite);
+    } else if (!isContainerApp(site)) {
+      ctx.info(`The backup used ${backupPrimary}. If the site's own config names its address, change it there to ${primary}.`);
+    }
+  }
+  ctx.checkCanceled();
+  if (wasStopped) {
+    ctx.info('The site was stopped; stopping it again.');
+    await target.docker.stopContainer(site.containerName, stopGraceOf(s.db, site));
+  }
+
+  return {
+    site,
+    prepared,
+    fromServerId,
+    fromName,
+    sameServer,
+    paths,
+    primary,
+    domains,
+    wasStopped,
+    extrasBefore,
+    backup,
+    destinationId: checked.destinationId,
+    recovering,
+    appImage,
+    inBackup,
+    onTarget,
+    aside,
+    protection,
+  };
+}
+
+/** Its other databases added after its backup: gone with the lost server, unless it came back on its own server, where such a one is still there and stays its. */
+const droppedDatabases = (st: Staged) => st.extrasBefore.filter((n) => !st.inBackup.includes(n) && !(st.sameServer && st.onTarget.has(n)));
+
+/**
+ * The site's row and records as a recovery leaves them, inside the transaction that cuts over every
+ * site of the job. The parked copy's cleanup on the old server, when it came from another one.
+ */
+function commitRecovery(s: CoreServices, st: Staged, target: ServerHandle): number | null {
+  const { site } = st;
+  updateSiteRow(s.db, site.id, {
+    serverId: target.id,
+    phpVersion: st.recovering.phpVersion,
+    tablePrefix: st.recovering.tablePrefix,
+    status: st.wasStopped ? 'stopped' : 'running',
+  });
+  if (st.appImage) {
+    s.db
+      .update(appSettings)
+      .set({ imageId: st.appImage.imageId, ...(st.appImage.digest ? { digest: st.appImage.digest } : {}), updatedAt: Date.now() })
+      .where(eq(appSettings.siteId, site.id))
+      .run();
+  }
+  // Added after this backup: they were on the old server only, and they did not come back.
+  const dropped = droppedDatabases(st);
+  if (dropped.length > 0) {
+    s.db.delete(siteDatabases).where(and(eq(siteDatabases.siteId, site.id), inArray(siteDatabases.name, dropped))).run();
+  }
+  if (st.sameServer) return null;
+  return s.db
+    .insert(moveCleanups)
+    .values({
+      siteId: site.id,
+      siteSlug: site.slug,
+      sourceServerId: st.fromServerId,
+      targetServerId: target.id,
+      containerName: site.containerName,
+      dbName: site.dbName,
+      dbUser: site.dbUser,
+      extraDbs: st.extrasBefore.length > 0 ? JSON.stringify(st.extrasBefore) : null,
+      filesPath: st.paths.root,
+      verifyHosts: JSON.stringify(st.domains),
+      targetIp: target.row.publicIp,
+      proxyConfigPath: proxyConfigPathFor(s.config.srvRoot, site.slug),
+      status: 'pending',
+      handover: 'pending',
+      createdAt: Date.now(),
+    })
+    .returning({ id: moveCleanups.id })
+    .get().id;
+}
+
+/**
+ * What follows a site's cutover: its files and protection there, a deleted site's own check, its DNS
+ * records, and the old server's part. What the job's result says of it.
+ */
+async function finishRecovery(
+  ctx: JobContext<z.infer<typeof siteRecoverPayload>>,
+  s: CoreServices,
+  st: Staged,
+  target: ServerHandle,
+  cleanupId: number | null,
+): Promise<Record<string, unknown>> {
+  ctx.info(`"${st.site.slug}" now lives on "${target.name}", as it was in backup #${st.backup.id}.`);
+  for (const name of droppedDatabases(st)) ctx.warn(`Database ${name} was added after this backup, so it is not in it. It was on "${st.fromName}" only.`);
+
+  const site = loadSite(s.db, st.site.id);
+  await writeSiteJson(target, s, site);
+  st.protection.release?.();
+  st.protection.release = null;
+  await s.security.kick(target.id);
+  if (!st.sameServer) void s.security.kick(st.fromServerId);
+  if (isContainerApp(site)) await s.appRoutes.kick(target.id);
+  void s.ftp.kick(target.id);
+  s.databases.kick(target.id);
+
+  if (st.aside) {
+    // Whole - files, mounts kept out of backups, quarantine - and removed a day from now by
+    // BackupService.gcSafetyCopies, which reads the time in its name.
+    ctx.info(`What was left of the site there is kept for a day in ${st.aside}.`);
+  }
+
+  if (st.prepared) {
+    ctx.info(`Checking that the site answers on "${target.name}"…`);
+    // No live HTTP in unit tests; the container state is the check there, as in restoreSiteOnServer.
+    const answers =
+      s.config.nodeEnv === 'test'
+        ? (await target.docker.containerState(site.containerName)) === 'running'
+        : await probeSite(target, site.containerName, st.primary, probeTimeoutOf(s), probeOptsFor(site)).catch(() => false);
+    if (!answers) {
+      ctx.warn(
+        isPhpSite(site) && hasDatabase(site)
+          ? "The site does not answer yet. Its database user has a new password: put it in the site's own config, from the Database tab."
+          : 'The site does not answer yet. It stays as the backup brought it back: check its logs, or restore another backup.',
+      );
+    }
+  }
+
+  const dns: DnsRepoint = await repointSiteDns(ctx, s, site, target, { fromName: st.fromName, sameServer: st.sameServer, madeAgain: st.prepared !== null });
+
+  // ------------------------------------------------------------ 6: the old server
+  if (cleanupId !== null) {
+    // One way to the old server, a job of its own in its lane: the server answering again queues
+    // the same job, and two of them must not stop the same copy at once.
+    if (await serverAnswers(s, st.fromServerId)) {
+      queueHandovers(s, st.fromServerId);
+      ctx.info(`"${st.fromName}" answers: a job of its own stops the old copy there and forwards its visitors here.`);
+    } else {
+      ctx.warn(
+        `"${st.fromName}" does not answer. If it answers again, the panel stops the old copy there, ` +
+          'forwards its visitors here, and removes it a day later.',
+      );
+    }
+  }
+
+  return {
+    slug: site.slug,
+    fromServerId: st.fromServerId,
+    toServerId: target.id,
+    backupId: st.backup.id,
+    destinationId: st.destinationId,
+    backupCreatedAt: st.backup.createdAt,
+    url: siteUrl(s.config, st.primary),
+    cleanupId,
+    dns,
+  };
 }
 
 /** The pending cleanups of a site whose parked copy is on `serverId`. */

@@ -481,6 +481,30 @@ describe('the restore', () => {
     expect(localIp(db)).toBe('198.51.100.1');
   });
 
+  it("takes this server's backup location from the database, where the snapshot's settings miss it", async () => {
+    const withRoot = (root: string) => (sqlite: Database.Database) => {
+      sqlite.prepare('UPDATE servers SET backup_root = ? WHERE id = 1').run(root);
+    };
+    const restore = async (root: string, manifest: object | null) => {
+      const dir = writeSnapshot(path.join(tmp(), '20261004-030000'), { db: panelDb(withRoot(root)), manifest });
+      const d = deps({ docker: fakeDocker().docker });
+      const envOut = path.join(tmp(), 'env');
+      await restorePanel({ from: dir, envOut }, d);
+      return { env: fs.readFileSync(envOut, 'utf8'), said: d.said, srvRoot: path.dirname(path.dirname(d.dbFile)) };
+    };
+    // A database downloaded alone, or a snapshot from before its settings were kept: from the database.
+    expect((await restore('/mnt/my backups', null)).env).toContain('BACKUP_ROOT=/mnt/my backups\n');
+    expect((await restore('/mnt/my backups', { ...MANIFEST, format: 1, env: undefined })).env).toContain('BACKUP_ROOT=/mnt/my backups\n');
+    // Settings that name another: the database's, where the panel writes them.
+    const other = await restore('/mnt/new', { ...MANIFEST, env: { ...MANIFEST.env, BACKUP_ROOT: '/mnt/old' } });
+    expect(other.env).toContain('BACKUP_ROOT=/mnt/new\n');
+    expect(other.said).toContain(
+      "The snapshot's settings name /mnt/old for this server's backups, and its database /mnt/new, where the panel writes them: BACKUP_ROOT is /mnt/new.",
+    );
+    // Under SRV_ROOT, which the panel's container mounts whole: nothing to name.
+    expect((await restore(path.join(os.tmpdir(), 'more-backups'), null)).env).not.toContain('BACKUP_ROOT');
+  });
+
   it('offers the next older snapshot when the newest does not check out', async () => {
     const remoteDir = tmp();
     const older = writeSnapshot(path.join(remoteDir, '20261003-030000'));

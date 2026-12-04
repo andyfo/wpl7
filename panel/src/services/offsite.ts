@@ -611,7 +611,8 @@ export class OffsiteService {
     let enqueued = 0;
     for (const backup of rows) {
       if (active.has(backup.id) || doomed.has(backup.id)) continue;
-      if (backup.filesPresent === 0) continue; // nothing left locally to upload
+      // One whose files are gone - kept only offsite since a copy of it was complete - still has this
+      // copy to settle, from what its destination holds (uploadOne): no file of it is sent.
       const server = this.servers.rowById(backup.serverId);
       if (!server || server.status === 'unreachable') continue; // next tick
       const count = perServer.get(backup.serverId) ?? 0;
@@ -708,10 +709,7 @@ export class OffsiteService {
         ctx.warn(`Backup #${backupId} was deleted while copying; stopping.`);
         break;
       }
-      if (backup.filesPresent === 0) {
-        ctx.warn(`Backup #${backupId} no longer has local files; nothing to upload.`);
-        break;
-      }
+      // One whose files left the server meanwhile is settled from what its destination holds (uploadOne).
       const dest = this.db.select().from(backupDestinations).where(eq(backupDestinations.id, copy.destinationId)).get();
       if (!dest || dest.enabled === 0) continue;
 
@@ -774,10 +772,29 @@ export class OffsiteService {
       named = null;
     }
     if (named === null) throw new Error(`${gone}, and the manifest.json at "${dest.name}" could not be read: it is asked again later`);
-    if (named.slug !== backup.siteSlug || named.type !== backup.type) {
-      // Not this copy's path: nothing of it may ever be purged as this backup's (purgeCopies).
+    // Another backup of the same site and kind at this path is not this one either: its size, which
+    // the panel noted when it made the backup, tells them apart (a panel snapshot's is its database's).
+    let size: number | null = null;
+    if (named.slug === backup.siteSlug && named.type === backup.type && backup.sizeBytes) {
+      try {
+        const target = backup.type === 'panel' ? `${remote.target}/panel.db.gz` : remote.target;
+        const res = await this.rclone(handle, dest, ['size', target, '--json'], { timeoutMs: 10 * 60_000, what: `size at ${dest.name}`, tolerateFailure: true });
+        const bytes = res.exitCode === 0 ? (JSON.parse(res.stdout.trim()) as { bytes?: unknown }).bytes : null;
+        if (typeof bytes === 'number') size = bytes;
+      } catch {
+        size = null;
+      }
+      if (size === null) throw new Error(`${gone}, and the size of the copy at "${dest.name}" could not be read: it is asked again later`);
+    }
+    if (named.slug !== backup.siteSlug || named.type !== backup.type || !backup.sizeBytes || size !== backup.sizeBytes) {
+      // Not taken as this copy: nothing at that path may ever be purged as this backup's (purgeCopies).
       this.db.update(backupCopies).set({ startedAt: null, completedAt: null }).where(eq(backupCopies.id, copy.id)).run();
-      throw new NeedsLook(elsewhereMessage(backup.id, dest, copy.remotePath, 'manifest.json'));
+      const why = !backup.sizeBytes
+        ? 'the panel has no size noted for the backup to tell it is its own'
+        : named.slug !== backup.siteSlug || named.type !== backup.type
+          ? 'its manifest.json names another backup'
+          : `it holds ${size} bytes, and the backup ${backup.sizeBytes}`;
+      throw new NeedsLook(`${gone}, and what is at its copy's path at "${dest.name}" is not taken as its copy: ${why}. Look at ${copy.remotePath} there by hand.`);
     }
     const usable = await this.remoteFetchable(backup, dest, copy.remotePath, ctx);
     if (usable === null) throw new Error(`${gone}. ${unsettledMessage(dest, 'whether Fetch back could use the copy there')}: it is asked again later`);
@@ -818,8 +835,9 @@ export class OffsiteService {
     // back where rclone has no checksum: rclone skips an object of the right size - and time, where it
     // keeps one - as done. manifest.json, which nothing vouches for, is sent only where it is missing.
     const names = await this.listAt(handle, dest, remote.target);
-    // Nothing here to send, and nothing to compare with: what is at the copy's path settles it.
-    if ((await this.backup.folderGone(backup)) === true) return this.settleFromDestination(backup, dest, copy, names, ctx);
+    // Nothing here to send, and nothing to compare with: what is at the copy's path settles it. A
+    // backup kept only offsite already is never read here, whatever its folder holds now.
+    if (backup.filesPresent === 0 || (await this.backup.folderGone(backup)) === true) return this.settleFromDestination(backup, dest, copy, names, ctx);
     const there =
       copy.startedAt !== null || copy.completedAt !== null || repairMarkerOf(copy) !== null || names === null || names.length > 0;
     if (there) {

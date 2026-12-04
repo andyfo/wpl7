@@ -156,7 +156,8 @@ before. It then writes `/srv/panel/panel.db` with mode `0600`, and `setup.sh` re
 |---|---|
 | The panel's database, with its accounts, settings, sites, servers, destinations and DKIM keys | The snapshot |
 | `PANEL_DOMAIN`, `DEV_DOMAIN`, `ACME_EMAIL`, `DNS_PROVIDER`, `MAIL_HOSTNAME` | The snapshot, unless a flag of this run gives one |
-| `TLS_MODE`, `ACME_RESOLVER`, `SMTP_RELAYHOST`, `SMTP_USERNAME`, `SMTP_PASSWORD`, `BACKUP_ROOT` | The snapshot |
+| `TLS_MODE`, `ACME_RESOLVER`, `SMTP_RELAYHOST`, `SMTP_USERNAME`, `SMTP_PASSWORD` | The snapshot |
+| `BACKUP_ROOT` | The panel's database, for a backup location outside `/srv`. Otherwise the snapshot |
 | `HETZNER_API_KEY`, `DO_AUTH_TOKEN` | The snapshot, unless `--dns-token-stdin` gives one |
 | `WPL7_CHANNEL` | The release `install.sh` installs. In a checkout, the snapshot |
 | `MARIADB_ROOT_PASSWORD`, `PANEL_SESSION_SECRET` | Generated new |

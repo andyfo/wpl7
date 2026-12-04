@@ -35,7 +35,7 @@ import {
 } from '../../shared/backupProviders.js';
 import type { DockerPort, RunResult } from '../services/docker.js';
 import { redactorFor } from '../services/offsite.js';
-import { backupRootProblem } from '../../shared/backupRoot.js';
+import { backupRootProblem, normalizeAbsolutePath } from '../../shared/backupRoot.js';
 import { compareVersions } from '../services/updates.js';
 import { shellQuote } from '../servers/sshExec.js';
 import { confirm, type Prompter } from './prompt.js';
@@ -269,6 +269,34 @@ export function checkDatabase(file: string, migrationsFolder: string, made: { ve
           `Its database cannot go back a version. ${installHint(made.version)}`,
       );
     }
+  } finally {
+    sqlite.close();
+  }
+}
+
+/**
+ * Where the restored database keeps server 1's backups, when deploy/.env has to name it for compose
+ * to mount it into the panel's container (deploy/docker-compose.backup-root.yml): a location outside
+ * SRV_ROOT, which the container mounts whole. Without the mount the panel would write its backups into
+ * its container's own layer, and lose them with the container. A snapshot without settings, or a
+ * database downloaded alone, says nothing of it. Null for a location under SRV_ROOT, or none;
+ * `problem` for one Backups -> Storage does not take.
+ */
+export function localBackupRoot(file: string, srvRoot: string): { root: string; problem: string | null } | null {
+  const sqlite = new Database(file, { fileMustExist: true });
+  try {
+    const row = connectDb(sqlite)
+      .select({ root: servers.backupRoot })
+      .from(servers)
+      .where(and(eq(servers.id, 1), eq(servers.kind, 'local')))
+      .get();
+    const root = row?.root?.trim();
+    if (!root) return null;
+    const problem = backupRootProblem(root, srvRoot);
+    if (problem) return { root, problem };
+    const normalized = normalizeAbsolutePath(root);
+    const base = normalizeAbsolutePath(srvRoot);
+    return normalized === base || normalized.startsWith(`${base}/`) ? null : { root: normalized, problem: null };
   } finally {
     sqlite.close();
   }
@@ -735,8 +763,18 @@ export async function restorePanel(req: RestoreRequest, deps: RestoreDeps): Prom
 
   // dbFile is <SRV_ROOT>/panel/panel.db.
   const srvRoot = path.dirname(path.dirname(deps.dbFile));
-  const { values, dropped } = manifest ? envForSetup(manifest, srvRoot) : { values: {}, dropped: [] };
-  if (dropped.length > 0) say(`Left out, as they do not look right: ${dropped.join(', ')}. setup.sh asks for these or uses its defaults.`);
+  const { values, dropped } = manifest ? envForSetup(manifest, srvRoot) : { values: {} as Record<string, string>, dropped: [] as string[] };
+  // Where the panel will write this server's backups: its database says, whatever the settings did.
+  const local = localBackupRoot(prepared, srvRoot);
+  if (local && !local.problem && values.BACKUP_ROOT !== local.root) {
+    if (values.BACKUP_ROOT) say(`The snapshot's settings name ${values.BACKUP_ROOT} for this server's backups, and its database ${local.root}, where the panel writes them: BACKUP_ROOT is ${local.root}.`);
+    values.BACKUP_ROOT = local.root;
+  }
+  const left = dropped.filter((key) => !(key === 'BACKUP_ROOT' && values.BACKUP_ROOT));
+  if (left.length > 0) say(`Left out, as they do not look right: ${left.join(', ')}. setup.sh asks for these or uses its defaults.`);
+  if (local?.problem) {
+    say(`The panel's database keeps this server's backups in ${local.root}, which is no location the panel takes now (${local.problem}). Choose another under Backups → Storage once the panel is up.`);
+  }
   if (!manifest) say(`There is no ${SNAPSHOT_MANIFEST}, so setup.sh asks for the panel's domains as on a new install.`);
   if (req.envOut) {
     const temp = `${req.envOut}.part`;
