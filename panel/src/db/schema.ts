@@ -95,19 +95,36 @@ export const sites = sqliteTable(
     mailSuspendedAt: integer('mail_suspended_at'),
     mailSuspendReason: text('mail_suspend_reason'),
     /**
-     * 0 = the scheduled backup run skips this site. Only that run - which is whatever
-     * cron expression `backup.cron` holds, not necessarily a nightly one: manual backups,
-     * the pre-restore safety copy, the copy a move takes and the final backup on delete
-     * all still happen, because those exist to catch a mistake in progress.
+     * 0 = the site's schedule is off: no scheduled backup runs for it. Only that run - its own
+     * `backup_cron`, or `backup.cron`: manual backups, the pre-restore safety copy, the copy a move
+     * takes and the final backup on delete all still happen, because those exist to catch a mistake
+     * in progress.
      */
     backupsEnabled: integer('backups_enabled').notNull().default(1),
-    /** 0 = this site's backups are never copied to an offsite destination. */
+    /** The site's own backup schedule, a cron expression. NULL = the `backup.cron` setting. */
+    backupCron: text('backup_cron'),
+    /**
+     * Scheduled backups this site keeps on its server; 0 = none, they leave it once copied. NULL =
+     * the `backup.retention` setting.
+     */
+    backupRetention: integer('backup_retention'),
+    /**
+     * Its backups' copies kept at each destination the panel prunes; 0 = every one. NULL = the
+     * `backup.remoteRetention` setting, and that one's NULL is as on the server.
+     */
+    remoteBackupRetention: integer('remote_backup_retention'),
+    /** 0 = this site's backups are not copied to the remote destinations: its remote copies are none. */
     offsiteEnabled: integer('offsite_enabled').notNull().default(1),
     /**
      * After how many days the housekeeping deletes this site's backups (BackupService.expire says
      * which kinds): NULL = the `backup.keepDays` setting, 0 = never.
      */
     backupKeepDays: integer('backup_keep_days'),
+    /**
+     * After how many days the copies of those backups go from the destinations the panel prunes:
+     * NULL = the `backup.remoteKeepDays` setting, and that one's NULL is with their backups; 0 = never.
+     */
+    remoteBackupKeepDays: integer('remote_backup_keep_days'),
     /**
      * Whether an update of this site backs it up first: 'always', 'ask' or 'never'
      * (shared/schemas.ts backupBeforeUpdatesValues). NULL = the `backup.beforeUpdates` setting.
@@ -171,6 +188,41 @@ export const sites = sqliteTable(
   },
 );
 
+/**
+ * The groups of the Sites page (shared/siteGroups.ts). Row 0, which the migration makes, is All
+ * websites: every site, whatever `site_group_sites` holds for it. Its name is fixed and it is
+ * never deleted; the API calls it `all`.
+ */
+export const siteGroups = sqliteTable('site_groups', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  name: text('name').notNull(),
+  /** 'custom', 'az' or 'za' (shared/siteGroups.ts siteGroupSorts): how the page shows its sites. */
+  sort: text('sort').notNull().default('custom'),
+  /** Where the group shows among the others, lowest first. All websites is always first. */
+  position: integer('position').notNull(),
+  createdAt: integer('created_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+});
+export type SiteGroupRow = typeof siteGroups.$inferSelect;
+
+/**
+ * A site in a group, and its place there, lowest first. For All websites only the order: a site
+ * with no row here follows the ones with a row, oldest first.
+ */
+export const siteGroupSites = sqliteTable(
+  'site_group_sites',
+  {
+    groupId: integer('group_id')
+      .notNull()
+      .references(() => siteGroups.id, { onDelete: 'cascade' }),
+    siteId: integer('site_id')
+      .notNull()
+      .references(() => sites.id, { onDelete: 'cascade' }),
+    position: integer('position').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.groupId, t.siteId] }), index('site_group_sites_site_idx').on(t.siteId)],
+);
+
 export const backups = sqliteTable(
   'backups',
   {
@@ -207,6 +259,12 @@ export const backups = sqliteTable(
     hasDatabase: integer('has_database').notNull().default(1),
     note: text('note'),
     jobId: integer('job_id'),
+    /**
+     * Until when the files stay on the server whatever retention says: the panel found they do not
+     * match a copy of the backup, and a person is to compare the two (BackupService.holdForLook).
+     * NULL = no hold. Deleting the backup by hand still works.
+     */
+    heldUntil: integer('held_until'),
     createdAt: integer('created_at').notNull(),
   },
   (t) => [index('backups_site_created_idx').on(t.siteSlug, t.createdAt)],
@@ -236,11 +294,17 @@ export const backupDestinations = sqliteTable('backup_destinations', {
   copyTypes: text('copy_types').notNull(),
   /** Only backups created at or after this are eligible - how backfill is controlled. */
   copyFromTs: integer('copy_from_ts').notNull(),
-  /** Scheduled backups kept per site at this destination; 0 = keep every one. */
+  /**
+   * No longer read or written: how long copies are kept is set for every destination in Settings ->
+   * Backups (migration 0036 took this count over). Kept for a panel taken back to an older version,
+   * which reads it as the scheduled backups kept per site here, 0 = every one.
+   */
   retentionScheduled: integer('retention_scheduled').notNull().default(30),
   /**
-   * 'panel' = the panel prunes old copies. 'external' = it never deletes anything here,
-   * for buckets with lifecycle rules, Object Lock, or a key without Delete.
+   * 'panel' = the panel prunes old copies, as the remote retention in Settings -> Backups says
+   * (`backup.remoteRetention`, `backup.remoteKeepDays`). 'external' =
+   * it never deletes anything here, for buckets with lifecycle rules, Object Lock, or a key
+   * without Delete.
    */
   retentionMode: text('retention_mode').notNull().default('panel'),
   /** rclone --bwlimit syntax, timetables included ("08:00,1M 20:00,off"). NULL = no limit. */
@@ -288,6 +352,11 @@ export const backupCopies = sqliteTable(
     /** When a failed copy may be tried again; NULL once it has given up. */
     nextAttemptAt: integer('next_attempt_at'),
     error: text('error'),
+    /**
+     * When an upload last began writing at the path - only once its check of what was there already
+     * had passed. NULL (with completedAt) = the panel never wrote there for this copy, so a purge
+     * leaves the path alone: it may hold another backup.
+     */
     startedAt: integer('started_at'),
     completedAt: integer('completed_at'),
     createdAt: integer('created_at').notNull(),

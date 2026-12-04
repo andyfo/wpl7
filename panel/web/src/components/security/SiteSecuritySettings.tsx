@@ -80,7 +80,10 @@ export function SiteSecuritySettings({ slug, title, onClose }: { slug: string; t
   useEffect(() => {
     if (!sec.data) return;
     const next = draftOf(sec.data);
-    setDraft((d) => (d === null || JSON.stringify(d) === lastSaved.current ? next : d));
+    // The answer before this one, read now: React may run the updater only once the line after it
+    // has made `next` the last answer, and an untouched form would then look changed.
+    const previous = lastSaved.current;
+    setDraft((d) => (d === null || JSON.stringify(d) === previous ? next : d));
     lastSaved.current = JSON.stringify(next);
   }, [sec.data]);
 

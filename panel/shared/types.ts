@@ -75,6 +75,8 @@ export interface SiteSummary {
   up: boolean | null;
   /** What the probe got back; `null` = nothing answered at all (refused, timed out). */
   httpStatus: number | null;
+  /** Nothing answered because the probe's time ran out (UPTIME_TIMEOUT_SECONDS): slow or stuck, not refused. */
+  httpTimedOut: boolean;
   /** When the probe last ran; `null` before the first tick after a panel restart. */
   lastCheckedAt: number | null;
   diskBytes: number | null;
@@ -94,8 +96,9 @@ export interface SiteSummary {
   hasDatabase: boolean;
   external: ExternalSiteSummary | null;
   /**
-   * After how many days this site's backups are deleted, when it says so itself: 0 = never. null =
-   * as `backupKeepDays` in the settings says for every site.
+   * After how many days this site's backups taken before an update or a restore, at a server move
+   * or on import are deleted, when it says so itself: 0 = never. null = as `backupKeepDays` in the
+   * settings says for every site.
    */
   backupKeepDays: number | null;
   /** Whether an update backs this site up first, when it says so itself. null = as `backupBeforeUpdates` in the settings says. */
@@ -189,9 +192,20 @@ export interface SiteDetail extends SiteSummary {
   missingFromServer: boolean | null;
   url: string;
   keepDevAlias: boolean;
-  /** False = the scheduled backup run skips this site; every other kind still runs. */
+  /** False = the site's schedule is off: no scheduled backup runs for it; every other kind still does. */
   backupsEnabled: boolean;
-  /** False = this site's backups are never copied to an offsite destination. */
+  /** The site's own backup schedule, a cron expression; null = Settings -> Backups'. */
+  backupCron: string | null;
+  /** Scheduled backups it keeps on its server; 0 = none, each leaves once copied; null = Settings'. */
+  backupRetention: number | null;
+  /** Copies of its backups kept at each remote destination; 0 = every one; null = Settings'. */
+  remoteBackupRetention: number | null;
+  /**
+   * After how many days the remote copies of its backups taken before an update or a restore, at a
+   * move or on import go; 0 = never; null = Settings'.
+   */
+  remoteBackupKeepDays: number | null;
+  /** False = this site's backups are not copied to the remote destinations: its remote copies are none. */
   offsiteEnabled: boolean;
   /** Set when the relay is refusing this site's outbound mail (abuse guard or an operator). */
   mailSuspended: { since: number; reason: string } | null;
@@ -489,6 +503,33 @@ export interface ImportConnectionCodeDto {
   panel: string;
   /** The import's token. */
   code: string;
+}
+
+/**
+ * An uploaded Duplicator package, as New site shows it (`GET /api/package-uploads/:id`): the old
+ * site it holds, read as an import's report is, with the same warnings and choices.
+ */
+/** The old site, as a package describes it: its language, search engine setting and plugin it does not say. */
+export type PackageSourceDto = Omit<ImportSourceDto, 'locale' | 'searchEnginesAllowed' | 'pluginVersion'>;
+
+export interface PackageInspectionDto {
+  uploadId: string;
+  format: 'zip' | 'daf';
+  /** The archive's size. */
+  bytes: number;
+  /** The Duplicator version that made it, as the package says. */
+  duplicator: string | null;
+  /** When it was made, as the package says (the old host's clock). */
+  created: string | null;
+  /** Null when the package cannot be read: blockedReason says why. */
+  report: PackageSourceDto | null;
+  /** How many files its database comes in. */
+  dumpFiles: number;
+  warnings: ImportWarning[];
+  /** Why a site cannot be made from it, or null. */
+  blockedReason: string | null;
+  suggestions: ImportSuggestionsDto | null;
+  constants: ImportConstantDto[];
 }
 
 // ---------------------------------------------------------------------------
@@ -860,9 +901,12 @@ export interface BackupDestinationDto {
   secretsSet: string[];
   enabled: boolean;
   copyTypes: BackupType[];
-  /** Scheduled backups kept per site here; 0 = keep every one. */
-  retentionScheduled: number;
-  /** 'external' = the provider's own lifecycle rules own deletion; the panel never deletes. */
+  /** The panel has written here: the fields that say where (ProviderField `location`) can no longer change. */
+  locationFixed: boolean;
+  /**
+   * 'external' = the provider's own lifecycle rules own deletion; the panel never deletes. 'panel' =
+   * copies are kept as the remote retention in Settings -> Backups says, for every destination.
+   */
   retentionMode: 'panel' | 'external';
   bwlimit: string | null;
   /**
@@ -870,7 +914,8 @@ export interface BackupDestinationDto {
    * provider holds ciphertext only. Fixed once the destination holds any copy.
    */
   encryption: 'none' | 'crypt';
-  stats: { complete: number; pending: number; failed: number; bytes: number };
+  /** `onlyHere`: backups with no files on their server and no complete copy elsewhere. */
+  stats: { complete: number; pending: number; failed: number; bytes: number; onlyHere: number };
   lastSuccessAt: number | null;
   lastFailureAt: number | null;
   lastError: string | null;
@@ -1294,6 +1339,10 @@ export interface ServerCheck {
    * unlike `ok: false` it does not count against the server as a whole.
    */
   warn?: boolean;
+  /** Not run, because a check before it failed. Comes with `ok: false`. */
+  skipped?: boolean;
+  /** The tool's own message, shown small under `detail` when `detail` puts it in plain words. */
+  raw?: string;
 }
 
 export interface ServerDto {
@@ -1599,6 +1648,8 @@ export interface SiteMonitorDto {
   up: boolean | null;
   /** Status code behind `up`; `null` = nothing answered at all (refused, timed out). */
   httpStatus: number | null;
+  /** Nothing answered because the probe's time ran out (UPTIME_TIMEOUT_SECONDS). */
+  httpTimedOut: boolean;
   httpMs: number | null;
   lastCheckedAt: number | null;
   cpuPct: number | null;
@@ -1804,6 +1855,26 @@ export interface MailOverviewDto {
   mode: 'smarthost' | 'direct';
 }
 
+/** A site's backup settings of its own, as Settings -> Backups lists them; null = Settings'. */
+export interface OwnBackupSettingsDto {
+  slug: string;
+  title: string;
+  /** The server it is on, as the list names it. */
+  serverName: string;
+  /** Its schedule: a cron expression, or 'off'. */
+  schedule: string | 'off' | null;
+  /** Scheduled backups kept on its server; 0 = none, once copied. */
+  onServer: number | null;
+  /** Copies kept at each remote destination; 0 = every one; 'none' = not copied. */
+  remoteCopies: number | 'none' | null;
+  /** Days its update, restore, move and import backups are kept on its server; 0 = never deleted. */
+  keepDays: number | null;
+  /** Days their remote copies are kept; 0 = never deleted. */
+  remoteKeepDays: number | null;
+  /** Whether an update backs it up first. */
+  beforeUpdates: BackupBeforeUpdates | null;
+}
+
 export interface MetaDto {
   phpVersions: string[];
   defaultPhpVersion: string;
@@ -1830,10 +1901,31 @@ export interface MetaDto {
   backupCron: string;
   /** The scheduled backup run is paused on the Schedules page: `backupCron` is not running. */
   backupsPaused: boolean;
-  /** After how many days sites' backups are deleted, unless a site sets its own; 0 = never. */
+  /**
+   * After how many days the backups taken before an update or a restore, at a server move or on
+   * import are deleted, unless a site sets its own; 0 = never.
+   */
   backupKeepDays: number;
-  /** How many scheduled backups each site keeps, whatever their age. */
+  /** How many scheduled backups each site keeps on its server, whatever their age, unless it says otherwise. 0 = none: a backup leaves once copied. */
   backupRetention: number;
+  /** How many copies of each site's scheduled backups each remote destination keeps, unless it says otherwise; 0 = every one; null = as on the server. */
+  remoteBackupRetention: number | null;
+  /** After how many days the copies of the kinds `backupKeepDays` deletes go; 0 = never; null = with their backups. */
+  remoteBackupKeepDays: number | null;
+  /** The kinds of backup the destinations not paused copy, all of them together. */
+  offsiteCopyTypes: BackupType[];
+  /**
+   * Of those, the kinds a destination copies whose copies the panel deletes: what the remote counts
+   * and days in Settings -> Backups, and a site's own, apply to. A provider's own rules keep the rest.
+   */
+  offsitePrunedCopyTypes: BackupType[];
+  /** Of those, the kinds a destination copies whose provider keeps them by its own rules: the panel deletes none of those copies. */
+  offsiteProviderCopyTypes: BackupType[];
+  /**
+   * Who deletes the remote copies: the panel at every destination, each destination's provider
+   * ("Retention is managed by the provider"), or some of each. Null without a destination.
+   */
+  offsiteRetention: 'panel' | 'provider' | 'mixed' | null;
   /** Whether an update backs a site up first, unless the site sets its own. */
   backupBeforeUpdates: BackupBeforeUpdates;
   /** Where each server keeps its backups, so a page can say so without a second call. */

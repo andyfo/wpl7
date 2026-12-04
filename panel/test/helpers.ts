@@ -1,5 +1,6 @@
 import { ReminderService } from '../src/services/reminders.js';
 import { SiteCronService } from '../src/services/siteCron.js';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -96,6 +97,7 @@ import { MalwareScanService } from '../src/services/malwareScan.js';
 import { PluginZipChecks } from '../src/services/pluginZipChecks.js';
 import { QuarantineService } from '../src/services/quarantine.js';
 import { ImportService } from '../src/services/imports.js';
+import { PackageUploads } from '../src/services/duplicator.js';
 import { ConnectionsService } from '../src/services/connections.js';
 import { ExternalBackupService } from '../src/services/externalBackup.js';
 import { DatabasesService } from '../src/services/databases.js';
@@ -109,6 +111,7 @@ import { TwoFactorService } from '../src/services/twoFactor.js';
 import { UsersService } from '../src/services/users.js';
 import { AccountRecoveryService } from '../src/services/accountRecovery.js';
 import { OAuthService } from '../src/services/oauth.js';
+import { UploadLinksService } from '../src/services/uploadLinks.js';
 import type { WporgDirectory, WporgSearchResult } from '../src/services/wporg.js';
 import type { WporgPluginDto } from '../shared/types.js';
 import { badGateway } from '../src/lib/errors.js';
@@ -156,6 +159,7 @@ async function seededTestDb(config: Config): Promise<Db> {
 }
 
 export function makeTestConfig(overrides: Record<string, string> = {}): Config {
+  // Under Vitest, os.tmpdir() is the run's own folder, which goes when the run ends (test/globalSetup.ts).
   const srvRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'wpl7-test-'));
   return loadConfig({
     NODE_ENV: 'test',
@@ -643,10 +647,28 @@ export class FakeDocker implements DockerPort {
       fs.cpSync(from('/delta'), from('/var/www/html'), { recursive: true, force: true, preserveTimestamps: true });
       return { stdout: '', stderr: '', exitCode: 0 };
     }
+    // Before `ephemeral`, which tests set to answer the transfers and the checks.
+    if (/\bexec rclone lsf\b/.test(opts.cmd.join(' '))) return this.rcloneListing(opts);
+    if (/\bexec rclone hashsum\b/.test(opts.cmd.join(' '))) return this.rcloneHashsum(opts);
     if (this.ephemeral) return this.ephemeral(opts);
     if (opts.labels?.['wpl7.migration']) return this.migrationResult;
     return this.execQueue.shift() ?? this.execDefault;
   }
+  /**
+   * What an offsite destination's listing answers (OffsiteService.somethingAt): nothing at the path,
+   * unless a test says otherwise. Not from execQueue, whose answers are scripted for the transfers.
+   */
+  rcloneListing: (opts: EphemeralOpts) => RunResult = () => ({ stdout: '', stderr: '', exitCode: 0 });
+  /**
+   * What checking a copy against its own sha256sums answers (OffsiteService.remoteFetchable): every
+   * file listed there and matching, unless a test says otherwise. Whether the copy has a manifest.json
+   * and a sha256sums at all is the listing's to say.
+   */
+  rcloneHashsum: (opts: EphemeralOpts) => RunResult = () => ({
+    stdout: '= db.sql.gz\n= files.tar.gz\n',
+    stderr: 'NOTICE: S3 bucket b: 0 differences found\nNOTICE: S3 bucket b: 2 matching files',
+    exitCode: 0,
+  });
   /**
    * Images Docker no longer has, by id, though containers made from them still run them: what
    * `docker build` leaves on the containerd store when it gives an image's name to a new one.
@@ -1792,7 +1814,7 @@ export async function makeWorld(
   dnsAccount.onChange = () => void traefikDns.kickAll();
   // No settle: the fake relay has logged the test message by the time sendmail returns.
   const mail = new MailService(db, config, servers, settings, log, opts.resolver, dns, 0);
-  const offsite = new OffsiteService(db, config, servers, backup, mail, log);
+  const offsite = new OffsiteService(db, config, servers, backup, mail, log, settings);
   // No host SSH in tests: server 1's own exec port is the panel, which is what a dev-mode
   // (uncontainerized) panel looks like anyway.
   const storage = new StorageService(db, config, servers, backup, log, null);
@@ -1920,6 +1942,7 @@ export async function makeWorld(
     panelFiles,
     quarantine,
     imports: importsService,
+    packages: new PackageUploads(config, () => settings.get('phpVersions') ?? []),
     connections,
     appRoutes,
     log,
@@ -1964,6 +1987,7 @@ export async function makeWorld(
     twoFactor: new TwoFactorService(users, config.panelDomain),
     recovery: new AccountRecoveryService(users, mail, config, log),
     oauth: new OAuthService(db, config, settings, log),
+    uploadLinks: new UploadLinksService(),
     pluginCatalog: new PluginCatalogService(db, config.paths.plugins, wporg),
     wpBulk: new WpBulkService(core, worker, core.wpInventory),
     wporg,
@@ -2098,6 +2122,23 @@ export function curlAnswer(
     exitCode: opts.exitCode ?? 0,
   };
 }
+
+/**
+ * A command in `sh`, the way an app's shell runs it: its exit status, and all it printed. Never
+ * blocks the event loop, so the panel a command talks to can be this test's own.
+ */
+export function runInSh(command: string): Promise<{ code: number; out: string }> {
+  return new Promise((resolve) => {
+    const child = spawn('sh', ['-c', command]);
+    let out = '';
+    child.stdout.on('data', (c: Buffer) => (out += c.toString()));
+    child.stderr.on('data', (c: Buffer) => (out += c.toString()));
+    child.on('close', (code) => resolve({ code: code ?? 1, out }));
+  });
+}
+
+/** `s` as one argument in `sh`: in single quotes, each ' in it closed, escaped and opened again. */
+export const shellArg = (s: string): string => `'${s.replaceAll("'", `'\\''`)}'`;
 
 export async function waitFor(cond: () => boolean, timeoutMs = 5000): Promise<void> {
   const deadline = Date.now() + timeoutMs;

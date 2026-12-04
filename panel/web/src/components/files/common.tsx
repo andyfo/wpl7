@@ -1,10 +1,10 @@
 // @docs sites/files
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { SiteFileEntryDto } from '../../../../shared/types';
 import { RESERVED_FILE_PREFIX } from '../../../../shared/siteFilePath';
 import { imageTypeFor, isZip } from '../../lib/fileKinds';
-import { Button, ErrorNote, Modal } from '../ui';
+import { Button, ErrorNote, Modal, useDismiss } from '../ui';
 import { Icon, type IconName } from '../Icon';
 
 /** `755` -> `rwxr-xr-x`; the special bits of a four-digit mode are left to the digits. */
@@ -47,38 +47,6 @@ export interface MenuItem {
 }
 
 const MENU_CLASS = 'min-w-44 overflow-hidden rounded-lg border border-neutral-200 bg-surface py-1 shadow-lg';
-
-/**
- * Close an open menu on a press outside it, on Escape, and on Back or Forward, which change
- * the folder under it. A menu at the pointer also closes when the page moves beneath it.
- */
-function useDismiss(ref: RefObject<HTMLElement | null>, open: boolean, close: () => void, atPointer = false) {
-  const closeRef = useRef(close);
-  closeRef.current = close;
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (!ref.current?.contains(e.target as Node)) closeRef.current();
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeRef.current();
-    };
-    const onAway = () => closeRef.current();
-    const moves = atPointer ? (['resize', 'blur'] as const) : [];
-    document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    window.addEventListener('popstate', onAway);
-    for (const type of moves) window.addEventListener(type, onAway);
-    if (atPointer) document.addEventListener('scroll', onAway, true);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-      window.removeEventListener('popstate', onAway);
-      for (const type of moves) window.removeEventListener(type, onAway);
-      if (atPointer) document.removeEventListener('scroll', onAway, true);
-    };
-  }, [ref, open, atPointer]);
-}
 
 /** The entries of a menu. `onPick` closes it before the item acts. */
 function MenuItems({ items, onPick }: { items: MenuItem[]; onPick: () => void }) {

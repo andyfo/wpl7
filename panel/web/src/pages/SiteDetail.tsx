@@ -1,4 +1,4 @@
-// @docs backups/overview, get-started/first-site, sites/container, sites/domains, sites/move, sites/overview, sites/php, sites/settings, sites/visitors, sites/wordpress
+// @docs backups/offsite, backups/overview, get-started/first-site, sites/container, sites/domains, sites/move, sites/overview, sites/php, sites/settings, sites/visitors, sites/wordpress
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
@@ -40,10 +40,8 @@ import {
   OffsiteBadges,
   RestoreBackupDialog,
 } from '../components/backups/BackupParts';
-import { describeCron } from '../../../shared/cron';
 import { refusesPanelKey } from '../../../shared/servers';
-import { KeepDaysSetting } from '../components/backups/KeepDays';
-import { BackupBeforeUpdatesSetting } from '../components/backups/BackupBeforeUpdates';
+import { BackupSettingsSummary, SiteBackupSettings } from '../components/backups/SiteBackupSettings';
 import { WpAdminLoginButton } from '../components/WpAdminLoginButton';
 import { SiteLimitsCard } from '../components/SiteLimits';
 import { ClearCacheButton, SiteCachingCard } from '../components/SiteCaching';
@@ -962,18 +960,6 @@ function VisitorsTab({ slug }: { slug: string }) {
 }
 
 /**
- * The backup schedule as a lower-case clause that reads inside a sentence: "Runs at 03:00,
- * every day". Falls back to the raw expression for a pattern the describer cannot read,
- * which is still more use than a word that might be wrong.
- */
-function cronSentence(expr: string | undefined): string {
-  if (!expr) return 'on the configured schedule';
-  const described = describeCron(expr);
-  if (!described) return `on the schedule \`${expr}\``;
-  return described.replace(/\.$/, '').replace(/^./, (c) => c.toLowerCase());
-}
-
-/**
  * The page itself, for a path the access log recorded. The host is pinned to the site's own
  * origin rather than resolved from the path: a request line is whatever the client sent, and
  * a logged "//elsewhere.example/" must not turn into a link to elsewhere. Paths the ingest
@@ -1041,124 +1027,17 @@ function BackupsTab({ slug }: { slug: string }) {
   const [restoreId, setRestoreId] = useState<number | null>(null);
   const [deleteId, setDeleteId] = useState<number | null>(null);
   const [actionError, setActionError] = useState<unknown>(null);
-  const [scheduleBusy, setScheduleBusy] = useState(false);
-  const [offsiteBusy, setOffsiteBusy] = useState(false);
   const [fetchFor, setFetchFor] = useState<BackupDto | null>(null);
-  const scheduled = site.data?.backupsEnabled ?? true;
-  const offsite = site.data?.offsiteEnabled ?? true;
   const offsiteConfigured = meta.data?.offsiteConfigured ?? false;
+  const [editing, setEditing] = useState(false);
   // Resolved from the list rather than held in state: a refetch that drops the row (it was
   // pruned, or deleted in another tab) closes the dialog instead of rendering half of one.
   const deleteTarget = (backups.data ?? []).find((b) => b.id === deleteId);
   /** Roots that are simply "where backups go"; anything else is worth pointing out. */
   const defaultRoots = new Set((meta.data?.backupRoots ?? []).filter((r) => r.isDefault).map((r) => r.root));
-  // Described, not assumed: the schedule is an operator-editable cron expression, so this
-  // page has no business calling it "nightly" - it may well be hourly or once a week.
-  const schedule = cronSentence(meta.data?.backupCron);
-
   return (
     <div className="space-y-4">
-      <Card title="Backup settings">
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <Toggle
-              checked={scheduled}
-              onChange={(enabled) => {
-                setScheduleBusy(true);
-                setActionError(null);
-                void api(`/api/sites/${slug}/backups-enabled`, { method: 'PUT', body: { enabled } })
-                  .then(() => qc.invalidateQueries({ queryKey: ['site', slug] }))
-                  .catch(setActionError)
-                  .finally(() => setScheduleBusy(false));
-              }}
-              label={`Include this site in the periodic backups${scheduleBusy ? ' (saving…)' : ''}`}
-            />
-            <span className="max-w-xl text-xs text-neutral-500">
-              {scheduled && meta.data?.backupsPaused ? (
-                // Paused for the whole panel on the Schedules page: this site's switch is on,
-                // but saying "Runs at 03:00" would promise a backup that is not coming.
-                <span className="text-amber-800">
-                  Scheduled backups are <b>paused</b> for every site.{' '}
-                  <Link className="underline" to="/jobs/schedules#schedule-backups">
-                    Resume them on the Schedules page
-                  </Link>
-                  .
-                </span>
-              ) : scheduled ? (
-                <>
-                  Runs <b>{schedule}</b>. Schedule and retention in Settings.
-                </>
-              ) : (
-                <>
-                  Off — the periodic run skips this site. <b>Back up now</b> and the safety copies taken
-                  before a restore, move or deletion still work.
-                </>
-              )}
-            </span>
-          </div>
-          {offsiteConfigured && (
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-100 pt-3">
-              <Toggle
-                checked={offsite}
-                onChange={(enabled) => {
-                  setOffsiteBusy(true);
-                  setActionError(null);
-                  void api(`/api/sites/${slug}/offsite-enabled`, { method: 'PUT', body: { enabled } })
-                    .then(() => qc.invalidateQueries({ queryKey: ['site', slug] }))
-                    .catch(setActionError)
-                    .finally(() => setOffsiteBusy(false));
-                }}
-                label={`Copy this site's backups to a remote destination${offsiteBusy ? ' (saving…)' : ''}`}
-              />
-              <span className="max-w-xl text-xs text-neutral-500">
-                {offsite ? (
-                  <>
-                    Every new backup is also copied to the{' '}
-                    <Link className="underline" to="/backups/storage">remote destinations</Link>.
-                  </>
-                ) : (
-                  <>Off — new backups stay on this server. Existing copies are kept.</>
-                )}
-              </span>
-            </div>
-          )}
-          {site.data && (
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-100 pt-3">
-              <KeepDaysSetting
-                slug={slug}
-                value={site.data.backupKeepDays}
-                fallback={meta.data?.backupKeepDays ?? 0}
-                onSaved={(detail) => {
-                  qc.setQueryData(['site', slug], detail);
-                  void qc.invalidateQueries({ queryKey: ['sites'] });
-                }}
-                onError={setActionError}
-              />
-              <span className="max-w-xl text-xs text-neutral-500">
-                Manual and final backups, and the newest one, always stay. Scheduled ones stop at the newest{' '}
-                {meta.data?.backupRetention ?? 10} either way.
-              </span>
-            </div>
-          )}
-          {site.data && site.data.app !== 'php' && (
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-neutral-100 pt-3">
-              <BackupBeforeUpdatesSetting
-                slug={slug}
-                value={site.data.backupBeforeUpdates}
-                fallback={meta.data?.backupBeforeUpdates ?? 'ask'}
-                onSaved={(detail) => {
-                  qc.setQueryData(['site', slug], detail);
-                  void qc.invalidateQueries({ queryKey: ['sites'] });
-                }}
-                onError={setActionError}
-              />
-              <span className="max-w-xl text-xs text-neutral-500">
-                {site.data.app === 'container' ? 'Before a deploy.' : 'Before a plugin, theme or WordPress update. Schedules use their own switch.'}
-              </span>
-            </div>
-          )}
-        </div>
-      </Card>
+      {site.data && <BackupSettingsSummary site={site.data} meta={meta.data} onEdit={() => setEditing(true)} />}
 
       <Card
         title="Backups"
@@ -1291,6 +1170,7 @@ function BackupsTab({ slug }: { slug: string }) {
           }}
         />
       )}
+      {editing && site.data && <SiteBackupSettings slug={slug} title={site.data.title} onClose={() => setEditing(false)} />}
     </div>
   );
 }
@@ -1492,3 +1372,4 @@ function DeleteBackupsToggle({
     </div>
   );
 }
+

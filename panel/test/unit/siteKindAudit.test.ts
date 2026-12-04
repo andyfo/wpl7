@@ -32,6 +32,7 @@ const SITE_QUERY_REVIEW: Record<string, Record<string, Verdict>> = {
   },
   'jobs/handlers/backups.ts': { backupRestore: hosted('isExternal(site)') },
   'jobs/handlers/import.ts': { siteImportQueuedCancel: hosted("'provisioning'") },
+  'jobs/handlers/sitePackage.ts': { createSiteFromPackage: both("the site its own create made, by its id: hosted, as every create's") },
   'jobs/handlers/move.ts': { finalizeCleanup: hosted("owner.kind !== 'external'") },
   'jobs/handlers/recover.ts': {
     makeDeletedSite: both('a name is taken by a site of either kind; the row it makes is hosted'),
@@ -46,6 +47,7 @@ const SITE_QUERY_REVIEW: Record<string, Record<string, Verdict>> = {
   'jobs/handlers/wp.ts': { wpScanAll: both('external sites are scanned in a group of their own (isExternal)') },
   'jobs/schedulers.ts': {
     backupTick: both('connected external sites are backed up too'),
+    ownBackupSchedules: both('connected external sites are backed up on a schedule of their own too'),
     siteLimitsTick: both("only asks whether a site lifts a CPU cap of its own, and whether a deferred site's lane is free"),
     wpCronTick: hosted("'running'"),
     wpScanIsDue: both('connected external sites are scanned too'),
@@ -70,9 +72,14 @@ const SITE_QUERY_REVIEW: Record<string, Record<string, Verdict>> = {
   'services/siteCaches.ts': { sweepSiteRuntime: hosted('hostedSites()') },
   'services/reminders.ts': { siteRows: both('reads domains, PHP versions and reminder links for both hosted and external sites; never invokes a container') },
   'services/alerts.ts': { vulnerabilities: both('alerts are for every site') },
+  'services/backupPolicy.ts': {
+    everySitesOwnCounts: both('backup counts, which sites of either kind have'),
+    countsForBackup: both('backup counts, which sites of either kind have'),
+    leavingBackups: both('backup counts, which sites of either kind have'),
+  },
   'services/backup.ts': {
     expire: both("reads each site's own keep period: the backups of either kind are deleted by age"),
-    daysFor: both("one site's own keep period, as expire reaches its backups"),
+    keepDaysOf: both("one site's own keep period, as expire and the remote retention reach its backups"),
   },
   'services/blocklist.ts': { block: NAMES, toDto: NAMES },
   'services/connections.ts': {
@@ -121,7 +128,14 @@ const SITE_QUERY_REVIEW: Record<string, Record<string, Verdict>> = {
     tickUptime: both('external sites are probed directly (checkExternal)'),
     recheck: both('an external site is probed directly (isExternal)'),
   },
-  'services/offsite.ts': { reconcileDestination: both('backups of either kind'), fetchBackup: both('backups of either kind') },
+  'services/offsite.ts': {
+    reconcileDestination: both('backups of either kind'),
+    fetchBackup: both('backups of either kind'),
+    retention: both("the sites' own keep periods, the shortest the remote copies may follow"),
+    ownOf: both("a backup's site's own keep period for its remote copies, by site id"),
+    ownDays: both("every site's own keep periods, read once to sort out the copies not due"),
+    takes: both("a backup's site's offsite switch, as the reconciler reads it"),
+  },
   'services/quarantine.ts': { prune: both('quarantined files, which only hosted sites have') },
   'services/recovery.ts': {
     serverRecoveryReport: both('its hosted sites by hostedSites(), and by externalSites() the ones hosted elsewhere it keeps backups for'),
@@ -138,6 +152,7 @@ const SITE_QUERY_REVIEW: Record<string, Record<string, Verdict>> = {
   'services/securityViews.ts': { securityOverview: hosted('hostedSites()'), fleetScans: hosted('hostedSites()') },
   'services/phpReleases.ts': { readSitePhp: hosted('isExternal(site)'), sweepPhpReleases: hosted('hostedSites()') },
   'services/phpUpdates.ts': { siteRows: hosted('hostedSites()') },
+  'services/siteGroups.ts': { siteIdsOf: NAMES, knownIdsOf: NAMES, context: NAMES },
   'services/siteHardening.ts': { sweepHardening: hosted('hostedSites()') },
   'services/siteImages.ts': { sweepSiteImages: hosted('hostedSites()') },
   'services/sites.ts': {
@@ -147,6 +162,7 @@ const SITE_QUERY_REVIEW: Record<string, Record<string, Verdict>> = {
     ownSiteLimits: hosted('hostedSites()'),
     list: both('the site list shows both kinds'),
     ownBackupKeepDays: NAMES,
+    ownBackupSettings: both('reads names and backup settings, which sites of either kind have'),
     ownBackupBeforeUpdates: NAMES,
   },
   'services/traffic.ts': { apply: both("slugs from Traefik's log, which only hosted sites are in") },
@@ -203,6 +219,7 @@ const SITE_APP_REVIEW: Record<string, Record<string, AppVerdict>> = {
   },
   'jobs/handlers/backups.ts': { backupRestore: apps("restores either app; WordPress's steps inside ask isPhpSite") },
   'jobs/handlers/import.ts': { siteImportQueuedCancel: IMPORT_ROW },
+  'jobs/handlers/sitePackage.ts': { createSiteFromPackage: apps('the site its own create made, by its id: a WordPress site') },
   'jobs/handlers/move.ts': { finalizeCleanup: apps('who owns a source copy, by slug') },
   'jobs/handlers/recover.ts': {
     makeDeletedSite: apps('a name is taken by a site of either app; siteRowFromManifest makes WordPress and PHP sites'),
@@ -217,6 +234,7 @@ const SITE_APP_REVIEW: Record<string, Record<string, AppVerdict>> = {
   'jobs/handlers/wp.ts': { wpScanAll: wordpress('wordpressSites()') },
   'jobs/schedulers.ts': {
     backupTick: apps('scheduled backups include PHP sites'),
+    ownBackupSchedules: apps('a PHP site is backed up on a schedule of its own too'),
     siteLimitsTick: ANY_SITE,
     wpCronTick: wordpress('wordpressSites()'),
     wpScanIsDue: wordpress('wordpressSites()'),
@@ -238,7 +256,8 @@ const SITE_APP_REVIEW: Record<string, Record<string, AppVerdict>> = {
   'services/siteCaches.ts': { sweepSiteRuntime: apps('a PHP site has runtime files too: the pass-through, its pool, mail-from') },
   'services/reminders.ts': { siteRows: apps('domain and PHP reminders are for PHP sites too') },
   'services/alerts.ts': { vulnerabilities: apps('the WordPress inventory, which has no rows for a PHP site') },
-  'services/backup.ts': { expire: EITHER_BACKUP, daysFor: EITHER_BACKUP },
+  'services/backup.ts': { expire: EITHER_BACKUP, keepDaysOf: EITHER_BACKUP },
+  'services/backupPolicy.ts': { everySitesOwnCounts: EITHER_BACKUP, countsForBackup: EITHER_BACKUP, leavingBackups: EITHER_BACKUP },
   'services/blocklist.ts': { block: APP_NAMES, toDto: APP_NAMES },
   'services/connections.ts': {
     enroll: EXTERNAL_ONLY,
@@ -276,7 +295,7 @@ const SITE_APP_REVIEW: Record<string, Record<string, AppVerdict>> = {
     followUp: SCANNED,
   },
   'services/monitor.ts': { activeSites: apps('a PHP site has an uptime check too'), tickUptime: ANY_SITE, recheck: ANY_SITE },
-  'services/offsite.ts': { reconcileDestination: EITHER_BACKUP, fetchBackup: EITHER_BACKUP },
+  'services/offsite.ts': { reconcileDestination: EITHER_BACKUP, fetchBackup: EITHER_BACKUP, retention: EITHER_BACKUP, ownOf: EITHER_BACKUP, ownDays: EITHER_BACKUP, takes: EITHER_BACKUP },
   'services/recovery.ts': {
     serverRecoveryReport: apps('a site of any app comes back from its backups'),
     queueServerRecovery: apps('a site of any app comes back from its backups'),
@@ -293,6 +312,7 @@ const SITE_APP_REVIEW: Record<string, Record<string, AppVerdict>> = {
   'services/securityViews.ts': { securityOverview: apps('each site with its own policy, by its app'), fleetScans: SCANNED },
   'services/phpReleases.ts': { readSitePhp: ANY_SITE, sweepPhpReleases: ANY_SITE },
   'services/phpUpdates.ts': { siteRows: apps('a PHP site runs the site image, and moves onto a new one like a WordPress site') },
+  'services/siteGroups.ts': { siteIdsOf: APP_NAMES, knownIdsOf: APP_NAMES, context: APP_NAMES },
   'services/siteHardening.ts': { sweepHardening: ANY_SITE },
   'services/siteImages.ts': { sweepSiteImages: apps('a PHP site follows its image too, once the image can run it (isPhpSite in canRun)') },
   'services/sites.ts': {
@@ -302,6 +322,7 @@ const SITE_APP_REVIEW: Record<string, Record<string, AppVerdict>> = {
     ownSiteLimits: ANY_SITE,
     list: apps('the site list shows both apps'),
     ownBackupKeepDays: APP_NAMES,
+    ownBackupSettings: apps('reads names and backup settings, which every app has'),
     ownBackupBeforeUpdates: APP_NAMES,
   },
   'services/traffic.ts': { apply: apps('a PHP site has visitor statistics too') },
@@ -360,6 +381,9 @@ const SITE_IMAGE_REVIEW: Record<string, Record<string, ImageVerdict>> = {
   'jobs/handlers/import.ts': {
     siteImportQueuedCancel: images('an import\'s own site, which an import makes as a WordPress site (services/imports.ts:385 sets no app)'),
   },
+  'jobs/handlers/sitePackage.ts': {
+    createSiteFromPackage: images('the site its own create made, by its id: a WordPress site on the site image'),
+  },
   'jobs/handlers/move.ts': {
     finalizeCleanup: images('who owns a source copy, by slug: an app\'s container, database and folder go by the same names'),
   },
@@ -382,6 +406,7 @@ const SITE_IMAGE_REVIEW: Record<string, Record<string, ImageVerdict>> = {
   },
   'jobs/schedulers.ts': {
     backupTick: images('scheduled backups include container apps'),
+    ownBackupSchedules: images('a container app is backed up on a schedule of its own too'),
     dtoContext: images('reads names and ids only'),
     siteLimitsTick: images('only asks whether a site lifts a CPU cap of its own, and whether a deferred site is free; a container app has limits too'),
     wpCronTick: siteImage('wordpressSites()'),
@@ -409,8 +434,13 @@ const SITE_IMAGE_REVIEW: Record<string, Record<string, ImageVerdict>> = {
     vulnerabilities: images('the WordPress inventory, which has no rows for a container app'),
   },
   'services/backup.ts': {
-    daysFor: images('backups of every app'),
     expire: images('backups of every app'),
+    keepDaysOf: images('backups of every app'),
+  },
+  'services/backupPolicy.ts': {
+    leavingBackups: images('backup counts, which every app has'),
+    countsForBackup: images('backup counts, which every app has'),
+    everySitesOwnCounts: images('backup counts, which every app has'),
   },
   'services/blocklist.ts': {
     block: images('reads names and ids only'),
@@ -479,6 +509,10 @@ const SITE_IMAGE_REVIEW: Record<string, Record<string, ImageVerdict>> = {
   'services/offsite.ts': {
     fetchBackup: images('backups of every app'),
     reconcileDestination: images('backups of every app: an app\'s go offsite too'),
+    retention: images('backups of every app'),
+    ownOf: images('backups of every app'),
+    ownDays: images('backups of every app'),
+    takes: images('backups of every app: an app\'s go offsite too'),
   },
   'services/recovery.ts': {
     serverRecoveryReport: images('a container app comes back too, with the image its backup names (backupImage)'),
@@ -517,6 +551,11 @@ const SITE_IMAGE_REVIEW: Record<string, Record<string, ImageVerdict>> = {
     runningOn: images('by its cron lines, which only a PHP site has'),
     tick: images('PHP sites\' own cron lines: the query asks for app php itself'),
   },
+  'services/siteGroups.ts': {
+    siteIdsOf: images('reads names and ids only'),
+    knownIdsOf: images('reads names and ids only'),
+    context: images('reads names and ids only'),
+  },
   'services/siteHardening.ts': {
     sweepHardening: images('rebuilds only containers labelled wpl7.role=wordpress, and an app\'s is labelled wpl7.role=app'),
   },
@@ -529,6 +568,7 @@ const SITE_IMAGE_REVIEW: Record<string, Record<string, ImageVerdict>> = {
     list: images('the site list shows every app'),
     ownBackupBeforeUpdates: images('reads names only'),
     ownBackupKeepDays: images('reads names only'),
+    ownBackupSettings: images('reads names and backup settings, which every app has'),
     ownSiteLimits: images('reads names and limits only; an app has limits of its own too'),
     reconcileAll: siteImage('siteImageSites()'),
   },

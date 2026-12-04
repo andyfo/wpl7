@@ -1,0 +1,86 @@
+---
+title: Site groups
+description: "Put sites into groups on the Sites list, collapse and filter them, and set their order by dragging."
+sidebar:
+  order: 1.5
+since: 0.6.0
+sources:
+  - panel/shared/siteGroups.ts
+  - panel/src/services/siteGroups.ts
+  - panel/src/routes/siteGroups.ts
+  - panel/web/src/pages/Sites.tsx
+  - panel/web/src/pages/sitesView.ts
+  - panel/web/src/components/sites/*.tsx
+  - panel/web/src/api/siteGroups.ts
+---
+
+import Screenshot from '~/components/Screenshot.astro';
+
+A group is a list of sites you put together on **Sites → All sites**, such as one per customer.
+Each group is a card under **All websites**, the list of every site. A site can be in several
+groups.
+
+<Screenshot name="sites-groups" alt="Sites → All sites: a group in an order of its own, and one sorted A–Z" />
+
+## Make a group
+
+1. Choose **New group**.
+2. Enter a name and tick the group's sites. **Filter sites** narrows the list.
+3. Choose **Create**.
+
+**Edit** on a group's header renames it, and adds or takes out sites the same way. **Delete group**
+removes the group. Its sites stay.
+
+<Screenshot name="sites-group-edit" alt="The Edit group dialog: the group's name and its sites ticked" />
+
+## Fill a group by dragging
+
+Drag a site from **All websites** onto a group to add it there. A line shows where it lands.
+Drop it on the group's name to add it at the end. That works while the group is collapsed too.
+
+Drag a site from one group to another to move it. Hold Alt or Ctrl as you drop it to keep it in
+the first group too. On a Mac, Option is Alt. The ✕ at the end of a row takes the site out of
+that group.
+
+## Order and sort
+
+Each list has three choices on its header. **Custom** shows the sites in the order you dragged
+them into. **A–Z** and **Z–A** sort them by title. Dragging a site within a sorted list switches
+it to **Custom**, and keeps the order shown with the move.
+
+Drag a group by the dots left of its name to move it among the other groups. **All websites**
+stays at the top.
+
+## Collapse and filter
+
+Choose a list's name to collapse it to its header, or to open it again.
+
+Two menus at the top choose what shows. **All groups** lists **All websites** and each group.
+Untick one to leave it out, or choose **Only** beside one. With more than one server,
+**All servers** does the same for servers, and **Hosted elsewhere** there stands for the
+[sites hosted elsewhere](/docs/sites/external/). A list then counts the sites it shows, such as
+3 of 5.
+
+This browser remembers which lists are collapsed and what the menus leave out. The groups, their
+order and how each one sorts are kept by the panel, the same for every admin.
+
+## Manage groups over the API
+
+The [API](/docs/integrations/api-reference/site-groups/) and the [MCP server](/docs/integrations/mcp/)
+manage groups too, under `/api/site-groups`. There, `all` stands for **All websites**. Changing a
+group needs a key with Manage access.
+
+## Limits
+
+- Groups only change how the Sites list shows. Other pages do not use them.
+- Dragging needs a mouse or a trackpad. On a touch screen, **Edit** adds and takes out sites, and
+  the order stays as it is.
+- A new site goes at the end of **All websites**, and into no group.
+- At most 100 groups.
+
+## Related
+
+- [The Sites list](/docs/sites/overview/)
+- [Sites hosted elsewhere](/docs/sites/external/)
+- [Bulk management](/docs/sites/bulk/)
+- [API reference](/docs/integrations/api-reference/)

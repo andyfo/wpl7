@@ -17,6 +17,13 @@ final class WPL7_Connect_Server
     const REST_NAMESPACE = 'wpl7-connect/v1';
     const ACTIONS = ['ping', 'info', 'snapshot', 'files', 'range', 'bundle', 'tables', 'sql', 'inventory', 'update', 'op',
         'rollback', 'cleanup', 'component', 'rest', 'commands', 'help', 'run', 'login', 'disconnect'];
+    /**
+     * Actions that run other plugins' code: a registered command, its help, the list of commands,
+     * and a REST request. The query transport answers them once WordPress has loaded, on
+     * wp_loaded, as the REST transport does, and not on init at priority 0 with the rest: plugins
+     * register their post types there, and some of them their commands.
+     */
+    const AFTER_LOAD = ['commands', 'help', 'run', 'rest'];
     /** Actions that write no row to the activity log: the panel's reading and polling. `snapshot` writes one at `start`. */
     const UNLOGGED = ['ping', 'op', 'files', 'range', 'bundle', 'tables', 'sql'];
     /** Seconds a request's timestamp may be off the plugin's clock, either way. */
@@ -54,6 +61,12 @@ final class WPL7_Connect_Server
         $url = $request->get_url_params();
         $action = isset($url['action']) && is_string($url['action']) ? $url['action'] : '';
         self::handle($action, strtoupper($request->get_method()), (string) $request->get_body());
+    }
+
+    /** Whether the query transport answers this action on wp_loaded rather than on init (AFTER_LOAD). */
+    public static function answers_after_load($action)
+    {
+        return is_string($action) && in_array($action, self::AFTER_LOAD, true);
     }
 
     /** The fallback transport: a POST to {home}/?wpl7-connect=<action>, for hosts that block /wp-json/. */

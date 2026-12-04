@@ -145,7 +145,8 @@ const registry: Partial<Record<JobType, RegistryEntry>> = {
     }
     ctx.setResult({ steps: ctx.payload.steps });
   }, 60_000) as RegistryEntry,
-  'site.create': entry(siteCreatePayload, siteCreate, 30 * 60_000, siteCreateQueuedCancel) as RegistryEntry,
+  // A package's site comes with all its files and database: unpacked, loaded and backed up in the job.
+  'site.create': entry(siteCreatePayload, siteCreate, (p) => (p.package ? 4 * 3600_000 : 30 * 60_000), siteCreateQueuedCancel) as RegistryEntry,
   'site.delete': entry(siteDeletePayload, siteDelete, 60 * 60_000) as RegistryEntry,
   'site.start': entry(siteIdPayload, siteStart, 5 * 60_000) as RegistryEntry,
   'site.stop': entry(siteIdPayload, siteStop, 5 * 60_000) as RegistryEntry,
@@ -158,7 +159,8 @@ const registry: Partial<Record<JobType, RegistryEntry>> = {
   'backup.restore': entry(backupRestorePayload, backupRestore, 60 * 60_000) as RegistryEntry,
   // Twelve hours: a first backfill of a year of backups over a domestic uplink is a real
   // thing to ask for, and the lane means nothing else is waiting on it.
-  'backup.offsite': entry(backupOffsitePayload, backupOffsite, 12 * 3600_000) as RegistryEntry,
+  // An upload of up to 12 hours, then - where the files leave the server - a read-back of as long.
+  'backup.offsite': entry(backupOffsitePayload, backupOffsite, 24 * 3600_000) as RegistryEntry,
   'backup.fetch': entry(backupFetchPayload, backupFetch, 12 * 3600_000) as RegistryEntry,
   'backup.offsitePurge': entry(backupOffsitePurgePayload, backupOffsitePurge, 6 * 3600_000) as RegistryEntry,
   // Each backup at a destination is one rclone purge; hundreds of them, at several

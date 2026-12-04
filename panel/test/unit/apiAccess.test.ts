@@ -26,6 +26,7 @@ const EXCEPTIONS: Record<string, string> = {
   'POST /api/sites/:slug/recover': 'full',
   'PUT /api/sites/:slug/backups-enabled': 'full',
   'PUT /api/sites/:slug/offsite-enabled': 'full',
+  'PUT /api/sites/:slug/backup-settings': 'full',
   'PUT /api/sites/:slug/backups-keep-days': 'full',
   'PUT /api/sites/:slug/backup-before-updates': 'full',
   'PUT /api/sites/:slug/mail-suspension': 'full',
@@ -58,6 +59,7 @@ const EXCEPTIONS: Record<string, string> = {
   'GET /api/servers/:id/terminal': 'full',
   // An import's settings quote the old wp-config.php; its plugin zip carries its token.
   'GET /api/imports/:id': 'manage',
+  'GET /api/package-uploads/:id': 'manage',
   'GET /api/imports/:id/plugin': 'manage',
   'GET /api/imports/:id/code': 'manage',
   // A connection's plugin zip and code carry the token its site enrolls with.
@@ -99,6 +101,7 @@ const DESTRUCTIVE = [
   'DELETE /api/security/blocks/:id',
   'DELETE /api/security/never-block/:id',
   'DELETE /api/servers/:id',
+  'DELETE /api/site-groups/:id',
   'DELETE /api/sites/:slug',
   'DELETE /api/sites/:slug/app/deploy-token',
   'DELETE /api/sites/:slug/databases/:db',
@@ -154,6 +157,7 @@ const DESTRUCTIVE = [
   'POST /api/sites/:slug/files/delete',
   'POST /api/sites/:slug/files/extract',
   'POST /api/sites/:slug/files/move',
+  'POST /api/sites/:slug/files/upload-links',
   'POST /api/sites/:slug/ftp/users/:id/password',
   'POST /api/sites/:slug/go-live',
   'POST /api/sites/:slug/move/finalize',
@@ -179,6 +183,7 @@ const DESTRUCTIVE = [
   'PUT /api/sites/:slug/app/registry-auth',
   'PUT /api/sites/:slug/app/routes',
   'PUT /api/sites/:slug/backup-before-updates',
+  'PUT /api/sites/:slug/backup-settings',
   'PUT /api/sites/:slug/backups-enabled',
   'PUT /api/sites/:slug/backups-keep-days',
   'PUT /api/sites/:slug/cron',
@@ -227,6 +232,8 @@ const NOT_THROUGH_MCP = [
   'GET /api/sites/:slug/files/download',
   'PUT /api/sites/:slug/files/uploads/:id',
   'DELETE /api/sites/:slug/files/uploads/:id',
+  // An upload link's file, sent with the link's token rather than a key; the file tools make the link.
+  'PUT /api/file-uploads',
   'GET /api/backups/:id/download',
   'GET /api/sites/:slug/databases/:db/export',
   'POST /api/sites/:slug/databases/:db/adminer',
@@ -251,6 +258,8 @@ const NOT_THROUGH_MCP = [
   'DELETE /api/sites/:slug/app/deploy-token',
   'PUT /api/app-uploads/:id',
   'DELETE /api/app-uploads/:id',
+  'PUT /api/package-uploads/:id',
+  'DELETE /api/package-uploads/:id',
   'PUT /api/sites/:slug/app/mount-uploads/:id',
   'DELETE /api/sites/:slug/app/mount-uploads/:id',
   'POST /api/hooks/app-deploy',
@@ -280,6 +289,8 @@ describe('access levels in the API catalog', () => {
       reminders: 'full',
       domains: 'full',
       sites: 'manage',
+      // How the Sites list shows the sites, never what they do.
+      'site-groups': 'manage',
       apps: 'manage',
       imports: 'manage',
       connections: 'manage',
@@ -355,7 +366,11 @@ describe('access levels in the API catalog', () => {
 
   it('reaches file contents through the file tools alone', () => {
     const files = API_DOC_ENDPOINTS.filter((e) => mcpToolGroup(e) === 'file').map(key);
-    expect(files.sort()).toEqual(['GET /api/sites/:slug/files/content', 'PUT /api/sites/:slug/files/content']);
+    expect(files.sort()).toEqual([
+      'GET /api/sites/:slug/files/content',
+      'POST /api/sites/:slug/files/upload-links',
+      'PUT /api/sites/:slug/files/content',
+    ]);
     // Everything that is not plain JSON is either one of those or not reachable at all.
     const raw = API_DOC_ENDPOINTS.filter((e) => e.note && mcpToolGroup(e) !== null && mcpToolGroup(e) !== 'file');
     expect(raw.map(key)).toEqual([]);

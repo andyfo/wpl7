@@ -1,18 +1,26 @@
 ---
 title: Offsite copies
-description: "Copy every backup to S3, an S3-compatible bucket, SFTP, FTP or WebDAV, optionally encrypted, on a retention of its own, and fetch it back."
+description: "Copy every backup to S3, an S3-compatible bucket, SFTP, FTP or WebDAV, optionally encrypted, for as long as you choose, and fetch it back."
 sidebar:
   order: 4
 sources:
   - panel/src/services/offsite.ts
+  - panel/src/services/backup.ts
+  - panel/src/services/housekeeping.ts
   - panel/src/jobs/handlers/offsite.ts
   - panel/src/routes/backupDestinations.ts
   - panel/shared/backupProviders.ts
+  - panel/src/lib/rcloneMessages.ts
   - panel/web/src/pages/BackupStorage.tsx
   - panel/web/src/components/backups/BackupParts.tsx
+  - panel/web/src/pages/SiteDetail.tsx
+  - panel/src/services/backupPolicy.ts
+  - panel/web/src/components/backups/SiteBackupSettings.tsx
+  - panel/web/src/components/backups/BackupSettingsFields.tsx
 ---
 
 import Screenshot from '~/components/Screenshot.astro';
+import Since from '~/components/Since.astro';
 
 An [offsite copy](/docs/reference/glossary/#offsite-copy) puts each backup somewhere other than the
 site's server: in a bucket, or on another machine. Once you add a destination, every new backup is
@@ -38,16 +46,24 @@ copied there.
 | **WebDAV** | Nextcloud, ownCloud and other WebDAV servers |
 | **Custom rclone remote** | Any other rclone backend |
 
-**Test connection** lists the destination, writes a test file and deletes it. A key that may not
-delete still passes. For S3, **Path prefix** starts as the panel's domain, so two panels can share a
-bucket.
+**Test connection** lists the destination, writes a test file and deletes it. Each step runs only
+after the one before it passed. A step that fails says what to check, with rclone's own message
+under it. A key that may not delete still passes, with a warning. On SFTP, FTP and WebDAV, a
+**Remote directory** that does not exist yet passes too, because writing makes it. For S3,
+**Path prefix** starts as the panel's domain, so two panels can share a bucket.
 
 ## How copies are made
 
 Each server uploads its own backups straight to the destination, one at a time, beside its other
 work. rclone checks every copy once it is up. By default, scheduled, manual, final and panel backups
-go, as set under **What gets copied, and for how long**. **Pause** stops a destination, and a site's
-**Copy this site's backups to a remote destination** switch leaves that site out.
+go, as set under **What gets copied, and for how long**. **Pause** stops a destination. **Remote copies** switched off in a site's own backup settings leaves
+that site out. Its backups then stay on its server, and the copies made before are kept.
+
+Something may already be at a copy's path, from an earlier attempt or from a destination added
+again. If a `manifest.json` or `sha256sums` there is another backup's, the panel writes nothing, and
+deleting this backup later leaves that folder alone. Otherwise it sends over what is there only from
+files that still match the checksums taken with the backup, then compares the copy by content,
+reading it back where rclone has no checksum. It never writes over a `manifest.json` already there.
 
 ## Where copies go
 
@@ -57,6 +73,12 @@ directory** for SFTP, FTP and WebDAV:
 ```text
 my-backups/panel.example.com/northwind-bakery/20261005-030000/
 ```
+
+Once the destination holds a backup, or while it copies one, where it keeps them is fixed: its
+bucket and **Path prefix**, its **Endpoint**, or its **Host**, **Port**, **User**, **URL** and
+**Remote directory**. For a **Custom rclone remote**, every option is fixed, its secrets included. A
+copy is only ever where it was written. Credentials and other settings can still change. To use a
+new place, add a second destination.
 
 ## Encrypt the copies
 
@@ -73,13 +95,69 @@ The setting is fixed once the destination holds a backup, because rclone cannot 
 copies again. Add a second destination for the other setting. To set up a bucket again with a pair
 you saved, open **I already have a passphrase for this bucket** and paste both halves.
 
-## Keep copies for longer
+## Choose how long copies are kept
 
-**Keep last N scheduled per site** is each destination's own retention: 30 by default, and 0 keeps
-all. On the server, a backup past local retention or its keep period that has a complete copy only
-gives up its files, and stays listed as **remote only**. With **Retention is managed by the provider** on,
-the panel deletes nothing there. Pair it with lifecycle rules, Object Lock or a key that cannot
-delete.
+<Since v="0.6.0" /> With a destination added, **Settings → Backups** has a **Remote copies** column
+beside **On the server**. It sets how long the copies are kept, at every destination. A field left
+empty shows **Same**, and keeps the copies as long as the server keeps the backup, a site's own
+keep period included. A number applies to every site's copies instead, and a count is of the copies
+each destination holds. A site can have its own numbers in this column too, as
+[Give one site settings of its own](/docs/backups/overview/#give-one-site-settings-of-its-own)
+shows:
+
+| Row | Keeps, at each destination |
+|---|---|
+| **Scheduled, and the panel's own** | That many per site, and of the panel's. 0 keeps every one. |
+| **Before an update or a restore, at a move or an import** | Those copies, for that many days. 0 keeps them. |
+
+As on the server, manual and final backups stay, and so does the newest copy of each site at each
+destination. The nightly [housekeeping](/docs/reference/glossary/#housekeeping) deletes the others,
+but never while their backup is still on the server. A backup past the server's retention whose
+copies stay longer gives up its files on the server, and is listed as **remote only** until its
+copies go too.
+
+With **Retention is managed by the provider** on, the panel deletes nothing at that destination.
+Pair it with lifecycle rules, Object Lock or a key that cannot delete.
+
+## Keep backups only remotely
+
+<Since v="0.6.0" /> In **Settings → Backups**, set **On the server** to 0 in the row **Scheduled,
+and the panel's own**. Enter how many to keep under **Remote copies** beside it, and choose **Save
+settings**. **Same** is refused there, as it would be none. For one site, set **On the server** to 0
+in its own backup settings instead, from **Settings** on its **Backups** tab. Either way it takes a
+destination that copies scheduled backups. Once every copy of a backup is done, its files leave the
+server, and it is listed as **remote only**. To restore it, choose **Fetch back** first.
+
+A copy counts only if **Fetch back** could use it: its `manifest.json` and `sha256sums` are there,
+and every file `sha256sums` lists is there and matches. No copy is made of a backup whose files on the
+server fall short of that. It stays on the server for a week, and the job says why.
+
+Backups copied before you set 0 follow, one at a time on each server, beside its uploads and
+fetches. So do the ones past the remote count, as their copies can still be kept. Before their
+files go, one copy is compared with them, or the next one if a destination cannot be reached. A copy that differs counts as failed until it is put right, so retention keeps the
+files meanwhile. It is made again from the files, if the checksums taken with the backup still cover
+and match them all. A `manifest.json` missing from the copy is put back. If the checksums don't
+match, or both `manifest.json` files exist and differ, nothing is changed on either side, as
+[When a copy fails](#when-a-copy-fails) says.
+
+A backup stays on the server while a copy of it is still waiting or has failed, while an active
+destination that takes it has no copy yet, and while the only destinations holding it are being
+removed. A backup fetched back stays for a week, and one being downloaded stays until the download
+ends.
+
+These stay on the server too:
+
+- The panel's newest database backup. It is what the panel is restored from when its database is
+  lost. Its older ones leave once copied.
+- A backup no copy is made of, such as one whose copy failed for good. Each site keeps as many of
+  those as its remote count says. The kinds a destination does not copy, by default the ones taken
+  before an update or a restore, at a move or on import, go by days as usual.
+- A site's newest backup, until its copy at a destination without **Retention is managed by the
+  provider** has compared with it. The panel cannot tell how long a provider keeps the others.
+
+Where rclone can compare a copy by its size only, the panel then reads the copy back to compare it,
+at the destination's bandwidth limit. That is FTP, WebDAV other than Nextcloud and ownCloud, and any
+destination where rclone finds no checksum, such as an SFTP account that may not run commands.
 
 ## Fetch a copy back
 
@@ -98,6 +176,15 @@ A failed copy is tried again after 10 minutes, an hour and 6 hours, then left. *
 on **Backups → Storage** lists it with **Retry**. The address in **Send alerts to**, in **Settings
 → Monitoring**, gets one email a day at most per destination.
 
+Three failures change nothing on either side, and are not tried again:
+
+- Another backup's `manifest.json` or `sha256sums` at the copy's path.
+- A copy whose `manifest.json` differs from the server's.
+- Files on the server that no longer match their checksums.
+
+The job says where the copy is. The backup stays on the server for a week, whatever retention says,
+so both sides can be compared by hand, as [Manual recovery](/docs/reference/manual-recovery/) shows.
+
 ## The panel's own database
 
 The panel snapshot taken with each scheduled run holds what a fleet is rebuilt from, without the
@@ -109,8 +196,9 @@ to install from it, and [Recover a lost server](/docs/servers/recover/) brings t
 ## Remove a destination
 
 **Remove** forgets the destination and leaves its copies in place. **Also delete the copies stored
-there** deletes only the folders the panel wrote, never the whole prefix. Save an encrypted
-destination's passphrase first.
+there** deletes only the folders the panel wrote, never the whole prefix. A destination with
+**Retention is managed by the provider** on does not offer it: the panel deletes nothing there.
+Save an encrypted destination's passphrase first.
 
 ## Limits
 
@@ -121,8 +209,11 @@ destination's passphrase first.
   protects the copies from the provider, not from someone who has the panel.
 - A panel snapshot holds every credential the panel has. Copy it only where you would keep them.
 - A **Custom rclone remote** takes its other settings through the API only. A **Provider** cannot be
-  changed after saving.
+  changed after saving, nor where a destination keeps backups once it holds one.
 - Copies are checked after upload, never test-restored.
+- One retention applies to every destination the panel prunes. Two destinations cannot keep copies
+  for different times.
+- A paused destination does not get the backups that left the server while it was paused.
 
 ## Related
 

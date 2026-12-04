@@ -1,6 +1,6 @@
 ---
 title: Delete old backups
-description: "Have backups deleted after a number of days, for every site, the panel or one site, and delete old ones now."
+description: "Have the backups taken before updates and restores deleted after a number of days, for every site or one site, and delete old ones now."
 sidebar:
   order: 6
 since: 0.3.0-beta.3
@@ -10,12 +10,15 @@ sources:
   - panel/src/routes/backups.ts
   - panel/src/jobs/handlers/backups.ts
   - panel/web/src/components/backups/DeleteOldBackups.tsx
-  - panel/web/src/components/backups/KeepDays.tsx
+  - panel/web/src/components/backups/BackupSettingsFields.tsx
   - panel/web/src/lib/backupFilters.ts
   - panel/web/src/pages/Backups.tsx
+  - panel/src/services/backupPolicy.ts
+  - panel/web/src/components/backups/SiteBackupSettings.tsx
 ---
 
 import Screenshot from '~/components/Screenshot.astro';
+import Since from '~/components/Since.astro';
 
 Old backups go in two ways: every night, once they are older than a number of days you set, or
 now, in bulk, with **Delete old backups**.
@@ -23,33 +26,37 @@ now, in bulk, with **Delete old backups**.
 ## Delete old backups every night
 
 1. Open **Settings → Backups**.
-2. Set **Delete site backups after (days)** for every site, and **Delete panel backups after
-   (days)** for the panel's own database. 0, the default, keeps them.
+2. In the row **Before an update or a restore, at a move or an import**, enter after how many days
+   they are deleted. 0, the default, keeps them.
 3. Choose **Save settings**.
 
-The nightly [housekeeping](/docs/reference/glossary/#housekeeping) then deletes the backups older
-than that: scheduled ones, the ones taken before an update or a restore, at a server move or on
-import, and the panel's own. These always stay:
+The nightly [housekeeping](/docs/reference/glossary/#housekeeping) then deletes the backups of those
+kinds that are older than that. These always stay:
 
 - Manual backups, and the final backup of a deleted site.
-- The newest backup of each site, deleted sites included, and of the panel.
+- The newest backup of each site, deleted sites included.
 - A backup fetched back in the last week.
+- A backup that does not match its remote copy, for a week after the panel finds that.
 
-**Keep last N scheduled backups per site** still applies. A scheduled backup goes as soon as either
-limit says so. A backup with a complete offsite copy only gives up its files on the server, and
-stays listed as **remote only**.
+<Since v="0.6.0" /> Scheduled backups and the panel's own are not deleted by age. The row
+**Scheduled, and the panel's own** keeps them to a number instead: the newest 10 per site, unless
+you change it.
+
+With a remote destination, the **Remote copies** column beside these sets how long the
+[offsite copies](/docs/backups/offsite/#choose-how-long-copies-are-kept) stay. Left empty, they go
+with the backup. A backup whose copies stay longer gives up only its files on the server, and is
+listed as **remote only**.
 
 ## Keep one site's backups for a different time
 
-**Delete backups after** on a site's **Backups** tab sets that site's own keep period:
+A site's own backup settings open from **Settings** on its **Backups** tab. They have the same row,
+**Before an update or a restore, at a move or an import**. A number of days there is the site's own
+keep period, for the same kinds, and 0 keeps them. Left empty, the field follows **Settings →
+Backups** and shows its value in grey. The **Remote copies** column beside it does the same for the
+site's copies. [Give one site settings of its own](/docs/backups/overview/#give-one-site-settings-of-its-own)
+shows the rest.
 
-| Choice | Means |
-|---|---|
-| The one marked **(default)** | As **Settings → Backups** says, which it shows |
-| **Never** | Not deleted by age |
-| **Custom** | A number of days for this site. Enter it and choose **Save**. |
-
-**Settings → Backups** lists the sites with their own. Deleting a site removes its setting, so the
+**Settings → Backups** lists the sites with their own. Deleting a site removes its settings, so the
 backups it leaves behind follow the panel's.
 
 ## Delete old backups now
@@ -75,10 +82,11 @@ again as it goes: if a site's newest was deleted meanwhile, the next newest stay
 
 ## Limits
 
-- The keep period deletes what is on the servers. Offsite copies follow each destination's own
-  retention, which counts scheduled backups and panel snapshots only.
-- A site's own keep period cannot keep scheduled backups past **Keep last N scheduled backups per
-  site**.
+- A number in the **Remote copies** column of **Settings → Backups** applies to every site's copies,
+  unless the site has its own. A site's own days on the server then apply to its backups there only.
+- A deleted site's backups follow **Settings → Backups**, also once another site has taken its
+  name. Its scheduled backups do not go by age: its newest ones stay, as many as the count.
+  **Delete old backups** with **Deleted sites** removes them.
 - One deletion takes at most 5,000 backups. **Delete old backups** asks for fewer when more match.
 
 ## Related

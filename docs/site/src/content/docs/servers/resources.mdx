@@ -90,10 +90,11 @@ removed, and disks keep growing.
 
 | What | How much is kept | Where to change it |
 |---|---|---|
-| Scheduled backups and panel snapshots | The newest 10 per site | **Keep last N scheduled backups per site** in **Settings → Backups** |
-| Backups older than the keep period, but for manual and final ones and each site's newest | Every one, until you set a number of days | **Delete site backups after (days)** and **Delete panel backups after (days)** in **Settings → Backups**, and **Delete backups after** on a site's **Backups** tab |
-| Offsite copies of those two kinds | The newest 30 per site, at each destination | The destination's **Keep last N scheduled per site** |
+| Scheduled backups and panel snapshots | The newest 10 per site | **Scheduled, and the panel's own** in **Settings → Backups**, or a site's own backup settings |
+| Backups taken before an update or a restore, at a move or on import, but each site's newest | Every one, until you set a number of days | **Before an update or a restore, at a move or an import** in **Settings → Backups**, or a site's own backup settings |
+| Offsite copies | As long as the backups on the server | The **Remote copies** column in **Settings → Backups**, or a site's own backup settings |
 | Files a restore set aside | At least a day | |
+| [Duplicator packages](/docs/sites/duplicator/) no site was made from, on the panel's server | A day after the last chunk | |
 | A moved site's old copy | Until its hostnames point only at the new server, and at least a day | **Finalize now** on the site's page |
 | A recovered site's old copy | A day after its server answers again, once its hostnames point at the new server | **Finalize now** on the site's page, once the server answers |
 | Resource samples | 7 days | |

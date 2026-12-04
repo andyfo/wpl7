@@ -183,8 +183,9 @@ cd restore && sha256sum -c sha256sums
 ## Restore the panel's database
 
 The nightly panel backup is `<backup root>/panel/<YYYYMMDD-HHMMSS>/panel.db.gz`, on the panel's
-server, with a `manifest.json` and `sha256sums`. It does not contain the panel's SSH key. Restore
-it with the panel stopped:
+server, with a `manifest.json` and `sha256sums`. It does not contain the panel's SSH key. With
+**On the server** at 0 in **Settings → Backups**, only the newest one is there, and the older ones
+are at the remote destinations. Restore it with the panel stopped:
 
 ```bash
 docker stop wpl7-panel

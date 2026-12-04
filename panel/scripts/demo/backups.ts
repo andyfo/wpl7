@@ -80,8 +80,9 @@ export function seedBackups(world: TestWorld): void {
   rows.sort((a, b) => a.createdAt - b.createdAt);
   const inserted = world.db.transaction((tx) => rows.map((row) => tx.insert(backups).values(row).returning().get()));
   writePhpManifests(world, inserted);
-  // The law firm keeps its backups for a year, longer than the 30 days every other site does.
-  world.db.update(sites).set({ backupKeepDays: 365 }).where(eq(sites.slug, 'lumen-law')).run();
+  // The law firm keeps its backups for a year, longer than the 30 days every other site does, and a
+  // month of copies remotely.
+  world.db.update(sites).set({ backupKeepDays: 365, remoteBackupRetention: 30 }).where(eq(sites.slug, 'lumen-law')).run();
 
   // The offsite destination, and a copy of every backup it takes since it was added.
   const destination = world.db
@@ -101,7 +102,6 @@ export function seedBackups(world: TestWorld): void {
       enabled: 1,
       copyTypes: JSON.stringify(['scheduled', 'manual', 'final', 'panel']),
       copyFromTs: ago(40 * DAY),
-      retentionScheduled: 30,
       retentionMode: 'panel',
       encryption: 'crypt',
       cryptPassword: 'demo-crypt-password',

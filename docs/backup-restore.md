@@ -202,7 +202,11 @@ a panel restart mid-upload, a newly added destination and a re-enabled one all c
 | Custom rclone | any other rclone backend, configured by hand |
 
 **Test connection** in the form runs four probes — the rclone image is present, the root lists, a probe
-file writes, the probe file deletes — and reports each one.
+file writes, the probe file deletes — and reports each one. Each probe runs only after the one before it
+passed, with one attempt and short timeouts, so an address that never answers says so within a minute. A
+failure gets a plain sentence naming the field to check (`panel/src/lib/rcloneMessages.ts`), with
+rclone's own message under it; a refused delete is a warning, and a server directory that is not there
+yet passes, since the first write makes it.
 
 ### Remote layout
 
@@ -250,12 +254,22 @@ readable again, and **Fetch back** works on them.
 
 ### Retention
 
-Each destination keeps its **own** count of scheduled backups per site (default 30, against 10
-locally) — keeping more offsite than on the disk is the point of having both.
+How long copies are kept is set once for every destination, in Settings → Backups, beside the
+server's own retention: a **Remote copies** column whose fields, left empty ("Same"), keep the copies
+as long as the server keeps the backup. A number there keeps them longer — keeping more offsite than
+on the disk is the point of having both. Each site's newest copy at a destination always stays, and a
+copy never goes while its backup is still on the server.
 
 Local retention never destroys the last copy: a scheduled backup past its local retention that has a
-completed offsite copy gives up its local files and stays listed as **offsite only**. One whose upload
-has not finished yet is skipped that round rather than pruned out from under rclone.
+completed offsite copy gives up its local files and stays listed as **offsite only**, until its copies
+go too. One whose upload has not finished yet is skipped that round rather than pruned out from under
+rclone. With **On the server** at 0 for scheduled backups, a site backup gives up its local files as
+soon as every copy of it is complete and one of them compares with the files — read back where rclone
+has no checksum to compare. The panel keeps its own newest snapshot on the server, and a backup no
+copy was made of stays, as many of each site as the remote count keeps.
+
+Scheduled backups and panel snapshots go by the count alone. Days apply to the backups taken before
+an update or a restore, at a move or on import.
 
 A destination can be set to **"retention is managed by the provider"**, after which the panel never
 deletes anything there. Use it with bucket lifecycle rules, Object Lock, or a key with no delete

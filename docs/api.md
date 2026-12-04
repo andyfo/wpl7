@@ -295,7 +295,7 @@ it. `provider` is immutable.
 | Method & path | Body / query | Returns |
 |---|---|---|
 | `GET /backup-destinations` | – | `{items: Destination[]}` |
-| `POST /backup-destinations` | `{name, provider, config, secrets, enabled?, copyTypes?, retentionScheduled?, retentionMode?, bwlimit?, encryption?: 'none'\|'crypt', cryptPassword?, cryptSalt?, backfill?: 'none'\|'latest'\|'all'}` | `201 Destination` — with `encryption: 'crypt'` the response additionally carries `crypt: {password, salt}` **once**: the generated passphrase, which exists nowhere else but `panel.db`. Supply `cryptPassword` **and** `cryptSalt` to adopt an existing one instead (re-adding a destination after losing the database) |
+| `POST /backup-destinations` | `{name, provider, config, secrets, enabled?, copyTypes?, retentionMode?, bwlimit?, encryption?: 'none'\|'crypt', cryptPassword?, cryptSalt?, backfill?: 'none'\|'latest'\|'all'}` | `201 Destination` — with `encryption: 'crypt'` the response additionally carries `crypt: {password, salt}` **once**: the generated passphrase, which exists nowhere else but `panel.db`. Supply `cryptPassword` **and** `cryptSalt` to adopt an existing one instead (re-adding a destination after losing the database) |
 | `POST /backup-destinations/test` | as above (unsaved values) | `{ok, checks: [{name, ok, detail}]}` — probes the image, a listing, a write and a delete from server 1 |
 | `POST /backup-destinations/:id/test` | – | as above, with the stored credentials |
 | `PATCH /backup-destinations/:id` | any field except `provider` | `Destination`; `409` when changing `encryption` on a destination that already holds a copy — rclone cannot re-key encrypted content, and the object names derive from the passphrase |
@@ -306,6 +306,16 @@ it. `provider` is immutable.
 
 `provider` is one of `s3`, `s3-compatible`, `sftp`, `ftp`, `webdav`, `rclone`; the fields each one
 takes are defined in `panel/shared/backupProviders.ts`, which also drives the form and the validation.
+
+How long copies are kept is one set of settings for every destination whose `retentionMode` is
+`panel` (`external` = the panel deletes nothing there): `remoteBackupRetention` (scheduled backups
+and panel snapshots per site, `0` = every one) and `remoteBackupKeepDays` (the backups taken before
+an update or a restore, at a move or on import, `0` = not by age) in `PUT /settings`, each `null` =
+as on the server (`backupRetention`, the backup's keep period). `backupRetention: 0` keeps none on
+the server: a site backup's files leave it once every copy of it is complete and one compares with
+them. It needs a destination and a number in `remoteBackupRetention`, or gets `400`. A destination
+body with `retentionScheduled`, the old per-destination count, gets `400`, and so does a settings body
+with `backupKeepLocal`, `panelBackupKeepDays` or `remotePanelBackupKeepDays`.
 
 `encryption` defaults to `none`. With `crypt`, contents and file names are encrypted on the server
 before upload (rclone's crypt backend) and the setting is fixed from the first copy onwards — see

@@ -393,7 +393,7 @@ per site. A catalog zip whose check matches known malware is emailed about once.
 ### AMWScan
 
 The signature scan is [AMWScan](https://github.com/marcocesarato/PHP-Antimalware-Scanner)
-(PHP Antimalware Scanner) 0.21.12 by Marco Cesarato, GPL-3.0, pulled by each server as the
+(PHP Antimalware Scanner) 0.21.20 by Marco Cesarato, GPL-3.0, pulled by each server as the
 official image pinned by digest and run unmodified as a separate process. Open-source
 signatures lag behind what is new; the checks against published checksums do not age, and carry
 the weight.
@@ -416,6 +416,11 @@ scanner it was written for changes:
   exactly the one replaced; otherwise its own runs, and the scan's log says so.
 - **A signature that cannot match running code on PHP 8 is left out**: the bare text
   `@preg_replace`, written for the `/e` modifier PHP 7.0 removed.
+- **So is a `sleep()` call alone on an indented line.** One signature lists attack probes, each
+  alone on a line: `;sleep 5`, `../etc/passwd`, `alert(1337)`. AMWScan matches it line by line,
+  so `    sleep($wait);` in a plugin matched it too. Only a complete call is left out, with a
+  variable or a number and its semicolon. Anything more on the line, such as the SQL comment in
+  `    sleep(5)-- -`, is still reported, and so are the probes.
 - **A script too large to read whole is a note on the scan**, not a finding. A catalog zip holds
   such a file back until it is reviewed: its unread middle is nobody's word.
 - **A signature finding is named after the signature itself.** AMWScan names it after its place

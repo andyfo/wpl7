@@ -35,12 +35,52 @@ const button = (name: string) => async (page: Page) => {
   await page.getByRole('button', { name, exact: true }).first().click();
 };
 
+/**
+ * Open the settings sheet from a tab's summary: the Settings button in the card that says `text`.
+ * Not the last "Settings" button on the page: until the summary has loaded, that is the site's
+ * Settings tab.
+ */
+const settingsSheet = (text: string) => async (page: Page) => {
+  await page.locator('.panel-card').filter({ hasText: text }).getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('dialog').waitFor();
+};
+
 /** Scroll the page so the card with this title is near the top. */
 const scrollTo = (title: string) => async (page: Page) => {
   await page.getByText(title, { exact: true }).first().evaluate((el) => {
     window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - 96, behavior: 'instant' });
   });
 };
+
+/** What New site reads of a Duplicator package, for the site-new-package shot. */
+const demoPackage = (uploadId: string) => ({
+  uploadId,
+  format: 'zip',
+  bytes: 1_288_490_189,
+  duplicator: '5.2.0',
+  created: '2026-11-20 10:15:00',
+  report: {
+    home: 'https://harborflorist.example',
+    siteurl: 'https://harborflorist.example',
+    title: 'Harbor Florist',
+    wpVersion: '7.1.5',
+    phpVersion: '8.2.29',
+    tablePrefix: 'hf_',
+    https: true,
+    abspath: '/home/harbor/public_html',
+    files: { count: 18342, bytes: 1_610_612_736, partial: false },
+    db: { server: '10.11.9-MariaDB', bytes: 100_663_296, tables: 48 },
+    plugins: Array.from({ length: 23 }, (_, i) => ({ slug: `plugin-${i}`, name: `Plugin ${i}`, version: '1.0', active: i < 17 })),
+    theme: { slug: 'harbor', name: 'Harbor', version: '2.3' },
+    dropins: [],
+    muPlugins: [],
+  },
+  dumpFiles: 49,
+  warnings: [{ code: 'htaccess-custom', blocking: false, message: '.htaccess has rules of its own. Check them once the site is up (Files tab).' }],
+  blockedReason: null,
+  suggestions: { title: 'Harbor Florist', slug: 'harborflorist', phpVersion: '8.2', deactivatePlugins: [], removeDropins: [], removeMuPlugins: [] },
+  constants: [],
+});
 
 /** Answer `GET <api>` with the demo world's own answer, as `edit` changes it. */
 const answer = (api: string, edit: (body: Record<string, unknown>) => unknown) => async (page: Page) => {
@@ -161,7 +201,17 @@ export const SHOTS: Shot[] = [
     path: '/?php=8.4',
     theme: 'light',
   },
-  { name: 'sites-list', what: 'Sites → All sites: thirteen sites on three servers, and two hosted elsewhere', path: '/sites', theme: 'both', hero: true },
+  { name: 'sites-list', what: 'Sites → All sites: All websites, with thirteen sites on three servers and two hosted elsewhere', path: '/sites', theme: 'both', hero: true },
+  { name: 'sites-groups', what: 'Sites → All sites: a group in an order of its own, and one sorted A–Z', path: '/sites', theme: 'light', prepare: scrollTo('Retail') },
+  {
+    name: 'sites-group-edit',
+    what: 'The Edit group dialog: the group’s name and its sites ticked',
+    path: '/sites',
+    theme: 'light',
+    prepare: async (page) => {
+      await page.getByRole('button', { name: 'Edit', exact: true }).first().click();
+    },
+  },
   {
     name: 'site-new',
     what: 'The New site wizard, its first step filled in',
@@ -182,6 +232,30 @@ export const SHOTS: Shot[] = [
       async (page) => page.getByRole('button', { name: 'Continue', exact: true }).click(),
       async (page) => page.getByRole('switch', { name: 'Database' }).click(),
       async (page) => page.getByLabel('Web root').fill('public'),
+    ),
+  },
+  {
+    name: 'site-new-package',
+    what: 'The New site wizard starting from a Duplicator package: what the package holds, and a warning',
+    path: '/sites/new',
+    theme: 'light',
+    // The upload and what the panel reads of it, answered here: the demo world has no package to read.
+    before: async (page) => {
+      await page.route('**/api/package-uploads/**', async (route) => {
+        const req = route.request();
+        const url = new URL(req.url());
+        if (req.method() === 'PUT') return route.fulfill({ json: { received: Number(url.searchParams.get('size')), complete: true } });
+        if (req.method() !== 'GET') return route.fulfill({ status: 204, body: '' });
+        return route.fulfill({ json: demoPackage(url.pathname.split('/').pop()!) });
+      });
+    },
+    prepare: steps(
+      async (page) => page.getByLabel('Site title').fill('Harbor Florist'),
+      async (page) => page.getByRole('button', { name: 'Continue', exact: true }).click(),
+      async (page) => page.getByRole('group', { name: 'Start from', exact: true }).getByRole('button', { name: 'Duplicator package', exact: true }).click(),
+      async (page) =>
+        page.locator('input[type=file]').setInputFiles({ name: '20261120_harborflorist_8c1d2e3f_20261120101500_archive.zip', mimeType: 'application/zip', buffer: Buffer.alloc(2048) }),
+      async (page) => page.getByText('Made by', { exact: true }).waitFor(),
     ),
   },
   { name: 'site-overview', what: 'A live site’s Overview tab', path: '/sites/northwind-bakery', theme: 'both', hero: true },
@@ -234,7 +308,7 @@ export const SHOTS: Shot[] = [
     theme: 'light',
     prepare: button('Failed'),
   },
-  { name: 'sites-external', what: 'Sites → All sites: the sites hosted elsewhere, one whose plugin does not answer', path: '/sites', theme: 'light', prepare: scrollTo('External') },
+  { name: 'sites-external', what: 'Sites → All sites: a group of the sites hosted elsewhere, one whose plugin does not answer', path: '/sites', theme: 'light', prepare: scrollTo('External') },
   { name: 'site-wordpress', what: 'A site’s WordPress tab: updates and plugins', path: '/sites/northwind-bakery', theme: 'both', prepare: tab('WordPress') },
   { name: 'site-updates', what: 'A site’s WordPress tab: an update waiting and a known vulnerability', path: '/sites/blue-fern', theme: 'light', prepare: tab('WordPress') },
   {
@@ -294,12 +368,18 @@ export const SHOTS: Shot[] = [
   },
   { name: 'site-backups', what: 'A site’s Backups tab', path: '/sites/northwind-bakery', theme: 'light', prepare: tab('Backups') },
   {
+    name: 'site-backup-settings',
+    what: 'A site’s backup settings, some of them its own',
+    path: '/sites/lumen-law',
+    theme: 'light',
+    prepare: steps(tab('Backups'), settingsSheet('Scheduled backups')),
+  },
+  {
     name: 'site-security',
     what: 'A site’s Security tab with its own settings open',
     path: '/sites/alpine-dental',
     theme: 'light',
-    // The second "Settings" button: the first is the site's Settings tab.
-    prepare: steps(tab('Security'), async (page) => page.getByRole('button', { name: 'Settings', exact: true }).last().click()),
+    prepare: steps(tab('Security'), settingsSheet('Malware scans')),
   },
   { name: 'site-settings', what: 'A site’s Settings tab: PHP version, domains, delete', path: '/sites/northwind-bakery', theme: 'light', prepare: tab('Settings') },
   {

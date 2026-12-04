@@ -23,7 +23,7 @@ const idParams = z.object({ id: z.coerce.number().int().positive() });
 /**
  * The provider half of a destination body: `{ provider, config, secrets }`, validated by
  * the catalog-derived discriminated union so a new preset is covered the day it is listed.
- * Kept separate from the policy half (name, retention, bandwidth) because only this part
+ * Kept separate from the policy half (name, retention mode, bandwidth) because only this part
  * depends on which provider was picked.
  */
 const providerPart = destinationPayloadSchema();
@@ -40,6 +40,19 @@ function splitBody(body: Record<string, unknown>) {
     });
   }
   return parsed.data as { provider: string; config: Record<string, string>; secrets: Record<string, string> };
+}
+
+/**
+ * A destination's own count of scheduled backups is gone: one remote retention, in Settings, keeps
+ * every destination's copies. Refused rather than ignored, so a client that sets it learns that
+ * its copies are not kept that long.
+ */
+function refuseOwnRetention(body: Record<string, unknown>): void {
+  if (body.retentionScheduled === undefined) return;
+  throw badRequest(
+    'retentionScheduled is no longer a destination setting: how long remote copies are kept is set for every destination, ' +
+      'as remoteBackupRetention and remoteBackupKeepDays in PUT /api/settings',
+  );
 }
 
 export function registerBackupDestinationRoutes(app: FastifyInstance, deps: AppDeps): void {
@@ -100,6 +113,7 @@ export function registerBackupDestinationRoutes(app: FastifyInstance, deps: AppD
 
   r.post('/api/backup-destinations', { schema: { body: destinationCreateBody } }, async (req, reply) => {
     const body = req.body as Record<string, unknown> & { backfill?: 'none' | 'latest' | 'all' };
+    refuseOwnRetention(body);
     const { provider, config, secrets } = splitBody(body);
     const row = deps.offsite.create({
       name: String(body.name),
@@ -108,7 +122,6 @@ export function registerBackupDestinationRoutes(app: FastifyInstance, deps: AppD
       secrets,
       enabled: body.enabled as boolean | undefined,
       copyTypes: body.copyTypes as string[] | undefined,
-      retentionScheduled: body.retentionScheduled as number | undefined,
       retentionMode: body.retentionMode as string | undefined,
       bwlimit: body.bwlimit as string | undefined,
       encryption: body.encryption as string | undefined,
@@ -127,6 +140,7 @@ export function registerBackupDestinationRoutes(app: FastifyInstance, deps: AppD
   r.patch('/api/backup-destinations/:id', { schema: { params: idParams, body: destinationUpdateBody } }, async (req) => {
     const existing = deps.offsite.byId(req.params.id);
     const body = req.body as Record<string, unknown>;
+    refuseOwnRetention(body);
     // The provider itself is immutable: its config keys and its remote layout are different
     // shapes, and silently reinterpreting one as the other would orphan every stored copy.
     if (body.provider !== undefined && body.provider !== existing.provider) {
@@ -142,7 +156,6 @@ export function registerBackupDestinationRoutes(app: FastifyInstance, deps: AppD
       secrets,
       enabled: body.enabled as boolean | undefined,
       copyTypes: body.copyTypes as string[] | undefined,
-      retentionScheduled: body.retentionScheduled as number | undefined,
       retentionMode: body.retentionMode as string | undefined,
       bwlimit: body.bwlimit as string | undefined,
       encryption: body.encryption as string | undefined,

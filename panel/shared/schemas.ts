@@ -2,7 +2,7 @@
  * Zod schemas shared between the API (validation) and the React app (types/forms).
  * These are the source of truth for every request body and the core DTO shapes.
  */
-// @docs sites/create, sites/domains, sites/move
+// @docs integrations/connect-commands, sites/create, sites/domains, sites/move
 import { z } from 'zod';
 import { accessLevels } from './access.js';
 import { cronError } from './cron.js';
@@ -288,6 +288,14 @@ export type JobCategory = (typeof jobCategories)[number];
 
 /** `import`: the first backup of an imported site, taken once it is up. */
 export const backupTypes = ['manual', 'scheduled', 'pre_restore', 'pre_update', 'final', 'move', 'panel', 'import'] as const;
+
+/**
+ * Backup kinds deleted once they are older than their keep period: `backupKeepDays`, unless their
+ * site sets its own. They come when something happens to a site, any number a day or none for
+ * months, so a number of days is how long they stay. Manual and final backups are not among them:
+ * a person asked for each of those, and keeps it until they delete it.
+ */
+export const EXPIRING_BACKUP_TYPES = ['pre_update', 'pre_restore', 'move', 'import'] as const;
 export type BackupType = (typeof backupTypes)[number];
 
 /** Which kinds of backup a destination copies. The transient ones are excluded by default. */
@@ -619,6 +627,8 @@ export const appImageBody = z
 const WORDPRESS_CREATE_FIELDS = ['locale', 'adminUser', 'adminEmail', 'adminPassword', 'plugins', 'discourageSearchEngines'] as const;
 /** What a new PHP site may be given, and a WordPress site may not. */
 const PHP_CREATE_FIELDS = ['database', 'webRoot'] as const;
+/** What a site made from a Duplicator package takes from the package, not from the form. */
+const PACKAGE_GIVES = ['adminUser', 'adminEmail', 'adminPassword', 'locale', 'plugins'] as const;
 
 export const siteCreateBody = z.object({
   title: z.string().min(1).max(200),
@@ -650,6 +660,11 @@ export const siteCreateBody = z.object({
   database: z.boolean().optional(),
   /** PHP only: the folder visitors reach (webRootSchema). Left out, the site's folder. */
   webRoot: webRootSchema.optional(),
+  /**
+   * WordPress only: the site is made from an uploaded Duplicator package (PUT /api/package-uploads)
+   * instead of a new install. Its users, language and plugins come from the package.
+   */
+  package: z.lazy(() => sitePackageInput).optional(),
   ...APP_CREATE_SHAPE,
 }).strict()
   .superRefine((v, ctx) => {
@@ -659,6 +674,16 @@ export const siteCreateBody = z.object({
         if (v[field] !== undefined) ctx.addIssue({ code: 'custom', message: `${field} is for ${sites} only`, path: [field] });
       }
     };
+    if (v.package !== undefined && v.app === 'wordpress') {
+      for (const field of PACKAGE_GIVES) {
+        if (v[field] !== undefined) ctx.addIssue({ code: 'custom', message: `${field} comes from the package: leave it out`, path: [field] });
+      }
+      refuse(APP_CREATE_FIELDS, 'container apps');
+      refuse(PHP_CREATE_FIELDS, 'PHP sites');
+      return;
+    }
+    // Any other app is told so, and then what its own create needs.
+    if (v.package !== undefined) ctx.addIssue({ code: 'custom', message: 'package is for WordPress sites only', path: ['package'] });
     if (v.app === 'container') {
       refuse(WORDPRESS_CREATE_FIELDS, 'WordPress sites');
       refuse(['webRoot', 'phpVersion'], 'sites on the site image');
@@ -821,6 +846,16 @@ export const importRunBody = z
   .strict();
 export type ImportRunBody = z.infer<typeof importRunBody>;
 
+/**
+ * A new site from a Duplicator package (POST /api/sites `package`, services/duplicator.ts): the
+ * upload, and what of the old host to leave behind, as an import's Confirm step chooses it.
+ */
+export const sitePackageInput = importRunBody
+  .pick({ carryConstants: true, deactivatePlugins: true, removeDropins: true, removeMuPlugins: true, rewritePaths: true })
+  .extend({ uploadId: z.string().regex(UPLOAD_ID_RE, 'an upload id is 16-64 characters of A-Z, a-z, 0-9, _ and -') })
+  .strict();
+export type SitePackageInput = z.infer<typeof sitePackageInput>;
+
 // ---------------------------------------------------------------------------
 // Connections: sites hosted elsewhere, through WPL7 Connect (docs/internal/connect-protocol.md)
 
@@ -969,6 +1004,10 @@ export const MAX_BACKUP_FILTER_SITES = 200;
 
 /** The longest a backup can be set to be kept for, in days: ten years. */
 export const MAX_BACKUP_KEEP_DAYS = 3650;
+/** The most scheduled backups per site the remote copies can be set to keep. */
+export const MAX_REMOTE_BACKUP_RETENTION = 10_000;
+/** The most scheduled backups a site keeps on its server (Settings -> Backups). */
+export const MAX_BACKUP_RETENTION = 365;
 
 /**
  * Whether an update takes a backup first: always, never, or whoever starts it decides each time.
@@ -1072,8 +1111,10 @@ const destinationPolicy = {
   name: z.string().min(1).max(100),
   enabled: z.boolean().optional(),
   copyTypes: z.array(z.enum(offsiteCopyTypes)).min(1).max(offsiteCopyTypes.length).optional(),
-  /** 0 = keep every scheduled backup at this destination. */
-  retentionScheduled: z.number().int().min(0).max(10_000).optional(),
+  /**
+   * 'external' = the panel never deletes anything here. Otherwise the remote retention in Settings
+   * (remoteBackupRetention and remoteBackupKeepDays) says how long copies stay.
+   */
   retentionMode: z.enum(retentionModes).optional(),
   /** rclone --bwlimit syntax, timetables included. Empty clears it. */
   bwlimit: z.string().max(200).optional(),
@@ -1453,6 +1494,33 @@ export const siteUploadAbortQuery = z.object({
   path: siteNewPathSchema,
 }).strict();
 
+/** A SHA-256 as `sha256sum` prints it. */
+export const sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/, 'a SHA-256: 64 lowercase hex digits, as sha256sum prints it');
+
+/**
+ * An upload link names its one file up front: where it goes, its size and its SHA-256
+ * (services/uploadLinks.ts). Nothing else can be sent with it.
+ */
+export const siteUploadLinkBody = z.object({
+  path: siteNewPathSchema,
+  size: z.number().int().min(0).max(FILE_LIMITS.uploadBytes),
+  sha256: sha256HexSchema,
+  overwrite: z.boolean().default(false),
+}).strict();
+
+export const fileUploadQuery = z.object({
+  /**
+   * Where this piece goes: the bytes sent before it. Left out, the request is the whole file -
+   * `curl -T file <url>` - and is refused unless it has the link's size. An empty value is
+   * refused rather than taken as 0, which would start the file over.
+   */
+  offset: z
+    .string()
+    .regex(/^(0|[1-9][0-9]{0,11})$/, 'the number of bytes sent before this piece')
+    .transform(Number)
+    .optional(),
+}).strict();
+
 export const siteFileMkdirBody = z.object({
   path: siteNewPathSchema,
 }).strict();
@@ -1768,11 +1836,34 @@ export const backupsEnabledBody = z
   })
   .strict();
 
+/**
+ * A site's own backup settings, the ones Settings -> Backups has, any of them: what its backup
+ * settings sheet saves in one go. Each null puts it back on Settings; left out, it stays as it is.
+ * What cannot be kept is refused: none on the server needs its copies, and a number of them.
+ */
+export const siteBackupSettingsBody = z
+  .object({
+    /** When its scheduled backups run: a cron expression, 'off' for never, null = Settings' schedule. */
+    schedule: z.union([z.literal('off'), z.string().min(9).max(100)]).nullable().optional(),
+    /** Scheduled backups kept on its server, the newest; 0 = none, each leaves once copied. */
+    onServer: z.number().int().min(0).max(MAX_BACKUP_RETENTION).nullable().optional(),
+    /** Their copies kept at each remote destination; 0 = every one; 'none' = its backups are not copied. */
+    remoteCopies: z.union([z.literal('none'), z.number().int().min(0).max(MAX_REMOTE_BACKUP_RETENTION)]).nullable().optional(),
+    /** After how many days its backups taken before an update or a restore, at a move or on import are deleted; 0 = never. */
+    keepDays: z.number().int().min(0).max(MAX_BACKUP_KEEP_DAYS).nullable().optional(),
+    /** After how many days their remote copies go; 0 = never. Settings' null is with their backups. */
+    remoteKeepDays: z.number().int().min(0).max(MAX_BACKUP_KEEP_DAYS).nullable().optional(),
+    /** Whether an update of it backs it up first. */
+    beforeUpdates: z.enum(backupBeforeUpdatesValues).nullable().optional(),
+  })
+  .strict();
+export type SiteBackupSettingsBody = z.infer<typeof siteBackupSettingsBody>;
+
 export const backupKeepDaysBody = z
   .object({
     /**
-     * After how many days this site's backups are deleted (services/backup.ts says which kinds).
-     * null = as Settings -> Backups says for every site; 0 = never.
+     * After how many days this site's backups taken before an update or a restore, at a server
+     * move or on import are deleted. null = as Settings -> Backups says for every site; 0 = never.
      */
     days: z.number().int().min(0).max(MAX_BACKUP_KEEP_DAYS).nullable(),
   })
@@ -1888,13 +1979,32 @@ export const mailSuspensionBody = z
   })
   .strict();
 
+/**
+ * How long the uptime check waits for a site's home page. A site that answers later is slow, not
+ * offline: one that runs WordPress for every visit can take seconds under load.
+ */
+export const UPTIME_TIMEOUT_SECONDS = 15;
+
 export const settingsUpdateBody = z.object({
   backupCron: z.string().min(9).max(100).optional(),
-  backupRetention: z.number().int().min(1).max(365).optional(),
-  /** Sites' backups are deleted after this many days; a site can say otherwise. 0 = never. */
+  /**
+   * Scheduled backups kept on the server per site, and the panel's own: the newest this many. 0 =
+   * none: a backup leaves its server once copied, the panel's newest excepted. 0 takes a remote
+   * destination, and a number in remoteBackupRetention.
+   */
+  backupRetention: z.number().int().min(0).max(MAX_BACKUP_RETENTION).optional(),
+  /**
+   * The backups taken before an update or a restore, at a server move or on import are deleted
+   * after this many days; a site can say otherwise. 0 = never.
+   */
   backupKeepDays: z.number().int().min(0).max(MAX_BACKUP_KEEP_DAYS).optional(),
-  /** The same for the panel's own database backups. 0 = never. */
-  panelBackupKeepDays: z.number().int().min(0).max(MAX_BACKUP_KEEP_DAYS).optional(),
+  /**
+   * The remote copies' retention, at every destination the panel prunes. null = as on the server.
+   * Scheduled backups and panel snapshots kept per site, 0 = every one.
+   */
+  remoteBackupRetention: z.number().int().min(0).max(MAX_REMOTE_BACKUP_RETENTION).nullable().optional(),
+  /** Days the copies of the backups backupKeepDays deletes are kept; 0 = not by age, null = as on the server. */
+  remoteBackupKeepDays: z.number().int().min(0).max(MAX_BACKUP_KEEP_DAYS).nullable().optional(),
   /** Whether an update backs the site up first; a site can say otherwise. */
   backupBeforeUpdates: z.enum(backupBeforeUpdatesValues).optional(),
   monitorUptimeIntervalSec: z.number().int().min(15).max(3600).optional(),

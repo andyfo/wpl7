@@ -31,6 +31,7 @@ import { TwoFactorService } from './services/twoFactor.js';
 import { UsersService } from './services/users.js';
 import { AccountRecoveryService } from './services/accountRecovery.js';
 import { OAuthService } from './services/oauth.js';
+import { UploadLinksService } from './services/uploadLinks.js';
 import { WporgDirectoryService } from './services/wporg.js';
 import { MailService } from './services/mail.js';
 import { FreshResolver } from './services/freshDns.js';
@@ -60,6 +61,7 @@ import { MalwareScanService } from './services/malwareScan.js';
 import { PluginZipChecks } from './services/pluginZipChecks.js';
 import { QuarantineService } from './services/quarantine.js';
 import { ImportService } from './services/imports.js';
+import { PackageUploads } from './services/duplicator.js';
 import { ConnectionsService } from './services/connections.js';
 import { ExternalBackupService } from './services/externalBackup.js';
 import { DatabasesService } from './services/databases.js';
@@ -73,6 +75,7 @@ import { PANEL_VERSION } from './lib/version.js';
 import { JobWorker } from './jobs/worker.js';
 import { queueDueHandovers, queueHandovers } from './jobs/handlers/recover.js';
 import { Schedulers } from './jobs/schedulers.js';
+import { holdQueuedPackages } from './jobs/handlers/sites.js';
 import { buildServer } from './server.js';
 import type { AppDeps } from './routes/deps.js';
 
@@ -132,7 +135,7 @@ async function main(): Promise<void> {
   const traffic = new TrafficService(db, servers, settings, log, geoip, () => proxyRanges.trusted());
   const updates = new UpdateService(settings, config, log);
 
-  const offsite = new OffsiteService(db, config, servers, backup, mail, log);
+  const offsite = new OffsiteService(db, config, servers, backup, mail, log, settings);
   // Read-only root shell on the panel's own host, so the Storage form can list the disks
   // this machine has rather than the ones its container happens to see.
   const hostExec = new LocalHostExec(db, config, log);
@@ -239,6 +242,7 @@ async function main(): Promise<void> {
     panelFiles,
     quarantine,
     imports: importsService,
+    packages: new PackageUploads(config, () => settings.get('phpVersions') ?? []),
     connections,
     updates,
     system,
@@ -287,6 +291,7 @@ async function main(): Promise<void> {
     twoFactor: new TwoFactorService(users, config.panelDomain || 'wpl7'),
     recovery: new AccountRecoveryService(users, mail, config, log),
     oauth: new OAuthService(db, config, settings, log),
+    uploadLinks: new UploadLinksService(),
     pluginCatalog: new PluginCatalogService(db, config.paths.plugins, wporg),
     wpBulk: new WpBulkService(core, worker, core.wpInventory),
     wporg,
@@ -310,6 +315,7 @@ async function main(): Promise<void> {
   worker.reconcileOnBoot();
   // After the worker's sweep, which fails the jobs a restart cut short: their imports follow.
   importsService.reconcileOnBoot();
+  holdQueuedPackages(core);
   worker.start();
   schedulers.start();
   // A panel database restored onto a new machine lists backups whose files stayed on the old disk:

@@ -125,6 +125,13 @@ function everyText(ms: number): string {
  */
 export class Schedulers {
   private backupCron: Cron | null = null;
+  /**
+   * Sites' own backup schedules are looked at every minute (lookAtOwnBackupSchedules): what fell due
+   * since the last look. Moved on while paused too, so a resume takes nothing that fell due meanwhile,
+   * as the default schedule's timer fires into a pause and is gone.
+   */
+  private ownBackupsCheckedAt = Date.now();
+  private ownBackupsWindow: { since: number; until: number } | null = null;
   private housekeepingCron: Cron | null = null;
   private timers: NodeJS.Timeout[] = [];
   private started = false;
@@ -192,17 +199,41 @@ export class Schedulers {
         group: 'jobs',
         name: 'Scheduled backups',
         description:
-          "Backs up every running site, and every connected site hosted elsewhere, that has scheduled backups switched on, then takes a snapshot of the panel's own database.",
+          "Backs up every running site, and every connected site hosted elsewhere, that follows the schedule in Settings, then takes a snapshot of the panel's own database. A site with a schedule of its own is backed up by Sites' own backup schedules; one whose schedule is off, by neither.",
         pausable: true,
         pauseWarning:
-          'No site is backed up on schedule until you resume. Manual backups, the safety copy before a restore and the final backup of a deleted site still happen.',
+          "No site is backed up on schedule until you resume, sites with a schedule of their own included. Manual backups, the safety copy before a restore and the final backup of a deleted site still happen.",
         cadence: () => ({
           cron: this.backupPattern,
           text: describeCron(this.backupPattern) ?? this.backupPattern,
           settingsHref: '/settings#backups',
         }),
         nextRunAt: () => nextCronRun(this.backupPattern),
-        tick: () => this.backupTick(),
+        tick: (how) => this.backupTick(how),
+      },
+      {
+        key: 'site-backups',
+        group: 'jobs',
+        name: "Sites' own backup schedules",
+        description:
+          "Backs up each running site, and each connected site hosted elsewhere, that has a backup schedule of its own (its Backups tab), when that schedule falls due. Looks every minute; nothing that fell due while paused is caught up.",
+        pausable: true,
+        pauseWarning:
+          'Sites with a schedule of their own are not backed up on it until you resume. Pausing Scheduled backups stops them too.',
+        cadence: () => {
+          const own = this.ownBackupSchedules().length;
+          return {
+            everyMs: MIN,
+            text: own > 0 ? `${plural(own, 'site')}, each on ${own === 1 ? 'its' : 'their'} own schedule` : 'No site has a schedule of its own',
+          };
+        },
+        nextRunAt: () => {
+          const next = this.ownBackupSchedules()
+            .map((s) => nextCronRun(s.backupCron))
+            .filter((t): t is number => t !== null);
+          return next.length > 0 ? Math.min(...next) : null;
+        },
+        tick: (how) => this.ownBackupsTick(how),
       },
       {
         key: 'wp-scan',
@@ -611,11 +642,18 @@ export class Schedulers {
     if (this.started) return;
     this.started = true;
     this.scheduleBackups(this.backupPattern);
+    this.ownBackupsCheckedAt = Date.now();
     this.housekeepingCron = new Cron(HOUSEKEEPING_CRON, () => void this.run('housekeeping', 'timer'));
 
     const every = (key: string, ms: number) => setInterval(() => void this.run(key, 'timer'), ms);
     const after = (ms: number, fn: () => void) => setTimeout(fn, ms);
     this.timers = [
+      // Aligned to the minute, a second past it: a schedule falls due at the start of a minute,
+      // and is taken then - not up to a minute later, past a pause that came meanwhile.
+      setTimeout(() => {
+        void this.lookAtOwnBackupSchedules();
+        this.timers.push(setInterval(() => void this.lookAtOwnBackupSchedules(), MIN));
+      }, MIN - (Date.now() % MIN) + 1000),
       every('reminders', 5 * MIN),
       every('domain-lookups', MIN),
       every('uptime', this.uptimeMs),
@@ -726,6 +764,27 @@ export class Schedulers {
     void this.run('wildcard-token', 'boot');
   }
 
+  /**
+   * Every minute: the sites whose own backup schedule fell due since the last look are backed up
+   * (ownBackupsTick). The window moves on whether or not the run happens - paused, or one still
+   * going - so nothing is caught up later.
+   */
+  lookAtOwnBackupSchedules(now = Date.now()): Promise<RunReport | null> {
+    this.ownBackupsWindow = { since: this.ownBackupsCheckedAt, until: now };
+    this.ownBackupsCheckedAt = now;
+    return this.run('site-backups', 'timer');
+  }
+
+  /** The sites in the scheduled backups with a schedule of their own, running or connected. */
+  private ownBackupSchedules(): { id: number; slug: string; backupCron: string }[] {
+    return this.s.db
+      .select({ id: sites.id, slug: sites.slug, backupCron: sites.backupCron })
+      .from(sites)
+      .where(and(or(eq(sites.status, 'running'), and(externalSites(), eq(sites.status, 'connected'))), eq(sites.backupsEnabled, 1)))
+      .all()
+      .flatMap((site) => (site.backupCron === null ? [] : [{ ...site, backupCron: site.backupCron }]));
+  }
+
   /** Called on start and whenever the backup cron setting changes. Arms nothing until started. */
   scheduleBackups(pattern: string): void {
     this.backupPattern = pattern;
@@ -819,17 +878,62 @@ export class Schedulers {
 
   // ------------------------------------------------------------------ built-in ticks
 
-  private backupTick(): TaskResult {
-    // Sites with backups switched off are skipped here and only here: a manual backup,
+  /**
+   * The sites whose own schedule fell due in the minute's window (lookAtOwnBackupSchedules); Run now
+   * takes every one of them. The timer waits while Scheduled backups is paused, as that pause holds
+   * for every site; Run now does not, as on any paused task. Due is after the window's start and by
+   * its end: croner can answer a time before it in the hour a clock change repeats, which would
+   * otherwise be taken at every look of that hour.
+   */
+  private ownBackupsTick(how: RunHow): TaskResult {
+    const window = this.ownBackupsWindow;
+    this.ownBackupsWindow = null;
+    if (how !== 'manual' && this.backupsPaused()) return { idle: true };
+    const own = this.ownBackupSchedules();
+    if (how === 'manual' && own.length === 0) return { idle: true, message: 'No site has a backup schedule of its own.' };
+    let picked = own;
+    if (how !== 'manual') {
+      if (!window) return { idle: true };
+      const due = new Map<string, boolean>();
+      const isDue = (pattern: string) => {
+        if (!due.has(pattern)) {
+          const next = nextCronRun(pattern, new Date(window.since));
+          due.set(pattern, next !== null && next > window.since && next <= window.until);
+        }
+        return due.get(pattern)!;
+      };
+      picked = own.filter((site) => isDue(site.backupCron));
+    }
+    if (picked.length === 0) return { idle: true };
+    const skipped: ScheduleSkip[] = [];
+    for (const site of picked) {
+      try {
+        this.worker.enqueue('backup.create', { siteId: site.id, type: 'scheduled' }, { id: site.id, slug: site.slug });
+      } catch (err) {
+        this.s.log.warn(`Scheduled backup for "${site.slug}" skipped (another job is active)`);
+        skipped.push({ siteSlug: site.slug, reason: errorText(err) });
+      }
+    }
+    // No outcome of its own: a run that queued nothing at all is recorded as skipped (recordRun).
+    return { skipped };
+  }
+
+  /**
+   * The scheduled backups on the schedule in Settings: the sites that follow it, then the panel's
+   * snapshot. Run now takes every site whose schedule is not off, its own schedule or not.
+   */
+  private backupTick(how: RunHow): TaskResult {
+    // Sites whose schedule is off are skipped here and only here: a manual backup,
     // the pre-restore safety copy, the copy a move takes and the final backup on delete
-    // all still run for them (services/backup.ts). "Here" is whatever `backup.cron`
-    // says - the operator can make it hourly or weekly, so nothing may call it nightly.
+    // all still run for them (services/backup.ts). A schedule is whatever cron expression the
+    // site or `backup.cron` says - hourly or weekly too, so nothing may call it nightly.
     // Sites hosted elsewhere take part while connected: their backup is pulled through WPL7 Connect.
-    const running = this.s.db
+    const inRun = this.s.db
       .select()
       .from(sites)
       .where(and(or(eq(sites.status, 'running'), and(externalSites(), eq(sites.status, 'connected'))), eq(sites.backupsEnabled, 1)))
       .all();
+    const running = how === 'manual' ? inRun : inRun.filter((site) => site.backupCron === null);
     const skipped: ScheduleSkip[] = [];
     for (const site of running) {
       try {
@@ -848,7 +952,8 @@ export class Schedulers {
       this.s.log.warn('Panel snapshot skipped (server 1 is busy)');
       skipped.push({ siteSlug: null, reason: `Panel snapshot: ${errorText(err)}` });
     }
-    return { skipped, outcome: 'ok' };
+    // No outcome of its own: a run that queued nothing at all is recorded as skipped (recordRun).
+    return { skipped };
   }
 
   private housekeepingTick(): TaskResult {

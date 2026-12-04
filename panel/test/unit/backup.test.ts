@@ -3,7 +3,8 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { backupCopies, backups, jobs, sites, type BackupRow, type SiteRow } from '../../src/db/schema.js';
-import { hostExec } from '../../src/lib/exec.js';
+import { hostExec, type ExecPort } from '../../src/lib/exec.js';
+import { changedWhileArchived } from '../../src/services/backup.js';
 import { makeWorld, type TestWorld } from '../helpers.js';
 import { sitePaths } from '../../src/services/siteSpec.js';
 import { runHousekeeping } from '../../src/services/housekeeping.js';
@@ -121,6 +122,55 @@ describe('BackupService', () => {
     expect(w.db.select().from(backups).all().map((b) => b.id).sort()).toEqual([s3.id, f1.id].sort());
   });
 
+  /** The host's tar, answering as GNU tar does when the site's files change under it (`stderr`, exit `code`). */
+  const tarSays = (code: number, stderr: string): ExecPort => ({
+    ...hostExec,
+    run: async (cmd, args, o) => {
+      const res = await hostExec.run(cmd, args, o);
+      return cmd === 'tar' && args.includes('-czf') ? { ...res, exitCode: code, stderr } : res;
+    },
+  });
+
+  it('keeps a backup whose files changed while tar read them, and names those files', async () => {
+    const w = await makeWorld({ exec: tarSays(1, 'tar: wordpress/wp-content: file changed as we read it\ntar: wordpress/wp-content/debug.log: File shrank by 812 bytes; padding with zeros\n') });
+    const site = await makeSite(w);
+    const lines: string[] = [];
+    const row = await w.core.backup.create(site, 'manual', { log: (level, message) => lines.push(`${level}: ${message}`) });
+    expect(row.status).toBe('complete');
+    expect(fs.existsSync(path.join(row.path, 'files.tar.gz'))).toBe(true);
+    expect(lines).toContain(
+      'warn: The site changed 2 files while they were archived, so the backup has them as read then: wordpress/wp-content, wordpress/wp-content/debug.log. ' +
+        'One got shorter while read and is filled out with zeros: wordpress/wp-content/debug.log.',
+    );
+  });
+
+  it('fails a backup tar could not read a file for, or that it says anything else about', async () => {
+    for (const [code, stderr] of [
+      [2, 'tar: wordpress/secret.php: Cannot open: Permission denied\ntar: Exiting with failure status due to previous errors\n'],
+      [1, 'tar: wordpress/wp-content: file changed as we read it\ntar: something tar has not said before\n'],
+      [1, ''],
+    ] as const) {
+      const w = await makeWorld({ exec: tarSays(code, stderr) });
+      const site = await makeSite(w);
+      await expect(w.core.backup.create(site, 'manual', {})).rejects.toThrow(`tar failed (exit ${code})`);
+      expect(w.db.select().from(backups).where(eq(backups.siteSlug, 'demo')).get()!.status).toBe('failed');
+    }
+  });
+
+  it("reads tar's own words for a file that changed, went or got shorter while it was read", () => {
+    expect(
+      changedWhileArchived(
+        1,
+        'tar: wordpress/a: file changed as we read it\ntar: wordpress/b: File removed before we read it\ntar: wordpress/c d: File shrank by 9 bytes; padding with zeros\n',
+      ),
+    ).toEqual([
+      { path: 'wordpress/a', shrank: false },
+      { path: 'wordpress/b', shrank: false },
+      { path: 'wordpress/c d', shrank: true },
+    ]);
+    expect(changedWhileArchived(2, 'tar: wordpress/a: file changed as we read it\n')).toBeNull();
+  });
+
   it('marks the row failed and removes the dir when the dump fails', async () => {
     const w = await makeWorld({ exec: hostExec });
     const site = await makeSite(w);
@@ -168,34 +218,35 @@ describe('deleting backups by age', () => {
   const remaining = (w: TestWorld) => w.db.select().from(backups).all().map((b) => b.id).sort((a, b) => a - b);
   const sorted = (rows: BackupRow[]) => rows.map((b) => b.id).sort((a, b) => a - b);
 
-  it('deletes what is past its keep period, and never a manual or a final backup', async () => {
+  it('deletes what is past its keep period, and never a scheduled, manual or final backup', async () => {
     const w = await makeWorld({ exec: hostExec });
     const site = await makeSite(w);
     const expiring = [
-      await backup(w, site, 'scheduled', 40),
       await backup(w, site, 'pre_update', 40),
       await backup(w, site, 'pre_restore', 40),
       await backup(w, site, 'move', 40),
       await backup(w, site, 'import', 40),
     ];
+    // Scheduled ones go by the count alone (prune), whatever their age.
     const kept = [
       await backup(w, site, 'manual', 400),
       await backup(w, site, 'final', 400),
+      await backup(w, site, 'scheduled', 400),
       await backup(w, site, 'pre_update', 29),
       await backup(w, site, 'scheduled', 1),
     ];
 
-    expect(await w.core.backup.expire({ sites: 30, panel: 0 })).toEqual({ deleted: 5, offsiteOnly: 0 });
+    expect(await w.core.backup.expire({ sites: 30 })).toEqual({ deleted: 4, offsiteOnly: 0 });
     expect(remaining(w)).toEqual(sorted(kept));
     for (const row of expiring) expect(fs.existsSync(row.path), row.type).toBe(false);
   });
 
-  it('keeps the newest backup of each site and of the panel, however old', async () => {
+  it("keeps the newest backup of each site however old, and leaves the panel's to the count", async () => {
     const w = await makeWorld({ exec: hostExec });
     // Stopped long ago: it takes no new backups, and must not lose its last one.
     const site = await makeSite(w);
-    const older = await backup(w, site, 'scheduled', 90);
-    const last = await backup(w, site, 'scheduled', 60);
+    const older = await backup(w, site, 'pre_update', 90);
+    const last = await backup(w, site, 'pre_update', 60);
     const panel = (days: number) =>
       w.db
         .insert(backups)
@@ -207,21 +258,20 @@ describe('deleting backups by age', () => {
     // A failed one holds nothing, and is no backup to keep.
     w.db.update(backups).set({ status: 'failed' }).where(eq(backups.id, older.id)).run();
 
-    expect(await w.core.backup.expire({ sites: 0, panel: 0 })).toEqual({ deleted: 0, offsiteOnly: 0 });
-    expect(await w.core.backup.expire({ sites: 30, panel: 30 })).toEqual({ deleted: 2, offsiteOnly: 0 });
-    expect(remaining(w)).toEqual(sorted([last, panelLast]));
-    expect(remaining(w)).not.toContain(panelOlder.id);
+    expect(await w.core.backup.expire({ sites: 0 })).toEqual({ deleted: 0, offsiteOnly: 0 });
+    expect(await w.core.backup.expire({ sites: 30 })).toEqual({ deleted: 1, offsiteOnly: 0 });
+    expect(remaining(w)).toEqual(sorted([last, panelOlder, panelLast]));
   });
 
   it('keeps the newest backup that is staying, when a deletion already has the newest', async () => {
     const w = await makeWorld({ exec: hostExec });
     const site = await makeSite(w);
-    const older = await backup(w, site, 'scheduled', 50);
-    const kept = await backup(w, site, 'scheduled', 40);
-    const doomed = await backup(w, site, 'scheduled', 35);
+    const older = await backup(w, site, 'pre_update', 50);
+    const kept = await backup(w, site, 'pre_update', 40);
+    const doomed = await backup(w, site, 'pre_update', 35);
     w.worker.enqueue('backup.delete', { backupIds: [doomed.id] }, undefined, { lane: 'backup-delete' });
 
-    expect(await w.core.backup.expire({ sites: 30, panel: 0 })).toEqual({ deleted: 1, offsiteOnly: 0 });
+    expect(await w.core.backup.expire({ sites: 30 })).toEqual({ deleted: 1, offsiteOnly: 0 });
     // The deletion takes the one it names; this run took the oldest, and left the one after it.
     expect(remaining(w)).toEqual(sorted([kept, doomed]));
     expect(remaining(w)).not.toContain(older.id);
@@ -232,16 +282,16 @@ describe('deleting backups by age', () => {
   it('keeps a deleted site’s newest backup when another site takes its name', async () => {
     const w = await makeWorld({ exec: hostExec });
     const old = await makeSite(w, 'shop');
-    const last = await backup(w, old, 'scheduled', 46);
+    const last = await backup(w, old, 'pre_update', 46);
     w.db.delete(sites).where(eq(sites.id, old.id)).run();
     const reborn = await makeSite(w, 'shop');
-    const older = await backup(w, reborn, 'scheduled', 40);
-    await backup(w, reborn, 'scheduled', 1);
+    const older = await backup(w, reborn, 'pre_update', 40);
+    await backup(w, reborn, 'pre_update', 1);
     // Its own keep period is its own backups': not the deleted site's.
     w.deps.sites.setBackupKeepDays('shop', 0);
     w.deps.sites.setBackupKeepDays('shop', 35);
 
-    expect(await w.core.backup.expire({ sites: 30, panel: 0 })).toEqual({ deleted: 1, offsiteOnly: 0 });
+    expect(await w.core.backup.expire({ sites: 30 })).toEqual({ deleted: 1, offsiteOnly: 0 });
     expect(remaining(w)).toContain(last.id);
     expect(remaining(w)).not.toContain(older.id);
   });
@@ -260,21 +310,21 @@ describe('deleting backups by age', () => {
   it('keeps the backup a site is left with when its newest is deleted during the run', async () => {
     const w = await makeWorld({ exec: hostExec });
     const site = await makeSite(w);
-    const a = await backup(w, site, 'scheduled', 60);
-    const b = await backup(w, site, 'scheduled', 50);
-    const c = await backup(w, site, 'scheduled', 40);
+    const a = await backup(w, site, 'pre_update', 60);
+    const b = await backup(w, site, 'pre_update', 50);
+    const c = await backup(w, site, 'pre_update', 40);
     whileRemovingFilesOf(w, a, () => w.core.backup.deleteBackup(c));
 
-    expect(await w.core.backup.expire({ sites: 30, panel: 0 })).toEqual({ deleted: 1, offsiteOnly: 0 });
+    expect(await w.core.backup.expire({ sites: 30 })).toEqual({ deleted: 1, offsiteOnly: 0 });
     expect(remaining(w)).toEqual([b.id]);
   });
 
   it('counts a backup being deleted elsewhere right now as gone already', async () => {
     const w = await makeWorld({ exec: hostExec });
     const site = await makeSite(w);
-    const a = await backup(w, site, 'scheduled', 60);
-    const b = await backup(w, site, 'scheduled', 50);
-    const c = await backup(w, site, 'scheduled', 40);
+    const a = await backup(w, site, 'pre_update', 60);
+    const b = await backup(w, site, 'pre_update', 50);
+    const c = await backup(w, site, 'pre_update', 40);
     // A Delete of the newest, still purging its remote copies: its row is there until it is done.
     let finish = () => undefined as void;
     const elsewhere = new Promise<void>((resolve) => (finish = resolve));
@@ -282,7 +332,7 @@ describe('deleting backups by age', () => {
       void w.core.backup.whileRemoving(c.id, () => elsewhere);
     });
 
-    expect(await w.core.backup.expire({ sites: 30, panel: 0 })).toEqual({ deleted: 1, offsiteOnly: 0 });
+    expect(await w.core.backup.expire({ sites: 30 })).toEqual({ deleted: 1, offsiteOnly: 0 });
     expect(remaining(w)).toEqual([b.id, c.id]);
     finish();
   });
@@ -290,15 +340,15 @@ describe('deleting backups by age', () => {
   it('removes a failed backup without touching a later one that took the same folder', async () => {
     const w = await makeWorld({ exec: hostExec });
     const site = await makeSite(w);
-    const good = await backup(w, site, 'scheduled', 1);
+    const good = await backup(w, site, 'pre_update', 1);
     // Failed in the same second as `good` was taken: its folder was removed, and `good` took the name.
     const failed = w.db
       .insert(backups)
-      .values({ siteId: site.id, siteSlug: site.slug, serverId: 1, type: 'scheduled', status: 'failed', path: good.path, rootPath: good.rootPath, createdAt: Date.now() - 40 * DAY })
+      .values({ siteId: site.id, siteSlug: site.slug, serverId: 1, type: 'pre_update', status: 'failed', path: good.path, rootPath: good.rootPath, createdAt: Date.now() - 40 * DAY })
       .returning()
       .get();
 
-    expect(await w.core.backup.expire({ sites: 30, panel: 0 })).toEqual({ deleted: 1, offsiteOnly: 0 });
+    expect(await w.core.backup.expire({ sites: 30 })).toEqual({ deleted: 1, offsiteOnly: 0 });
     expect(remaining(w)).toEqual([good.id]);
     expect(remaining(w)).not.toContain(failed.id);
     expect(fs.existsSync(path.join(good.path, 'files.tar.gz'))).toBe(true);
@@ -307,11 +357,11 @@ describe('deleting backups by age', () => {
   it('leaves no folder behind that only a failed backup or one without its files names', async () => {
     const w = await makeWorld({ exec: hostExec });
     const site = await makeSite(w);
-    const good = await backup(w, site, 'scheduled', 40);
-    await backup(w, site, 'scheduled', 1);
+    const good = await backup(w, site, 'pre_update', 40);
+    await backup(w, site, 'pre_update', 1);
     const failed = w.db
       .insert(backups)
-      .values({ siteId: site.id, siteSlug: site.slug, serverId: 1, type: 'scheduled', status: 'failed', path: good.path, rootPath: good.rootPath, createdAt: Date.now() - 35 * DAY })
+      .values({ siteId: site.id, siteSlug: site.slug, serverId: 1, type: 'pre_update', status: 'failed', path: good.path, rootPath: good.rootPath, createdAt: Date.now() - 35 * DAY })
       .returning()
       .get();
     const dest = w.offsite.create({
@@ -323,7 +373,7 @@ describe('deleting backups by age', () => {
     w.db.insert(backupCopies).values({ backupId: good.id, destinationId: dest.id, status: 'complete', remotePath: 'b/1', createdAt: Date.now() }).run();
 
     // The complete one goes remote-only: the failed one beside it holds none of the files.
-    expect(await w.core.backup.expire({ sites: 30, panel: 0 })).toEqual({ deleted: 1, offsiteOnly: 1 });
+    expect(await w.core.backup.expire({ sites: 30 })).toEqual({ deleted: 1, offsiteOnly: 1 });
     expect(fs.existsSync(good.path)).toBe(false);
     expect(remaining(w)).not.toContain(failed.id);
     expect(w.db.select().from(backups).where(eq(backups.id, good.id)).get()!.filesPresent).toBe(0);
@@ -333,7 +383,7 @@ describe('deleting backups by age', () => {
     const w = await makeWorld({ exec: hostExec });
     const site = await makeSite(w);
     const fetched = await backup(w, site, 'pre_update', 40);
-    await backup(w, site, 'scheduled', 1);
+    await backup(w, site, 'pre_update', 1);
     const fetch = (finishedAt: number) =>
       w.db
         .insert(jobs)
@@ -341,10 +391,10 @@ describe('deleting backups by age', () => {
         .run();
     fetch(Date.now() - 2 * DAY);
 
-    expect(await w.core.backup.expire({ sites: 30, panel: 0 })).toEqual({ deleted: 0, offsiteOnly: 0 });
+    expect(await w.core.backup.expire({ sites: 30 })).toEqual({ deleted: 0, offsiteOnly: 0 });
     w.db.delete(jobs).run();
     fetch(Date.now() - 8 * DAY);
-    expect(await w.core.backup.expire({ sites: 30, panel: 0 })).toEqual({ deleted: 1, offsiteOnly: 0 });
+    expect(await w.core.backup.expire({ sites: 30 })).toEqual({ deleted: 1, offsiteOnly: 0 });
   });
 
   // The reviewer's reproduction: Fetch back finishes while retention is busy with an earlier backup.
@@ -379,21 +429,21 @@ describe('deleting backups by age', () => {
   it('follows a keep period changed while the run is going', async () => {
     const w = await makeWorld({ exec: hostExec });
     const site = await makeSite(w);
-    const a = await backup(w, site, 'scheduled', 50);
-    const b = await backup(w, site, 'scheduled', 40);
-    await backup(w, site, 'scheduled', 1);
+    const a = await backup(w, site, 'pre_update', 50);
+    const b = await backup(w, site, 'pre_update', 40);
+    await backup(w, site, 'pre_update', 1);
     // The site set to Never while its oldest is being removed.
     whileRemovingFilesOf(w, a, () => {
       w.deps.sites.setBackupKeepDays(site.slug, 0);
     });
-    expect(await w.core.backup.expire({ sites: 30, panel: 0 })).toEqual({ deleted: 1, offsiteOnly: 0 });
+    expect(await w.core.backup.expire({ sites: 30 })).toEqual({ deleted: 1, offsiteOnly: 0 });
     expect(remaining(w)).toContain(b.id);
 
-    // The same for the panel's setting, read as getters.
+    // The same for Settings' keep period, read as a getter.
     const other = await makeSite(w, 'other');
-    const c = await backup(w, other, 'scheduled', 50);
-    const d = await backup(w, other, 'scheduled', 40);
-    await backup(w, other, 'scheduled', 1);
+    const c = await backup(w, other, 'pre_update', 50);
+    const d = await backup(w, other, 'pre_update', 40);
+    await backup(w, other, 'pre_update', 1);
     let days = 30;
     whileRemovingFilesOf(w, c, () => {
       days = 0;
@@ -402,7 +452,6 @@ describe('deleting backups by age', () => {
       get sites() {
         return days;
       },
-      panel: 0,
     };
     expect(await w.core.backup.expire(keep)).toEqual({ deleted: 1, offsiteOnly: 0 });
     expect(remaining(w)).toContain(d.id);
@@ -438,17 +487,17 @@ describe('deleting backups by age', () => {
         secrets: { secretAccessKey: 'sekrit' },
       }).id;
     const [a, b] = [dest('a'), dest('b')];
-    const row = await backup(w, site, 'scheduled', 40);
-    await backup(w, site, 'scheduled', 1);
+    const row = await backup(w, site, 'pre_update', 40);
+    await backup(w, site, 'pre_update', 1);
     w.db.insert(backupCopies).values([
       { backupId: row.id, destinationId: a, status: 'complete', remotePath: 'a/1', createdAt: Date.now() },
       { backupId: row.id, destinationId: b, status: 'failed', remotePath: 'b/1', nextAttemptAt: Date.now() + 3600_000, createdAt: Date.now() },
     ]).run();
 
-    expect(await w.core.backup.expire({ sites: 30, panel: 0 })).toEqual({ deleted: 0, offsiteOnly: 0 });
+    expect(await w.core.backup.expire({ sites: 30 })).toEqual({ deleted: 0, offsiteOnly: 0 });
     // Out of retries: nothing more will be tried, and nothing could be without the files.
     w.db.update(backupCopies).set({ nextAttemptAt: null }).where(eq(backupCopies.destinationId, b)).run();
-    expect(await w.core.backup.expire({ sites: 30, panel: 0 })).toEqual({ deleted: 0, offsiteOnly: 1 });
+    expect(await w.core.backup.expire({ sites: 30 })).toEqual({ deleted: 0, offsiteOnly: 1 });
     expect(w.db.select().from(backupCopies).all().map((c) => c.destinationId)).toEqual([a]);
   });
 
@@ -471,16 +520,16 @@ describe('deleting backups by age', () => {
     w.deps.sites.setBackupKeepDays('longer', 60);
     w.deps.sites.setBackupKeepDays('never', 0);
 
-    const longerOld = await backup(w, longer, 'scheduled', 70);
-    const longerKept = [await backup(w, longer, 'scheduled', 45), await backup(w, longer, 'scheduled', 1)];
-    const neverKept = [await backup(w, never, 'pre_update', 400), await backup(w, never, 'scheduled', 1)];
-    const goneOld = await backup(w, gone, 'scheduled', 45);
+    const longerOld = await backup(w, longer, 'pre_update', 70);
+    const longerKept = [await backup(w, longer, 'pre_update', 45), await backup(w, longer, 'pre_update', 1)];
+    const neverKept = [await backup(w, never, 'pre_update', 400), await backup(w, never, 'pre_update', 1)];
+    const goneOld = await backup(w, gone, 'pre_update', 45);
     const goneFinal = await backup(w, gone, 'final', 40);
     // Its own setting goes with the site: what is left follows the panel's.
     w.deps.sites.setBackupKeepDays('gone', 0);
     w.db.delete(sites).where(eq(sites.id, gone.id)).run();
 
-    expect(await w.core.backup.expire({ sites: 30, panel: 0 })).toEqual({ deleted: 2, offsiteOnly: 0 });
+    expect(await w.core.backup.expire({ sites: 30 })).toEqual({ deleted: 2, offsiteOnly: 0 });
     expect(remaining(w)).toEqual(sorted([...longerKept, ...neverKept, goneFinal]));
     expect(remaining(w)).not.toContain(longerOld.id);
     expect(remaining(w)).not.toContain(goneOld.id);
@@ -495,21 +544,21 @@ describe('deleting backups by age', () => {
       config: { accessKeyId: 'AKIA', region: 'eu-central-1', bucket: 'b', prefix: 'panel.example.com' },
       secrets: { secretAccessKey: 'sekrit' },
     });
-    const copied = await backup(w, site, 'scheduled', 40);
-    const uploading = await backup(w, site, 'scheduled', 40);
-    await backup(w, site, 'scheduled', 1);
+    const copied = await backup(w, site, 'pre_update', 40);
+    const uploading = await backup(w, site, 'pre_update', 40);
+    await backup(w, site, 'pre_update', 1);
     const copy = (row: BackupRow, status: 'complete' | 'pending') =>
       w.db.insert(backupCopies).values({ backupId: row.id, destinationId: dest.id, status, remotePath: `b/${row.id}`, createdAt: Date.now() }).run();
     copy(copied, 'complete');
     copy(uploading, 'pending');
 
-    expect(await w.core.backup.expire({ sites: 30, panel: 0 })).toEqual({ deleted: 0, offsiteOnly: 1 });
+    expect(await w.core.backup.expire({ sites: 30 })).toEqual({ deleted: 0, offsiteOnly: 1 });
     const row = (id: number) => w.db.select().from(backups).where(eq(backups.id, id)).get()!;
     expect(row(copied.id).filesPresent).toBe(0);
     expect(fs.existsSync(copied.path)).toBe(false);
     expect(row(uploading.id).filesPresent).toBe(1);
     // Offsite-only already: nothing more for it to do here.
-    expect(await w.core.backup.expire({ sites: 30, panel: 0 })).toEqual({ deleted: 0, offsiteOnly: 0 });
+    expect(await w.core.backup.expire({ sites: 30 })).toEqual({ deleted: 0, offsiteOnly: 0 });
   });
 
   it('runs in the nightly housekeeping, on the settings', async () => {
@@ -527,3 +576,135 @@ describe('deleting backups by age', () => {
     expect(lines).toContain('Backup age: deleted 1 backup(s) older than their keep period');
   });
 });
+describe('keeping scheduled backups by the count', () => {
+  const DAY = 24 * 3600_000;
+
+  async function backup(w: TestWorld, site: SiteRow, days: number): Promise<BackupRow> {
+    const row = await w.core.backup.create(site, 'scheduled', {});
+    return w.db.update(backups).set({ createdAt: Date.now() - days * DAY }).where(eq(backups.id, row.id)).returning().get();
+  }
+
+  function panelSnapshot(w: TestWorld, days: number): BackupRow {
+    const dir = path.join(w.config.paths.backups, 'panel', `p${days}`);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'panel.db.gz'), 'db');
+    return w.db
+      .insert(backups)
+      .values({ siteSlug: 'panel', serverId: 1, type: 'panel', status: 'complete', path: dir, rootPath: w.config.paths.backups, createdAt: Date.now() - days * DAY })
+      .returning()
+      .get();
+  }
+
+  function copied(w: TestWorld, ...rows: BackupRow[]): void {
+    const dest =
+      w.offsite.list()[0] ??
+      w.offsite.create({
+        name: 'bucket',
+        provider: 's3',
+        config: { accessKeyId: 'AKIA', region: 'eu-central-1', bucket: 'b', prefix: 'panel.example.com' },
+        secrets: { secretAccessKey: 'sekrit' },
+      });
+    for (const row of rows) {
+      w.db.insert(backupCopies).values({ backupId: row.id, destinationId: dest.id, status: 'complete', remotePath: `b/${row.id}`, createdAt: Date.now() }).run();
+    }
+  }
+
+  const filesOf = (w: TestWorld, row: BackupRow) => w.db.select().from(backups).where(eq(backups.id, row.id)).get()?.filesPresent;
+
+  it("keeps each site's own count on the server, and Settings' for the rest, a deleted site's too", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    w.deps.settings.set('backupRetention', 3);
+    const own = await makeSite(w, 'own');
+    const plain = await makeSite(w, 'plain');
+    const made = new Map<string, BackupRow[]>();
+    for (const site of [own, plain]) made.set(site.slug, [await backup(w, site, 5), await backup(w, site, 4), await backup(w, site, 3), await backup(w, site, 2), await backup(w, site, 1)]);
+    w.deps.sites.setBackupSettings('own', { onServer: 4 });
+    const log = { info: () => undefined, warn: () => undefined };
+
+    await runHousekeeping(w.core, log);
+    expect(made.get('own')!.map((row) => filesOf(w, row) !== undefined)).toEqual([false, true, true, true, true]);
+    expect(made.get('plain')!.map((row) => filesOf(w, row) !== undefined)).toEqual([false, false, true, true, true]);
+    // Deleted, its backups follow Settings' 3, also once a new site takes its name with counts of its own.
+    w.db.delete(sites).where(eq(sites.id, own.id)).run();
+    const reborn = await makeSite(w, 'own');
+    w.deps.sites.setBackupSettings('own', { onServer: 1 });
+    await backup(w, reborn, 0.5);
+    await runHousekeeping(w.core, log);
+    expect(made.get('own')!.map((row) => filesOf(w, row) !== undefined)).toEqual([false, false, true, true, true]);
+  });
+
+  it('keeps none on the server with 0: what is copied is left to leave once compared, the rest kept up to the remote count', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = await makeSite(w);
+    const lost = await backup(w, site, 5); // never copied, past the remote count: nowhere is it kept
+    const pastCount = await backup(w, site, 4);
+    const leaves = await backup(w, site, 3);
+    const stay = [await backup(w, site, 2), await backup(w, site, 1)];
+    copied(w, pastCount, leaves);
+
+    // The remote count keeps every one: nothing goes by the count. The copied ones leave through
+    // OffsiteService.removeLocalOnceCopied, which compares a copy first, past the count too: the
+    // remote count can keep a copy the server's ranking is past, and the files are its way back.
+    expect(await w.core.backup.prune(0, 0)).toEqual({ deleted: 0, offsiteOnly: 0 });
+    expect(await w.core.backup.prune(0, 3)).toEqual({ deleted: 1, offsiteOnly: 0 });
+    expect(filesOf(w, lost)).toBeUndefined();
+    for (const row of [pastCount, leaves, ...stay]) expect(filesOf(w, row)).toBe(1);
+  });
+
+  it("counts the panel's snapshots as a site's: with 0, the remote count's, and the leave path takes the rest", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const lost = panelSnapshot(w, 5); // not copied, past the remote count
+    const leaving = [panelSnapshot(w, 4), panelSnapshot(w, 3), panelSnapshot(w, 2), panelSnapshot(w, 1)];
+    copied(w, ...leaving);
+
+    // A copied one is the leave path's (OffsiteService.removeLocalOnceCopied), which compares a copy
+    // first and keeps the newest, also past the count.
+    expect(await w.core.backup.prune(0, 3)).toEqual({ deleted: 1, offsiteOnly: 0 });
+    expect(filesOf(w, lost)).toBeUndefined();
+    for (const row of leaving) expect(filesOf(w, row)).toBe(1);
+    // With a count on the server, the panel keeps that many there, as a site does.
+    const w2 = await makeWorld({ exec: hostExec });
+    const three = [panelSnapshot(w2, 3), panelSnapshot(w2, 2), panelSnapshot(w2, 1)];
+    copied(w2, ...three);
+    expect(await w2.core.backup.prune(2)).toEqual({ deleted: 0, offsiteOnly: 1 });
+    expect(three.map((row) => filesOf(w2, row))).toEqual([0, 1, 1]);
+  });
+
+  it('deletes a failed scheduled backup once the count of newer ones is there, failed or not', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = await makeSite(w);
+    const failed = async (days: number) => {
+      const row = await backup(w, site, days);
+      w.db.update(backups).set({ status: 'failed' }).where(eq(backups.id, row.id)).run();
+      return row;
+    };
+    const oldFailure = await failed(5);
+    await backup(w, site, 4);
+    await backup(w, site, 3);
+    const recentFailure = await failed(2);
+    await backup(w, site, 1);
+
+    expect(await w.core.backup.prune(5)).toEqual({ deleted: 0, offsiteOnly: 0 });
+    // The newest two are a backup and a failure: the older failure goes, and the third backup.
+    expect(await w.core.backup.prune(2)).toEqual({ deleted: 2, offsiteOnly: 0 });
+    expect(filesOf(w, oldFailure)).toBeUndefined();
+    expect(filesOf(w, recentFailure)).not.toBeUndefined();
+  });
+
+  it('keeps no more failures than the count when a site keeps failing, and its backups', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = await makeSite(w);
+    const good = [await backup(w, site, 9), await backup(w, site, 8)];
+    const failures: BackupRow[] = [];
+    for (const days of [5, 4, 3, 2, 1]) {
+      const row = await backup(w, site, days);
+      w.db.update(backups).set({ status: 'failed' }).where(eq(backups.id, row.id)).run();
+      failures.push(row);
+    }
+
+    expect(await w.core.backup.prune(3)).toEqual({ deleted: 2, offsiteOnly: 0 });
+    expect(failures.map((row) => filesOf(w, row) !== undefined)).toEqual([false, false, true, true, true]);
+    for (const row of good) expect(filesOf(w, row)).toBe(1);
+  });
+});
+

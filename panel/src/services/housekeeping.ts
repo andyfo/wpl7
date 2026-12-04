@@ -1,9 +1,10 @@
-// @docs backups/delete-old, security/privacy, servers/resources, sites/move
+// @docs backups/delete-old, backups/offsite, security/privacy, servers/resources, sites/move
 import dns from 'node:dns/promises';
 import { and, eq, inArray, lt, sql } from 'drizzle-orm';
 import { batches, jobs, moveCleanups, serverStats, sessions, siteStats } from '../db/schema.js';
 import type { JobWorker } from '../jobs/worker.js';
 import { ApiActivityService } from './apiActivity.js';
+import { countsForBackup } from './backupPolicy.js';
 import { cleanDocker } from './dockerCleanup.js';
 import { pruneOAuth } from './oauth.js';
 import { queueDueHandovers } from '../jobs/handlers/recover.js';
@@ -54,13 +55,16 @@ export async function runHousekeeping(
   }
   checkCanceled();
 
-  const retention = s.settings.get('backupRetention') || 10;
-  const { deleted, offsiteOnly } = await s.backup.prune(retention);
+  // Each site's own counts, or Settings'. None kept on the server (0): what cannot leave it is kept
+  // as its copies would be, by the remote count.
+  const retention = s.settings.backupCountOnServer();
+  const { deleted, offsiteOnly } = await s.backup.prune((site) => countsForBackup(s.db, s.settings, site), 0, { checkCanceled });
   result.backupsPruned = deleted;
+  const keeping = retention > 0 ? `keeping ${retention} per site by default` : 'none kept on the server once copied, by default';
   log.info(
     deleted > 0
-      ? `Backup retention: removed ${deleted} old scheduled backups (keeping ${retention} per site)`
-      : `Backup retention: nothing to remove (keeping ${retention} per site)`,
+      ? `Backup retention: removed ${deleted} old scheduled backups (${keeping})`
+      : `Backup retention: nothing to remove (${keeping})`,
   );
   if (offsiteOnly > 0) {
     log.info(
@@ -70,20 +74,22 @@ export async function runHousekeeping(
   }
   checkCanceled();
 
-  // Then by age: what is older than its keep period, the panel's setting or the site's own.
-  // Getters: a keep period changed while the run is going counts from the next backup on.
+  // Then by age, the kinds the count does not keep: what is older than its keep period, Settings'
+  // or its site's own. A getter: a keep period changed while the run is going counts from the next
+  // backup on.
   const keepDays = {
     get sites() {
       return s.settings.get('backupKeepDays') || 0;
     },
-    get panel() {
-      return s.settings.get('panelBackupKeepDays') || 0;
-    },
   };
-  const aged = await s.backup.expire(keepDays, { checkCanceled });
+  // A site that keeps none on the server: a copied backup leaves through the compare, not here.
+  const aged = await s.backup.expire(keepDays, {
+    checkCanceled,
+    uncopiedOnly: (row) => countsForBackup(s.db, s.settings, row).server === 0,
+  });
   result.oldBackupsDeleted = aged.deleted;
   if (aged.deleted > 0) log.info(`Backup age: deleted ${aged.deleted} backup(s) older than their keep period`);
-  else if (keepDays.sites > 0 || keepDays.panel > 0) log.info('Backup age: nothing older than its keep period');
+  else if (keepDays.sites > 0) log.info('Backup age: nothing older than its keep period');
   if (aged.offsiteOnly > 0) {
     log.info(
       `Backup age: ${aged.offsiteOnly} backup(s) past their keep period kept as offsite-only ` +
@@ -92,9 +98,11 @@ export async function runHousekeeping(
   }
   checkCanceled();
 
-  // After the local prune, never before: an offsite copy is what allows a local file to
-  // be dropped, so removing it first would turn a pruned backup into a deleted one.
-  const purged = await s.offsite.applyRetention().catch((err: unknown) => {
+  // After the local prune, never before: a copy goes only once its backup has left the server, so
+  // the server's retention goes first. As on the server unless Settings -> Backups says otherwise.
+  // A copy that cannot be removed stays, and says why here.
+  const copyLog = { info: () => undefined, warn: (m: string) => log.warn(m), error: (m: string) => log.warn(m) };
+  const purged = await s.offsite.applyRetention(s.offsite.retention(), copyLog).catch((err: unknown) => {
     log.warn(`Offsite retention failed: ${errorText(err)}`);
     return 0;
   });
@@ -137,6 +145,12 @@ export async function runHousekeeping(
     return 0;
   });
   if (result.databaseUploadsRemoved > 0) log.info(`Database uploads: removed ${result.databaseUploadsRemoved} older than a day`);
+  // Duplicator packages nobody made a site from within a day of the last chunk.
+  result.packageUploadsRemoved = await s.packages.removeStale().catch((err: unknown) => {
+    log.warn(`Clearing old package uploads failed: ${errorText(err)}`);
+    return 0;
+  });
+  if (result.packageUploadsRemoved > 0) log.info(`Package uploads: removed ${result.packageUploadsRemoved} older than a day`);
   checkCanceled();
 
   // Docker on every server: images nothing runs or needs any more, and the build cache.

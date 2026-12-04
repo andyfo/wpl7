@@ -21,18 +21,35 @@ const logOf = (ctx: JobContext<unknown>) => ({
 // ---------------------------------------------------------------------------
 // backup.offsite — copy one backup to every destination still waiting for it
 
-export const backupOffsitePayload = z.object({ backupId: z.number().int() });
+/** `leaveServer`: queued where a site keeps none on the server (0, its own or Settings'), to remove the files once a copy compares. */
+export const backupOffsitePayload = z.object({ backupId: z.number().int(), leaveServer: z.boolean().optional() });
 
 export async function backupOffsite(
   ctx: JobContext<z.infer<typeof backupOffsitePayload>>,
   s: CoreServices,
 ): Promise<void> {
-  const { ok, failed } = await s.offsite.uploadBackup(ctx.payload.backupId, logOf(ctx));
-  if (ok === 0 && failed === 0) {
+  // Queued for leaving the server only (enqueueLeaving): it compares and removes, and uploads
+  // nothing - a copy asked for meanwhile is the offsite lane's to make, and keeps the files here.
+  const { ok, failed, retrying, listed, verified } = ctx.payload.leaveServer
+    ? { ok: 0, failed: 0, retrying: 0, listed: 0, verified: [] }
+    : await s.offsite.uploadBackup(ctx.payload.backupId, logOf(ctx));
+  if (ok === 0 && failed === 0 && !ctx.payload.leaveServer) {
     ctx.info('Nothing left to copy - every destination already has this backup.');
   }
-  if (failed > 0) ctx.warn(`${failed} destination(s) failed and will be retried.`);
-  ctx.setResult({ backupId: ctx.payload.backupId, copied: ok, failed });
+  if (retrying > 0) ctx.warn(`${retrying} destination(s) failed and will be retried.`);
+  if (listed > 0) ctx.warn(`${listed} destination(s) failed and are not retried: see Backups → Storage, Recent failures.`);
+  // Its site keeps none on the server (0, its own or Settings'): once every copy is done, the backup
+  // leaves its server, after a copy compares with its files. This job is done with them by now.
+  const leftServer =
+    (ok > 0 || ctx.payload.leaveServer === true) &&
+    (await s.offsite.removeLocalOnceCopied(ctx.payload.backupId, {
+      except: [ctx.jobId],
+      verified,
+      log: logOf(ctx),
+      checkCanceled: () => ctx.checkCanceled(),
+    }));
+  if (leftServer) ctx.info('Removed from the server: its remote copies are done, and its site keeps none on the server.');
+  ctx.setResult({ backupId: ctx.payload.backupId, copied: ok, failed, ...(leftServer ? { leftServer } : {}) });
 }
 
 // ---------------------------------------------------------------------------

@@ -359,6 +359,12 @@ same(
     'help without words: a usage line and each command with its summary'
 );
 same(WPL7_Connect_Commands::overview([]), "usage: wp <command> [<args>...]\n\nNo commands are registered with WPL7 Connect.\n", 'help without words, none registered');
+foreach (['commands', 'help', 'run', 'rest'] as $action) {
+    same(WPL7_Connect_Server::answers_after_load($action), true, "query transport: $action is answered on wp_loaded");
+}
+foreach (['ping', 'info', 'snapshot', 'update', 'op', 'rollback', 'component', 'login', 'disconnect', 'RUN', 'run ', '', null, ['run']] as $action) {
+    same(WPL7_Connect_Server::answers_after_load($action), false, 'query transport: ' . json_encode($action) . ' is answered on init');
+}
 
 // -- Login links ------------------------------------------------------------------------------
 

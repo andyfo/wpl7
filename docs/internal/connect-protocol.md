@@ -61,7 +61,12 @@ answering byte for byte the same:
 - **REST**: `{endpoint}{action}`.
 - **Query**: `{home}/?wpl7-connect={action}`, handled on WordPress's `init` at priority 0, before
   page caches, for hosts that block `/wp-json/`. Only a POST that carries the query variable is the
-  plugin's; a GET with it is the site's ordinary page. It defines `DONOTCACHEPAGE`.
+  plugin's; a GET with it is the site's ordinary page. It defines `DONOTCACHEPAGE`. `commands`,
+  `help`, `run` and `rest` run other plugins' code, which may need what plugins set up on `init`
+  (post types, and some of them their commands): those four are answered on `wp_loaded` at its
+  earliest priority instead, as the REST transport answers after WordPress has loaded. What
+  plugins print in between is buffered from `init` on and dropped with the answer (from plugin
+  version 1.0.2).
 
 Every response from the plugin, errors included, carries `X-WPL7-Connect: 1` and
 `Cache-Control: no-store, no-transform`, with `X-Content-Type-Options: nosniff` and
@@ -431,7 +436,7 @@ them:
 - `--path`, `--url`, `--ssh`, `--http`, `--skip-plugins`, `--skip-themes`, `--skip-packages`,
   `--require`, `--exec`, `--context` and `--prompt`, with or without a value, give `exit_code` 1
   and `Error: <flag> is not available through WPL7 Connect.` on stderr. The command is not run.
-- Anything else, `--` and `-` included, is the command's own, as WP-CLI passes it on.
+- Anything else, `--` and `-` included, is the command's own and reaches it as typed.
 
 The global flags are dealt with first. So `--path` on a command nobody registered is `exit_code` 1,
 not a 404, and `args` with nothing left after the flags is **404** `not_found` with
@@ -512,14 +517,22 @@ add_filter('wpl7_connect_commands', function (array $commands) {
 
 - A name matches `^[a-z][a-z0-9-]{0,39}$`; other entries, and entries without a callable `run`,
   are ignored. `summary` is cut at 200 characters, and `help` may be left out.
-- The filter runs when an action needs the list, after every plugin has loaded (on `init` for the
-  query transport, in the REST callback for the other).
+- The filter runs when an action needs the list: in the REST callback, or on `wp_loaded` for the
+  query transport (section 2). `ping` and the report list the names too, and through the query
+  transport they do it on `init` at priority 0, so a filter added on `init` is missing there.
 - `run` returns an array with `stdout`, `stderr` (strings) and `exit_code` (an integer). Anything
   else is `exit_code` 1 with `Error: The command returned no result.` on stderr. Output it prints
   is caught and added to `stdout`.
 - The connector runs only what is registered: nothing falls back to WP-CLI, a shell or PHP.
+- The panel answers `wp help …` that comes to it as a command (the console, a schedule, the API)
+  with `help`, after the global flags as `run` deals with them (`connectGlobalFlags()`, held to
+  the same vectors), and once, within the caller's time. A command registered as `help` is listed
+  but never run.
 
 The vectors' `commandNames` cases pin the names.
+
+Plugin authors read this section's public version, docs/site's `integrations/connect-commands`
+page (wpl7.com/docs/integrations/connect-commands/). A change here changes that page too.
 
 ## 9. Limits
 

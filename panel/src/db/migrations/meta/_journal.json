@@ -250,8 +250,50 @@
     {
       "idx": 35,
       "version": "6",
-      "when": 1795093370368,
-      "tag": "0035_recovery_handover",
+      "when": 1795278529130,
+      "tag": "0035_site_groups",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "6",
+      "when": 1795975047571,
+      "tag": "0036_remote_backup_retention",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "6",
+      "when": 1796044215562,
+      "tag": "0037_backup_look_hold",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1796199638092,
+      "tag": "0038_retention_by_kind",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "6",
+      "when": 1796217131890,
+      "tag": "0039_site_backup_settings",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "6",
+      "when": 1796240129414,
+      "tag": "0040_site_remote_backup_keep_days",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "6",
+      "when": 1796379505872,
+      "tag": "0041_recovery_handover",
       "breakpoints": true
     }
   ]

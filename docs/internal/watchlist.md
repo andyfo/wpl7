@@ -20,16 +20,17 @@ for a reason; remove one once there is nothing left to watch.
 | [RDAP: registry endpoints and bootstrap](#rdap-registry-endpoints-and-bootstrap) | Medium | 2026-11-13 13:08 UTC | .co, .io, .me and .us still absent from IANA; all four supplement endpoints publish `expiration`; RFC 8056 and ICANN's profile unchanged |
 | [Reminders: PHP and OS support dates](#reminders-php-and-os-support-dates) | Medium | 2026-11-13 13:02 UTC | All dates match; PHP 8.6 not out (GA due 2026-11-19); the interim Ubuntu 26.10 is not in the map |
 | [Reminders: Cloudflare token lifetime](#reminders-cloudflare-token-lifetime) | Medium | 2026-11-13 13:15 UTC | Contracts unchanged; neither verify endpoint is documented to take `cfoat_` OAuth tokens, so one would get no date |
-| [Traefik: an idle visitor's rate limit refills](#traefik-an-idle-visitors-rate-limit-refills) | High | 2026-11-15 19:04 UTC | Open upstream, fix #13958 awaiting review; not in v3.7.19; worked around |
-| [AMWScan: the pinned image and its signatures](#amwscan-the-pinned-image-and-its-signatures) | High | 2026-11-15 19:04 UTC | 0.21.20 is out as a tag and an image, with no release yet; same definitions as the pinned 0.21.12; its Lite mode skips more signatures and no longer errors on oversized scripts |
-| [AMWScan: WPL7's tuning of it](#amwscan-wpl7s-tuning-of-it) | Medium | 2026-11-01 09:08 UTC | Both overrides still match in 0.21.15, the latest; `@preg_replace` is still 22c684e7; engine test not run at this check |
-| [SFTPGo: our build and its overwrite patch](#sftpgo-our-build-and-its-overwrite-patch) | High | 2026-11-15 19:04 UTC | 2.7.6 is the latest; patch still needed |
-| [PHP security releases and the site image's floor](#php-security-releases-and-the-site-images-floor) | High | 2026-11-19 19:51 UTC | 8.2.36, 8.3.37, 8.4.28 and 8.5.13 out today, all security releases: floor raised to them, released in 0.4.1; Docker's bases and the edge images carry them; the refresh workflow has had no scheduled run on `main` yet |
-| [phpredis: the pinned 6.3.0](#phpredis-the-pinned-630) | Medium | 2026-11-01 09:08 UTC | 6.3.0 is the latest on PECL and GitHub |
-| [Redis in the site image](#redis-in-the-site-image) | Medium | 2026-11-01 09:08 UTC | Debian's 5:8.0.2-3+deb13u3; three open issues on trixie, none reachable here; `LICENSE.txt` still offers AGPLv3 |
-| [The Redis Object Cache plugin: its constants and `wp redis`](#the-redis-object-cache-plugin-its-constants-and-wp-redis) | Medium | 2026-11-01 09:08 UTC | 3.0.0 is the latest; all seven constants and `status`, `enable`, `disable` are in its code |
-| [The cache plugins' clear hooks](#the-cache-plugins-clear-hooks) | Medium | 2026-11-01 09:08 UTC | Every hook is in the latest releases: WP Rocket 3.24, W3 Total Cache 2.11.0, WP Super Cache 3.1.4, LiteSpeed Cache 7.9.2, Autoptimize 3.1.17, Elementor 4.3.5, WooCommerce 11.2.1 |
-| [The built-in cache rules' cookies and parameters](#the-built-in-cache-rules-cookies-and-parameters) | Medium | 2026-11-01 09:08 UTC | Every name is in the latest code or WP Rocket 3.24's lists; `wp_is_mobile()` tests the same words |
+| [Traefik: an idle visitor's rate limit refills](#traefik-an-idle-visitors-rate-limit-refills) | High | 2026-12-01 14:56 UTC | Open upstream; fixes #13958 and #14329 still wait for review on `v3.7`, which lost active support with 3.8.0, so they may ship only in 3.8.x; worked around |
+| [AMWScan: the pinned image and its signatures](#amwscan-the-pinned-image-and-its-signatures) | High | 2026-12-01 14:45 UTC | 0.21.20 is still the latest, pinned; engine test passes |
+| [AMWScan: WPL7's tuning of it](#amwscan-wpl7s-tuning-of-it) | Medium | 2026-12-01 14:45 UTC | 0.21.20 is still the latest; both overrides apply, `@preg_replace` is still dropped, and the probe signature `b694cdd3` is dropped only on a complete `sleep(…);` call alone on an indented line; engine test passes |
+| [SFTPGo: our build and its overwrite patch](#sftpgo-our-build-and-its-overwrite-patch) | High | 2026-12-01 14:55 UTC | 2.7.6 is the latest, no new advisory; patch still needed. Unreleased on `main`: upstream's own overwrite fix, which leaves out the file's mode, resumes and `scp`, and 74 scanner-reported fixes |
+| [PHP security releases and the site image's floor](#php-security-releases-and-the-site-images-floor) | High | 2026-11-28 19:58 UTC | No release since 2026-11-19: the bases, 0.5.0's and edge's images carry the floors; a notice's "between 14:00 and 14:30 UTC" is read as its date alone; the 30-minute refresh starts only every 7 to 10 hours, every run passing |
+| [phpredis: the pinned 6.3.0](#phpredis-the-pinned-630) | Medium | 2026-12-01 14:58 UTC | 6.3.0 is the latest stable; 6.4.0 is at RC2, the first to build on PHP 8.6, which the panel does not offer yet |
+| [Redis in the site image](#redis-in-the-site-image) | Medium | 2026-12-01 14:58 UTC | Debian's 5:8.0.2-3+deb13u3, unchanged; three issues open on trixie. CVE-2026-82631 needs no module, but only the site's own PHP reaches it, which gains nothing; `LICENSE.txt` still offers AGPLv3 |
+| [The Redis Object Cache plugin: its constants and `wp redis`](#the-redis-object-cache-plugin-its-constants-and-wp-redis) | Medium | 2026-12-01 14:58 UTC | 3.0.2 is the latest; all seven constants and `status`, `enable`, `disable` are in its code; its new drop-in scans clean; engine test not run at this check |
+| [The cache plugins' clear hooks](#the-cache-plugins-clear-hooks) | Medium | 2026-12-01 14:58 UTC | Every hook is in the latest releases: WP Rocket 3.24.3, W3 Total Cache 2.11.1, WP Super Cache 3.1.5, LiteSpeed Cache 7.9.4, Autoptimize 3.1.17, Elementor 4.4.2, WooCommerce 11.3.1 |
+| [WP Rocket: its .htaccess rules, which WP-CLI deactivation leaves](#wp-rocket-its-htaccess-rules-which-wp-cli-deactivation-leaves) | Medium | 2026-11-25 10:47 UTC | 3.24.2: the rules come out only under a web server, and not while another domain's config file is left; markers `# BEGIN WP Rocket` and `# END WP Rocket` |
+| [The built-in cache rules' cookies and parameters](#the-built-in-cache-rules-cookies-and-parameters) | Medium | 2026-12-01 14:58 UTC | Every name is in the latest code or WP Rocket 3.24.3's lists; WPML's cookie comes from WooCommerce Multilingual's code, not WP Rocket's; `wp_is_mobile()` tests the same words |
 | [Debian's nginx and Apache, as the page cache and PHP sites rely on them](#debians-nginx-and-apache-as-the-page-cache-and-php-sites-rely-on-them) | Low | 2026-11-01 09:08 UTC | nginx 1.26.3-3+deb13u10 and Apache 2.4.69-1~deb13u1 on trixie-security, as tested; engine test not run at this check |
 | [PHP-FPM: `[PATH=]` and `[HOST=]` in a `.user.ini`](#php-fpm-path-and-host-in-a-userini) | Low | 2026-11-01 09:08 UTC | No upstream issue found; `php_ini_parser_cb` unchanged in its handling; not re-run at this check |
 | [PHP-FPM: `ondemand` and requests arriving together](#php-fpm-ondemand-and-requests-arriving-together) | Low | 2026-11-01 12:13 UTC | On PHP 8.4.27, two 4 s requests at once take 8 s on `ondemand` and 4 s on `dynamic` |
@@ -37,11 +38,11 @@ for a reason; remove one once there is nothing left to watch.
 | [Download Monitor and Complianz, as the page cache's design relies on them](#download-monitor-and-complianz-as-the-page-caches-design-relies-on-them) | Low | 2026-11-01 09:08 UTC | Download Monitor 5.3.6 and Complianz 7.5.6 as relied on; Cookiebot 4.7.5 reads its cookie in PHP |
 | [Cloudflare's request headers](#cloudflares-request-headers) | Low | 2026-11-01 09:08 UTC | Default and visitor location headers are on the list; `CF-Worker`, `CF-Connecting-O2O` and two managed transforms' are not |
 | [Docker: the firewall backend](#docker-the-firewall-backend) | Medium | 2026-11-03 08:38 UTC | Docker 29.9.2: nftables backend still experimental, iptables the default |
-| [Docker: the build cache and image names, as the nightly clean-up reads them](#docker-the-build-cache-and-image-names-as-the-nightly-clean-up-reads-them) | Medium | 2026-10-27 17:47 UTC | Docker 29.9.2: both prune parameters trim, `all` would remove shared layers first |
+| [Docker: the build cache and image names, as the nightly clean-up reads them](#docker-the-build-cache-and-image-names-as-the-nightly-clean-up-reads-them) | Medium | 2026-11-28 18:22 UTC | Docker 29.10.1: both prune parameters trim, oldest first; `all` would still remove shared layers first; GC policy and image listing unchanged |
 | [Docker: a CPU cap stays on a running container](#docker-a-cpu-cap-stays-on-a-running-container) | Low | 2026-10-19 16:22 UTC | Open upstream; worked around by a new container |
-| [Docker: a signal counts as stopping a container by hand](#docker-a-signal-counts-as-stopping-a-container-by-hand) | Medium | 2026-11-01 06:30 UTC | Docker 28.1.1: after `docker kill --signal USR1`, a container with `unless-stopped` that exits stays down |
-| [Traefik: a router on web beside the HTTPS redirect](#traefik-a-router-on-web-beside-the-https-redirect) | High | 2026-11-21 20:34 UTC | No Traefik release since 3.7.19 (2026-11-13), as measured on 2026-11-14: an app's http router answers at redirect priority 1, everything else still redirects, the ACME router stays above; engine test not run at this check |
-| [Docker: an image's labels on its container](#docker-an-images-labels-on-its-container) | High | 2026-11-21 20:34 UTC | Docker 29.10.0 (2026-11-16) changes nothing about labels, and Traefik has no release since 3.7.19; as measured on 2026-11-14: labels are inherited, `traefik.enable=false` on the container wins; engine test not run at this check |
+| [Docker: a signal counts as stopping a container by hand](#docker-a-signal-counts-as-stopping-a-container-by-hand) | Medium | 2026-12-01 08:48 UTC | Unchanged up to Docker 29.10.1: any signal still sets the flag. 29.10.1 fixes `docker-default` denying signals inside a container on Ubuntu hosts that stack its profile, which the reload from inside needs |
+| [Traefik: a router on web beside the HTTPS redirect](#traefik-a-router-on-web-beside-the-https-redirect) | High | 2026-12-01 14:56 UTC | No release since 3.7.20 and 3.8.0; nothing since on entry point redirections, router priorities or the ACME HTTP challenge; engine test not run at this check |
+| [Docker: an image's labels on its container](#docker-an-images-labels-on-its-container) | High | 2026-12-01 14:57 UTC | Docker 29.10.1, and no Traefik release since 3.7.20 and 3.8.0: nothing on label inheritance, `exposedByDefault` or the default rule; engine test not run at this check |
 | [Docker: the names in an image archive](#docker-the-names-in-an-image-archive) | Medium | 2026-11-14 20:51 UTC | Docker 28.1.1 and 27.5.1: the classic store reads `manifest.json`, containerd's `index.json`; renamed in both, only the panel's name lands |
 | [Docker: the registry's distribution answer and pulls with a login](#docker-the-registrys-distribution-answer-and-pulls-with-a-login) | Medium | 2026-11-14 20:51 UTC | Docker 28.1.1 and 27.5.1: a digest without a pull, with the login; platforms for a list only on containerd's store |
 | [Docker: unprivileged ports from 0](#docker-unprivileged-ports-from-0) | Low | 2026-11-14 20:51 UTC | Docker 28.1.1 sets `ip_unprivileged_port_start=0` in a container's namespace |
@@ -61,7 +62,7 @@ for a reason; remove one once there is nothing left to watch.
 | [The DKIM signer's image: x86-64 only](#the-dkim-signers-image-x86-64-only) | Low | 2026-10-07 11:05 UTC | Every tag is amd64 only |
 | [setup-php: PHP 7.0 in CI](#setup-php-php-70-in-ci) | Low | 2026-10-07 15:07 UTC | `v2` is the newest major, 2.37.2 the latest release; 7.0 and 8.5 supported |
 | [The migration plugin's floor: WordPress 5.0 and PHP 7.0](#the-migration-plugins-floor-wordpress-50-and-php-70) | Medium | 2026-11-08 17:27 UTC | PHP 7.0 on 0.54% of sites, WordPress before 5.0 on 2.5%; CI installs 7.0; PHP 8.6 due 2026-11-19 |
-| [The WordPress image's entrypoint, as an import and `wpl7-start` rely on it](#the-wordpress-images-entrypoint-as-an-import-and-wpl7-start-rely-on-it) | Medium | 2026-11-01 09:08 UTC | Acts on a `php-fpm` first argument; seeds only an empty folder; writes wp-config.php only when absent |
+| [The WordPress image's entrypoint, as an import and `wpl7-start` rely on it](#the-wordpress-images-entrypoint-as-an-import-and-wpl7-start-rely-on-it) | Medium | 2026-11-24 06:45 UTC | Acts on a `php-fpm` first argument; seeds only an empty folder; writes wp-config.php only when absent, from the site folder's `wp-config-docker.php` before its own |
 | [WPL7 Connect's floor: WordPress 5.2 and PHP 7.0](#wpl7-connects-floor-wordpress-52-and-php-70) | Medium | 2026-11-08 17:27 UTC | PHP 7.0 on 0.54% of sites, WordPress before 5.2 on 3.0%; CI installs 7.0; Docker test not run at this check |
 | [WordPress's upgrader, as WPL7 Connect drives it](#wordpresss-upgrader-as-wpl7-connect-drives-it) | Medium | 2026-11-08 17:30 UTC | 7.1.4 is the latest; it unpacks into a randomly named folder, which WPL7 Connect does not use; Docker test not run at this check |
 | [WordPress's shutdown, as WPL7 Connect answers an activation that ended PHP](#wordpresss-shutdown-as-wpl7-connect-answers-an-activation-that-ended-php) | Medium | 2026-11-20 09:48 UTC | WordPress 7.1.4 and 7.1.5: output is flushed at `shutdown` priority 1, and the fatal error handler stays out of an activation; the Docker test passes |
@@ -72,68 +73,88 @@ for a reason; remove one once there is nothing left to watch.
 | [WordPress's default From address](#wordpresss-default-from-address) | Medium | 2026-11-13 13:00 UTC | `wordpress@` and the home URL's host without `www.`, on 7.1.4, trunk and 7.2 Beta 5 |
 | [msmtp: one envelope sender, as `wpl7-sendmail` relies on it](#msmtp-one-envelope-sender-as-wpl7-sendmail-relies-on-it) | Low | 2026-11-11 23:04 UTC | msmtp 1.8.28 in the image, 1.8.34 upstream; nothing since changes the four behaviours; the engine mail tests pass |
 | [sodium_compat for PHP 7.0 in CI](#sodium_compat-for-php-70-in-ci) | Low | 2026-10-09 15:55 UTC | 1.24.2 is the newest 1.x and takes PHP 7; 2.x needs 8.1 |
+| [GNU tar: its words for a file that changes while it is read](#gnu-tar-its-words-for-a-file-that-changes-while-it-is-read) | Low | 2026-11-25 10:47 UTC | 1.35 on Ubuntu 24.04 and 26.04: exit 1 and three messages for a file changed, removed or shorter while read; exit 2 for one it cannot read |
 | [The MariaDB image's bash and client, as the database browser and imports rely on them](#the-mariadb-images-bash-and-client-as-the-database-browser-and-imports-rely-on-them) | Medium | 2026-11-19 08:16 UTC | `mariadb:11.4` (11.4.13 on Ubuntu 24.04, rebuilt 2026-11-11) has bash 5.2 with `/dev/tcp`, and its client refuses a dump's commands; the engine test passes |
-| [Adminer: the pinned build and its advisories](#adminer-the-pinned-build-and-its-advisories) | High | 2026-11-15 19:04 UTC | 6.3.0 (2026-11-03) is the latest, 6.2.0 still pinned; its sign-in answers 303, which the panel refuses; no new advisory; base is PHP 8.4.27 |
+| [Adminer: the pinned build and its advisories](#adminer-the-pinned-build-and-its-advisories) | High | 2026-12-01 14:55 UTC | 6.3.1 is still the latest, pinned as `6.3.1-wpl7.1`; no new advisory; its base is still PHP 8.4.28 |
 | [wordpress.org's directory, as the panel's closed flag reads it](#wordpressorgs-directory-as-the-panels-closed-flag-reads-it) | Medium | 2026-11-19 11:43 UTC | The feed still calls `bbpress` and `bbpress-private-replies` closed and misses `captcha`; the directory answers as `wporgListing` reads them |
 | [Google's crawler address lists](#googles-crawler-address-lists) | Medium | 2026-11-03 09:35 UTC | Both answer: 589 prefixes, none wider than a /27 or a /64 |
 | [ssh2: how a channel closes, as the panel's SSH channels rely on it](#ssh2-how-a-channel-closes-as-the-panels-ssh-channels-rely-on-it) | Low | 2026-11-15 10:57 UTC | 1.17.0 is the latest; channels half-open by default, `destroy()` never marks one destroyed, `'close'` waits for `'end'` or an unreadable stream |
 | [rclone: what install.sh --restore reads from it](#rclone-what-installsh---restore-reads-from-it) | Medium | 2026-11-21 10:15 UTC | `rclone/rclone:1.71` (v1.71.2): `lsf -R --files-only` lists the snapshots, exit 3 is a missing folder, crypt reads back with the pair; the engine test passes |
 | [Docker Compose: a quoted value in deploy/.env](#docker-compose-a-quoted-value-in-deployenv) | Medium | 2026-11-21 20:15 UTC | Compose v5.8.0, the newest, and v2.35.1: all 30 test values reach a container as `wpl7_env_set` was given them; the engine test passes |
+| [ssh2: ed25519 keys from its own generator](#ssh2-ed25519-keys-from-its-own-generator) | Low | 2026-11-24 14:29 UTC | Open upstream since 2024, fix #1515 waiting for review; 1.17.0 cuts 1 key in 256 short; the panel does not use it |
+| [Duplicator's package format, as New site reads it](#duplicators-package-format-as-new-site-reads-it) | Medium | 2026-11-25 10:03 UTC | Lite 5.2.0 is the latest; the plugin's own records as its installer leaves them, the same from 5.0.0 to 5.2.0 and in 1.5.17; on real WordPress, the first login after a 5.2.0 and a 1.5.11 package ends on Duplicator's own message |
+| [MariaDB: MySQL 8's collations](#mariadb-mysql-8s-collations) | Medium | 2026-11-24 08:46 UTC | 11.4.13 has MySQL 8.0's 44 `0900` collations, with the weights of the `uca1400` `nopad` ones they are mapped to; 11.4.4 has only the latter |
+| [WordPress's incompatible SQL modes, as a package's triggers run in them](#wordpresss-incompatible-sql-modes-as-a-packages-triggers-run-in-them) | Low | 2026-11-24 10:31 UTC | 7.1.5 takes out six modes; trunk adds `NO_BACKSLASH_ESCAPES`, which the panel takes out already |
+| [MariaDB's keywords and functions, as a trigger's words are read](#mariadbs-keywords-and-functions-as-a-triggers-words-are-read) | Low | 2026-11-24 11:54 UTC | 11.4.13: 699 keywords, 268 functions, as `panel/src/lib/mariadbWords.ts` has them; spatial functions are not among them |
+| [MCP: no way to hand a tool a file](#mcp-no-way-to-hand-a-tool-a-file) | Low | 2026-11-25 18:17 UTC | `io.modelcontextprotocol/files` is a draft extension, last changed 2026-11-09, with no reference implementation and no app known to support it |
+| [CI: the Web FTP scripts' tests, on the site image's Debian](#ci-the-web-ftp-scripts-tests-on-the-site-images-debian) | Low | 2026-11-26 09:05 UTC | WordPress's fpm image and `node:22-trixie` are both Debian 13.8 with GNU coreutils 9.7; `ubuntu-latest` is Ubuntu 26.04, whose `head` is uutils 0.10.0 |
+| [rclone: its words for a failed connection, as the connection test reads them](#rclone-its-words-for-a-failed-connection-as-the-connection-test-reads-them) | Low | 2026-12-01 08:48 UTC | rclone 1.71.2: every message the test explains is worded as expected; `lsd` exits 3 for a missing directory or bucket; the engine test passes |
+| [Vitest: a stopped run and the global setup's teardown](#vitest-a-stopped-run-and-the-global-setups-teardown) | Low | 2026-11-26 13:47 UTC | 5.0.3 and 5.1.2, the latest: Ctrl-C and SIGTERM end `vitest run` with `process.exit()`, which skips the teardown; the `exit` hook deletes the run's temp folder |
+| [rclone: which destinations keep checksums, as a backup leaving the server relies on it](#rclone-which-destinations-keep-checksums-as-a-backup-leaving-the-server-relies-on-it) | Medium | 2026-11-29 20:16 UTC | rclone 1.76.0's docs: FTP keeps none; WebDAV keeps SHA1 and MD5 for Fastmail, ownCloud and Nextcloud only. In 1.71.0 and 1.76.0, `check` sums up "%d hashes could not be checked" and exits 0 for them |
 
 ## Traefik: an idle visitor's rate limit refills
 
 - **Priority:** High
-- **Last checked:** 2026-11-15 19:04 UTC. [traefik#13957](https://github.com/traefik/traefik/issues/13957)
-  is open, with nothing since the Traefik team said on 2026-09-28 they would reproduce it. Its
-  fix, [traefik#13958](https://github.com/traefik/traefik/pull/13958) (against `v3.7`, milestone
-  3.7), still waits for review, with nothing since a user's comment of 2026-10-29 asking for a
-  merge. v3.7.19 (2026-11-13) is now the latest, which `traefik:v3.7` in
-  `deploy/docker-compose.yml` follows. Neither it nor v3.7.18 (2026-11-10) has a rate-limiter
-  item in its notes, and nor have v2.11.62, v2.11.63, v3.8.0-rc.2 and v3.8.0-rc.3, out on the same
-  two days. v3.7.18 fixes five advisories, in the Compress, BasicAuth and ForwardAuth
-  middlewares, the ingress-nginx provider and the clean-up of request paths; v3.7.19 moves three
-  dependencies. None of the five reaches WPL7, which sets up none of those middlewares and not the
-  ingress-nginx provider. The path one, [GHSA-cp28-5662-543f](https://github.com/traefik/traefik/security/advisories/GHSA-cp28-5662-543f),
-  leaves `/..;x/` in the path a router matches, which bypasses a rule only in front of a backend
-  that strips path parameters, such as a servlet container; Apache and nginx, in front of PHP,
-  take `..;x` for a folder's name. Nothing under `pkg/middlewares/ratelimiter` has changed on `v3.7`, `v3.8` or
-  `master` since 2026-09-24. A server gets the five when it next pulls `traefik:v3.7`.
+- **Last checked:** 2026-12-01 14:56 UTC. No Traefik release since v3.7.20, v3.8.0 and v2.11.64
+  (2026-11-23); `traefik:v3.7` is still 3.7.20.
+  [traefik#13957](https://github.com/traefik/traefik/issues/13957) is open, with nothing from the
+  Traefik team since 2026-09-28. Its fix,
+  [traefik#13958](https://github.com/traefik/traefik/pull/13958) (against `v3.7`, milestone 3.7),
+  still waits for review. A user measured a residual on top of it (2026-11-19): expiries are kept in
+  whole seconds, so a bucket can still go up to a second early, which per-minute limits barely feel.
+  [traefik#14328](https://github.com/traefik/traefik/issues/14328) is open, labelled confirmed, no
+  milestone; on 2026-11-23 a maintainer named
+  [traefik#14329](https://github.com/traefik/traefik/pull/14329) (against `v3.7`, no milestone) as
+  its fix, which also waits for review. Nothing under `pkg/middlewares/ratelimiter` has changed on
+  `v3.7`, `v3.8` or `master` since 2026-09-24, and no Traefik advisory has come out since the three
+  of 2026-11-24. New: 3.7's active support ended with 3.8.0. It gets only critical bug and security
+  fixes now, with no end date published (3.6's ended about three months after its active support),
+  and since 2026-11-27 Traefik's bot closes new pull requests against `v3.7`. Both fixes are older
+  and still open there, but they may ship only in 3.8.x, which `traefik:v3.7` does not follow.
 - **The problem:** Traefik drops a visitor's rate-limit bucket after `1 + 1/rate` seconds without
   a request - 2 seconds for limits of one a second or more, 4 for 20 a minute - and starts the
   next request on a full burst. With logins at 20 a minute in bursts of 30, a guesser who paused
-  five seconds got 30 more every time.
+  five seconds got 30 more every time. Requests that arrive at once from a visitor with no bucket
+  each get a full one ([traefik#14328](https://github.com/traefik/traefik/issues/14328)), so
+  requests sent in parallel get past the burst too. Attack detection, on by default, still blocks an
+  address that keeps at it.
 - **What we do about it:** logins (Standard 20 a minute, Strict 6) and XML-RPC (30 a minute)
   come in bursts of 2, so a pause gains two (`LEVEL_PRESETS` in `panel/shared/security.ts`).
   Requests and assets keep their large bursts; `docs/security.md` lists that as a known limit.
-- **Check:** `gh issue view 13957 -R traefik/traefik --comments`, and the release notes of every
-  Traefik release since the last check for rate-limit changes. `traefik:v3.7` follows 3.7.x
-  releases: `setup.sh` pulls it (`compose pull`) whenever it runs, as on an update.
-- **When it changes:** once a release we deploy has the fix, measure it. Use a file-provider
+- **Check:** `gh issue view 13957 -R traefik/traefik --comments`, `gh issue view 14328 -R
+  traefik/traefik --comments` and its fix, `gh pr view 14329 -R traefik/traefik`, and the release
+  notes of every Traefik release since the last check for rate-limit changes, and whether the two
+  fixes move to `v3.8` or `master`. `traefik:v3.7` follows 3.7.x releases: `setup.sh` pulls it
+  (`compose pull`) whenever it runs, as on an update.
+- **When it changes:** once a release we deploy has the fix, measure it. If it ships only in 3.8.x,
+  it reaches servers once `deploy/docker-compose.yml` moves to `traefik:v3.8`. Use a file-provider
   router with `rateLimit` average 20, period 1m, burst 30. Send 40 requests, wait five seconds,
-  send 40 more: fixed, the second round gets one or two through, not 30. Then offer the user the
+  send 40 more: fixed, the second round gets one or two through, not 30. For #14328's fix, send 40
+  at once from an address with no bucket: fixed, 30 get through, not 40. Then offer the user the
   plan's bursts back (logins 30 Standard and 10 Strict, XML-RPC 30). Update the `LEVEL_PRESETS`
   comment, the level table and the known limit in `docs/security.md`.
 
 ## AMWScan: the pinned image and its signatures
 
 - **Priority:** High
-- **Last checked:** 2026-11-15 19:04 UTC. Upstream moved on the day of this check: 0.21.16 to
-  0.21.20 were tagged within half an hour, after a 0.22.0 it took back, and of the five only
-  0.21.20 has a Docker Hub image. None has a GitHub release yet, so v0.21.15 (2026-10-03) is still
-  the latest there. We pin 0.21.12, whose definitions are 2026.09.08.1, and 0.21.20 bundles the
-  same: its `signatures.json`, `exploits.json` and `hashes.json` are those of 0.21.15 byte for
-  byte, `functions.json` has the same content, and the manifest differs in `createdAt` only. What
-  changed is the engine and the image. `--lite`, which WPL7 passes, now skips four more signatures
-  (`0f53abf5`, `85310fdd`, `8c60fbdb`, `e6300ec0`) and any signature match that contains `ls-la`
-  or a schema.org product snippet. It also defines `LITE_SIGNATURE_MATCH_EXCLUSIONS`, which
-  0.21.12 to 0.21.15 read without defining: in Lite mode, a signature found in the first or last
-  32 KiB of an oversized script raises a PHP error there (`Undefined constant`) instead of a
-  finding. What the pinned scanner then reports for that file was not traced. There is a new
-  `--memory-limit` (the default stays 1G), a patched Symfony Filesystem, and libxml2 and musl from
-  Alpine edge in the image. The pin stays for now: the signatures are the same, and a release that
-  took five tags in half an hour may not have settled. Moving it comes up again once 0.21.20, or
-  what follows it, has a release: it would report fewer Lite-mode false positives, end the
-  oversized-script error, and check every catalog zip again.
+- **Last checked:** 2026-12-01 14:45 UTC. 0.21.20 is still the latest release, and pinned; the
+  engine test passes, 4 of 4.
+- **Pinned at 0.21.20** on 2026-11-24, released 2026-11-15. Its image,
+  `sha256:430618977f11050678535ea591417e157d2c9f70b2fe42f9370ac09afdcd5b22` (amd64 and arm64),
+  bundles the same definitions as 0.21.12, 2026.09.08.1. 0.21.12 crashed on an
+  oversized script with a signature match in the part Lite mode samples:
+  `LITE_SIGNATURE_MATCH_EXCLUSIONS` was undefined, PHP threw, and the whole signature scan ended
+  with exit 255 and no message. Three of the thirty scripts over 1 MB in the latest Elementor and
+  WooCommerce did it on their own. A real scan skips a plugin folder whose files all match
+  wordpress.org's checksums, so the crash could come only from a folder it scans, such as a premium
+  plugin's. 0.21.20 defines the constant and scans all thirty. `--lite`, which WPL7 passes, now
+  skips four more signatures (`0f53abf5`, `85310fdd`, `8c60fbdb`, `e6300ec0`) and any match that
+  contains `ls-la` or a schema.org product snippet. The new `--memory-limit` is not passed. Like
+  0.21.12, 0.21.20 sets PHP's memory limit to 1G as it starts, over the `-d memory_limit` WPL7 gives
+  it. The engine test passes, 4 of 4. A scan of WordPress 7.1.5 with seven wordpress.org plugins and
+  three webshells in uploads, leaving out core, Elementor and WooCommerce as a real scan would,
+  gives the same 25 findings on both versions: every webshell, and 12 raw findings in UpdraftPlus,
+  Yoast SEO and WPForms Lite that a real scan, which skips those folders, never sees.
 - **The problem:** the scanner image is pinned by digest (`SCANNER_IMAGE` in
   `panel/src/services/scanEngines.ts`) and runs with `--disable-definitions-update`. Its
   signatures are the ones bundled in that image, and they age until the pin moves. Upstream
@@ -152,29 +173,36 @@ for a reason; remove one once there is nothing left to watch.
 ## AMWScan: WPL7's tuning of it
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-01 09:08 UTC. v0.21.15 is still the latest release. In its `exploits.json`,
-  `str_replace_eval` and `execution2` are exactly the patterns the overrides replace, and
-  `@preg_replace` is still in its signatures, as 22c684e7. Its definitions are the same 2026.09.08.1
-  as the pinned 0.21.12. The engine test, which needs Docker, was not run at this check: on 2026-10-02
-  every signature finding on 0.21.12 was read back to its own id.
+- **Last checked:** 2026-12-01 14:45 UTC, on 0.21.20, still the latest release. Both overrides
+  apply, `@preg_replace` (22c684e7) is still dropped, the probe signature (b694cdd3) is dropped
+  only where it matched a complete `sleep(…);` call alone on an indented line (an SQL comment
+  after the call keeps it), and every signature finding is read back to its own id: the engine
+  test passes, 4 of 4. Its definitions are the same 2026.09.08.1 as 0.21.12's.
 - **The problem:** `panel/src/services/scanTuning.ts` works around AMWScan in four ways
   (docs/security.md, "What the scanner is not asked to say"): two exploit patterns that reach
   too far (`str_replace_eval`, `execution2`) are replaced through its local-rules folder; the
-  raw signature `@preg_replace` is dropped by its id; presence findings (`function:`,
-  `process:` at the warning level) and oversized-script notes are not findings; and signature
-  findings are renamed after the signature, read back from the named group AMWScan puts after
-  each signature in its merged regexes (`Signatures::getAll()`, loaded from the phar by the
-  reducer). Each steps aside when AMWScan changes under it - an override whose pattern changed
-  is skipped, a signature that cannot be read back keeps AMWScan's name - so a change means more
-  findings, never fewer. The renaming relies on AMWScan internals that are no API.
+  raw signature `@preg_replace` is dropped by its id, and the attack-probe signature b694cdd3
+  where what it matched is a complete `sleep(<variable or number>);` call alone on a
+  space-indented line (AMWScan runs every signature with `m`, so the `^…$` it was written with
+  match one line, not the whole file); presence findings (`function:`, `process:` at the
+  warning level) and oversized-script notes are not findings; and signature findings are
+  renamed after the signature, read back from the named group AMWScan puts after each signature
+  in its merged regexes (`Signatures::getAll()`, loaded from the phar by the reducer). Each
+  steps aside when AMWScan changes under it - an override whose pattern changed is skipped, a
+  signature that cannot be read back keeps AMWScan's name - so a change means more findings,
+  never fewer. The renaming relies on AMWScan internals that are no API.
 - **Check:** `WPL7_ENGINE_TESTS=1 npx vitest run test/engine` (Docker, the pinned image pulled).
   For the latest release, read its `exploits.json` (`resources/definitions/definitions.amwdb`
-  in the phar, a gzipped tar) for the two patterns, and its signatures for `@preg_replace`.
+  in the phar, a gzipped tar) for the two patterns, and its signatures for `@preg_replace` and
+  for the probe signature (`PROBE_SIGNATURE` in `test/unit/scanTuning.test.ts`).
 - **When it changes:**
   - **Upstream fixed a pattern itself:** drop the override, and bump `TUNING_VERSION`.
   - **Upstream changed it otherwise:** write the override against the new pattern (the
     positive and ordinary cases in `test/unit/scanTuning.test.ts` must still hold), and bump
     `TUNING_VERSION`.
+  - **The probe signature changed:** its id changes with it, and the indented `sleep(…);` calls
+    it matches are reported again. If the new pattern still matches them, move the id and
+    `PROBE_SIGNATURE` to it, and bump `TUNING_VERSION`; if it no longer does, drop the entry.
   - **The engine test says signatures are not named:** adapt the reducer's lookup in
     `scanScripts.ts` to how the new version names them. Until then findings keep AMWScan's
     names, and a scanner bump reopens ignored ones once.
@@ -182,18 +210,19 @@ for a reason; remove one once there is nothing left to watch.
 ## SFTPGo: our build and its overwrite patch
 
 - **Priority:** High
-- **Last checked:** 2026-11-15 19:04 UTC. We build v2.7.6 (commit 62ae9ba3) with
+- **Last checked:** 2026-12-01 14:55 UTC. We build v2.7.6 (commit 62ae9ba3) with
   `deploy/sftpgo-image/staged-overwrite.patch`; v2.7.6 (2026-09-19) is still the latest release,
-  and no advisory has been published since the four of that day, which 2.7.6 fixes (one high:
-  stored XSS through directory names in the WebClient). The `2.7.x` branch has not moved since
-  2026-09-26. `main` got 12 commits, pushed 2026-11-09 to 2026-11-15, among them a fix for a
-  panic when a rename's target is missing on S3, a periodic check that closes sessions no longer
-  valid, the external auth hook answering first in keyboard-interactive sign-in, and an
-  ftpserverlib update. None changes how an upload replaces a file: they touch none of the upload
-  handlers the patch changes, and the rename that completes an atomic upload
-  (`BaseTransfer.Close`, `internal/common/transfer.go`) is unchanged since 2026-10-17. The
-  patch's code still applies to `main`; one test hunk, in `internal/sftpd/sftpd_test.go`, does
-  not. `main` now needs Go 1.27, so the builder image moves with the next release.
+  and no advisory has been published since the four of that day. The `2.7.x` branch has not moved
+  since 2026-09-26. `main` got 99 commits, 2026-11-21 to 2026-11-30 (360ca011 to b1d9a566). 74 fix
+  reports from Anthropic's OSS Scanner, several in the SFTP, SCP and FTP code WPL7 uses: writes and
+  reads on a failed transfer, SCP's protocol messages, path lengths, upload sizes. None has an
+  advisory or a release yet, so how severe they are is not known. One, ff463115 (2026-11-28), is
+  upstream's own overwrite fix: with atomic uploads, an overwrite goes to a new temporary file and
+  the old file stays until it is complete. It leaves out what the patch also covers: the new file
+  gets the default mode, not the old file's, and an upload that continues the file - a resume, or
+  an OpenSSH `scp` upload, which upstream counts as one - still moves the old file away first. The
+  patch's FTP, SFTP and SCP hunks no longer apply to `main`. `main` still needs Go 1.27. Engine
+  test not run at this check.
 - **The problem:** SFTPGo is on the internet (FTP and SFTP). Upstream's `upload_mode: 1` renames
   an existing file to a temporary name before an overwrite, so the file is missing for the whole
   transfer - WordPress without its `wp-config.php` shows the installer - and is deleted if the
@@ -207,23 +236,24 @@ for a reason; remove one once there is nothing left to watch.
     `deploy/sftpgo-image/Dockerfile` and `deploy/sftpgo-image/VERSION`, and rebase the patch.
   - Build the image and check that an overwrite over SFTP keeps the old file until the new one is
     complete. Then publish it (the `sftpgo` job in `build-images.yml`).
-  - **Upstream fixes the overwrite itself:** drop the patch.
+  - **A release carries ff463115**, upstream's own overwrite fix: rewrite the patch on top of it,
+    for the old file's mode and for an upload that continues the file, or tell the user what
+    upstream's behaviour would change if the patch went. That release also carries the
+    scanner-reported fixes on `main`: treat it as a security release.
+  - **Upstream fixes the overwrite in full:** drop the patch.
 
 ## PHP security releases and the site image's floor
 
 - **Priority:** High
-- **Last checked:** 2026-11-19 19:51 UTC. PHP 8.5.13, 8.4.28, 8.3.37 and 8.2.36 came out today,
-  all security releases. GitHub lists 12 to 17 advisories for them, several critical: among them
-  CVE-2026-115560, the session upload progress bug php.net warned of on 2026-10-23, remote code
-  execution through session files and the timezone cache, and request smuggling in PHP-FPM. The
-  floor is raised to the four, and 0.4.1 ships it. 8.6.0 came out too; `WP_PHP_VERSIONS` does not
-  offer 8.6, so it needs no floor yet. The official `php` images and `wordpress:php<X.Y>-fpm`
-  carry all four, and so do the newest edge build's images. The published 0.4.0 images do not: the
-  refresh workflow has had no scheduled run on `main` in the two hours since it merged, and an
-  install on 0.4.0 has no `php-releases` schedule to follow them anyway, so 0.4.1 is what brings
-  the new PHP to installs that pull their images. A panel on `main` read today's releases and
-  advisories as its fixtures have them, built its 8.4 images on the new base and moved its sites
-  onto 8.4.28.
+- **Last checked:** 2026-11-28 19:58 UTC. No PHP release and no php-src advisory since the
+  last check: 8.5.13, 8.4.28, 8.3.37 and 8.2.36 are the newest, with 8.6.0. Docker's bases,
+  0.5.0's `php<X.Y>-0.5.0`, and edge's `php<X.Y>-sha-1d47f48` and `php<X.Y>-edge` all carry them,
+  and the Dockerfile's floors match. The panel's parsers take every live answer, but the
+  2026-11-18 notice says "between 14:00 and 14:30 UTC", which `phpUpstream.ts` reads as the date
+  alone, so the alert email leaves the time out. The fixture has "at 14:00 UTC". That was so at the
+  last check too. `site-images-refresh.yml` is on and its 29 scheduled runs since 2026-11-20
+  passed, but GitHub starts the 30-minute schedule only every 7 to 10 hours: a release can reach
+  the published images about 10 hours late. Run it by hand at the next security release.
 - **The problem:** a site's PHP is whatever its server's `wpl7-wordpress:php<X.Y>` image has, and
   that image is built on `wordpress:php<X.Y>-fpm`. Docker rebuilds that base a few hours after
   each PHP release: on 2026-10-21 the `php` images had the release after about two hours and the
@@ -277,26 +307,36 @@ for a reason; remove one once there is nothing left to watch.
 ## phpredis: the pinned 6.3.0
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-01 09:08 UTC. PECL's `latest.txt` and `stable.txt` and GitHub's latest release all say
-  6.3.0, from 2025-11-06. It builds and loads on the PHP 8.2, 8.4 and 8.5 the site image was tested on.
+- **Last checked:** 2026-12-01 14:58 UTC. PECL's `stable.txt` and GitHub's latest release say 6.3.0,
+  from 2025-11-06. `latest.txt` says 6.4.0RC2, a beta from 2026-11-30, after 6.4.0RC1 on 2026-11-23.
+  6.4.0 is the first to build on PHP 8.6 (out 2026-11-19): 8.6 hands a session handler its save path
+  as a `zend_string`, and 6.3.0's `redis_session.c` takes a `char *`. That was read in the code, not
+  built. The panel offers PHP 8.2 to 8.5. Engine test not run at this check.
 - **The problem:** `deploy/wordpress-image/Dockerfile` pins `pecl install redis-6.3.0`, the client the
   object cache plugin talks to Redis with. A release can carry a fix the image needs, and a new PHP
   branch needs a version that builds on it.
-- **Check:** `curl -s https://pecl.php.net/rest/r/redis/latest.txt`, and
-  `gh release list -R phpredis/phpredis --limit 3` for what changed.
+- **Check:** `curl -s https://pecl.php.net/rest/r/redis/stable.txt` (`latest.txt` shows betas too),
+  and `gh release list -R phpredis/phpredis --limit 3` for what changed.
 - **When it changes:** move the pin in the Dockerfile, and the version on
   `docs/site/src/content/docs/reference/third-party.mdx`. Build the image for the oldest and newest PHP
   on offer and run `WPL7_ENGINE_TESTS=1 npx vitest run test/engine/siteStack.test.ts`: `wp redis status`
-  has to say connected.
+  has to say connected. PHP 8.6 needs 6.4.0 or later: move the pin before 8.6 joins `WP_PHP_VERSIONS`.
 
 ## Redis in the site image
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-01 09:08 UTC. trixie-security has `redis` 5:8.0.2-3+deb13u3, which the image installs.
-  Debian's tracker has three issues open on trixie, no DSA for any. CVE-2026-92925 is in the cluster bus,
-  and cluster mode is off here. CVE-2026-82677 and CVE-2026-82631 are from valkey's reports, marked minor,
-  and Debian's notes say they need a loaded module, and none is loaded here. `LICENSE.txt` on `unstable`
-  still offers RSALv2, SSPLv1 or AGPLv3. Redis's own latest is 8.10.3, and forky has 8.0.6.
+- **Last checked:** 2026-12-01 14:58 UTC. trixie and trixie-security still have `redis`
+  5:8.0.2-3+deb13u3, which the image installs. Debian's tracker has the same three issues open on
+  trixie, no DSA for any. CVE-2026-92925 is in the cluster bus, and cluster mode is off here;
+  bookworm got a fix (DLA-4794-1), trixie none. CVE-2026-82677 and CVE-2026-82631 are from valkey's
+  reports; Debian filed bugs for both on 2026-11-28 (#1155681, #1155680), and sid has no fix. 82677
+  needs a loaded module, and none is loaded here. 82631 needs none, which the last check had wrong:
+  any client of the socket can set it off, through client eviction (`CONFIG SET maxmemory-clients`).
+  That is the first step below, looked at: only the site's own PHP reaches the socket, and Redis runs
+  as www-data like PHP (`setpriv` in `wpl7-start`), so it gives nothing PHP doesn't already have, and
+  Redis's own repo would add a third-party source for nothing. `LICENSE.txt` on `unstable` still
+  offers RSALv2, SSPLv1 or AGPLv3. Redis's own latest is 8.12.0 (2026-11-22), and forky still has
+  8.0.6.
 - **The problem:** the image takes Debian's `redis-server`, with Debian's fixes, and Redis itself no longer
   supports 8.0. That is acceptable because Redis has no port (`port 0`) and a socket only www-data can use,
   so only the site's own PHP reaches it, and a hole in it gives nothing PHP doesn't already have. WPL7 runs
@@ -316,9 +356,12 @@ for a reason; remove one once there is nothing left to watch.
 ## The Redis Object Cache plugin: its constants and `wp redis`
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-01 09:08 UTC. 3.0.0, from 2026-09-18, is the latest on wordpress.org. Its code reads all seven
-  constants, and `includes/cli/class-commands.php` has `status`, `enable` and `disable`. Its drop-in still
-  names itself "Redis Object Cache Drop-In".
+- **Last checked:** 2026-12-01 14:58 UTC. 3.0.2, from 2026-11-26, is the latest on wordpress.org,
+  after 3.0.1. Its code reads all seven constants, `includes/cli/class-commands.php` has `status`,
+  `enable` and `disable`, and `status` still says `Connected` once a ping succeeds. Its drop-in still
+  names itself "Redis Object Cache Drop-In". The drop-in differs from 3.0.0's: `INFO` runs only when
+  needed, it counts the bytes it writes, and it has fixes for shards. On AMWScan 0.21.20 with WPL7's
+  tuning it is clean. The engine test was not run at this check.
 - **The problem:** the `site.objectCache` job (`panel/src/jobs/handlers/caches.ts`) installs whatever
   wordpress.org has when someone switches the object cache on, then runs `wp redis enable` and looks for
   `Status: Connected` in `wp redis status`. `REDIS_CONSTANTS` in `panel/src/services/wpCachePhp.ts` sets
@@ -331,23 +374,24 @@ for a reason; remove one once there is nothing left to watch.
   For a new version, grep its zip for the seven names and read `includes/cli/class-commands.php`.
 - **When it changes:** adapt the constants and the job, and run
   `WPL7_ENGINE_TESTS=1 npx vitest run test/engine/siteStack.test.ts`, which uses the real plugin. Run a
-  malware scan over its new drop-in once: 3.0.0 was clean on AMWScan 0.21.12.
+  malware scan over its new drop-in once: 3.0.0 was clean on AMWScan 0.21.12, 3.0.2 on 0.21.20.
 
 ## The cache plugins' clear hooks
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-01 09:08 UTC. Each is fired in the latest release's own code:
-  - WP Rocket 3.24, `inc/functions/files.php`: `after_rocket_clean_domain`, `after_rocket_clean_cache_dir`,
-    `after_rocket_clean_minify`.
-  - W3 Total Cache 2.11.0, `CacheFlush_Locally.php`: `w3tc_flush_all`, `w3tc_flush_posts`,
+- **Last checked:** 2026-12-01 14:58 UTC. Each is fired in the latest release's own code:
+  - WP Rocket 3.24.3, `inc/functions/files.php`: `after_rocket_clean_domain`,
+    `after_rocket_clean_cache_dir`, `after_rocket_clean_minify`. The file changed since 3.24 only in
+    how pages with a query string are cleared.
+  - W3 Total Cache 2.11.1, `CacheFlush_Locally.php`: `w3tc_flush_all`, `w3tc_flush_posts`,
     `w3tc_flush_after_minify`.
-  - WP Super Cache 3.1.4, `wp-cache-phase2.php`: `wp_cache_cleared`.
-  - LiteSpeed Cache 7.9.2, `src/purge.cls.php`: `litespeed_purged_all`, `litespeed_purged_all_lscache`,
+  - WP Super Cache 3.1.5, `wp-cache-phase2.php` and `inc/cache-files.php`: `wp_cache_cleared`.
+  - LiteSpeed Cache 7.9.4, `src/purge.cls.php`: `litespeed_purged_all`, `litespeed_purged_all_lscache`,
     `litespeed_purged_all_cssjs`.
   - Autoptimize 3.1.17, `classes/autoptimizeCache.php`: `autoptimize_action_cachepurged`, from shutdown at
     priority 11.
-  - Elementor 4.3.5, `core/files/manager.php`: `elementor/core/files/clear_cache`.
-  - WooCommerce 11.2.1, `includes/wc-stock-functions.php` and
+  - Elementor 4.4.2, `core/files/manager.php`: `elementor/core/files/clear_cache`.
+  - WooCommerce 11.3.1, `includes/wc-stock-functions.php` and
     `includes/data-stores/class-wc-product-data-store-cpt.php`: `woocommerce_product_set_stock`,
     `woocommerce_variation_set_stock`, `woocommerce_product_set_stock_status`,
     `woocommerce_variation_set_stock_status`.
@@ -360,28 +404,57 @@ for a reason; remove one once there is nothing left to watch.
   in an empty folder, and a grep for `do_action` with the name. For WP Rocket,
   `gh release list -R wp-media/wp-rocket --limit 3`, then that tag's `inc/functions/files.php`.
 - **When it changes:** add the new action to `$changes` in `WP_CACHE_CODE` and keep the old one while
-  releases that fire it are in use. Update the versions in its comments and here.
+  releases that fire it are in use. Update the versions in its comments and here. Never the comments
+  alone: they are part of `runtimeDigest()` (`siteCaches.ts`), so changing them rewrites every site's
+  `wp-cache.php` and empties every page cache once.
 
+
+## WP Rocket: its .htaccess rules, which WP-CLI deactivation leaves
+
+- **Priority:** Medium
+- **Last checked:** 2026-11-25 10:47 UTC. 3.24.2 is the latest release of `wp-media/wp-rocket`.
+  `Deactivation::deactivate_plugin` (`inc/Engine/Deactivation/Deactivation.php`) calls
+  `flush_rocket_htaccess( true )` only when no config file of another domain is left in
+  `wp-rocket-config`, and `flush_rocket_htaccess` (`inc/functions/htaccess.php`) returns at once
+  unless WordPress's `$is_apache`, which `wp-includes/vars.php` sets from `SERVER_SOFTWARE` and
+  WP-CLI leaves empty. It takes out the line with `# BEGIN WP Rocket`, the line with
+  `# END WP Rocket` and what is between. On a site made from a package that left WP Rocket
+  deactivated, the block was still there and the page cache stored no page.
+- **The problem:** the panel deactivates plugins with WP-CLI, so WP Rocket's rules stay in
+  `.htaccess`. `ExpiresByType text/html "access plus 0 seconds"` among them sends every page with
+  `max-age=0`, and the panel's page cache stores none.
+- **What we do about it:** after the panel deactivates or deletes WP Rocket (an import or a package
+  leaving it deactivated, the WordPress tab, Bulk management), `clearPluginLeftovers` in
+  `panel/src/services/pluginLeftovers.ts` takes the block out as WP Rocket does.
+- **Check:** `gh api repos/wp-media/wp-rocket/releases/latest --jq .tag_name`. For a newer release,
+  read `flush_rocket_htaccess` in `inc/functions/htaccess.php` and `deactivate_plugin` in
+  `inc/Engine/Deactivation/Deactivation.php`: the markers, how the block is taken out, and whether
+  it still needs `$is_apache`.
+- **When it changes:** new markers, or another way of taking the block out: follow them in
+  `pluginLeftovers.ts` and its test. If WP Rocket takes its rules out under WP-CLI too, the panel's
+  step can go, and so can this entry.
 ## The built-in cache rules' cookies and parameters
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-01 09:08 UTC. Read in the latest code:
-  - WooCommerce 11.2.1: `woocommerce_items_in_cart`, `woocommerce_cart_hash`, `wp_woocommerce_session_`,
+- **Last checked:** 2026-12-01 14:58 UTC. Read in the latest code:
+  - WooCommerce 11.3.1: `woocommerce_items_in_cart`, `woocommerce_cart_hash`, `wp_woocommerce_session_`,
     the option `woocommerce_default_customer_address` with `geolocation` and `geolocation_ajax`, and the
     `?v=` of `WC_Cache_Helper::geolocation_ajax_redirect`.
   - Easy Digital Downloads 3.7.3: `edd_items_in_cart`.
-  - Polylang 3.9.1: `pll_language`.
+  - Polylang 3.9.2: `pll_language`.
   - WooCommerce Multilingual 5.6.3: `wcml_client_currency`, `wcml_client_currency_language` and
-    `wcml_client_country`, as WP Rocket 3.24 lists them. They are cookies only when something picks its cookie
-    store through `wcml_user_store_strategy`, as WP Rocket does. By default it keeps them in WooCommerce's
-    session, whose cookie skips the cache.
-  - CURCY 2.2.20: `wmc_current_currency`, `wmc_current_currency_old`.
-  - WOOCS 1.5.6: `woocs_current_currency`.
-  - From WP Rocket 3.24's lists, because the plugins aren't on wordpress.org: Aelia's
-    `aelia_cs_selected_currency`, `aelia_customer_country`, `aelia_customer_state`, `aelia_tax_exempt`, the
-    Currency Converter Widget's `woocommerce_current_currency`, and WPML's `wp-wpml_current_language`.
-  - WordPress 7.1.4: `wp_is_mobile()` tests the hint, then `Mobile`, `Android`, `Silk/`, `Kindle`,
-    `BlackBerry`, `Opera Mini` and `Opera Mobi`, which the phones copy repeats.
+    `wcml_client_country`, as WP Rocket 3.24.3 lists them. They are cookies only when something picks
+    its cookie store through `wcml_user_store_strategy`, as WP Rocket does. By default it keeps them in
+    WooCommerce's session, whose cookie skips the cache. Its code also names WPML's cookie,
+    `wp-wpml_current_language` (`WCML_Switch_Lang_Request::COOKIE_NAME`); WP Rocket's lists have no
+    WPML cookie, which the last checks said they had.
+  - CURCY 2.2.23: `wmc_current_currency`, `wmc_current_currency_old`.
+  - WOOCS 1.5.8: `woocs_current_currency`.
+  - From WP Rocket 3.24.3's lists, because the plugins aren't on wordpress.org: Aelia's
+    `aelia_cs_selected_currency`, `aelia_customer_country`, `aelia_customer_state`,
+    `aelia_tax_exempt`, and the Currency Converter Widget's `woocommerce_current_currency`.
+  - WordPress 7.1.5 and trunk: `wp_is_mobile()` tests the hint, then `Mobile`, `Android`, `Silk/`,
+    `Kindle`, `BlackBerry`, `Opera Mini` and `Opera Mobi`, which the phones copy repeats.
 - **The problem:** `CACHE_RULE_GROUPS` and `HARMLESS_COOKIES` in `panel/shared/cacheRules.ts` are on for
   every site. A visitor with a cookie nothing knows can't store a page, but can get one. So a cart cookie that
   was renamed gives a visitor the page without their cart, and a renamed currency cookie shows them the
@@ -390,8 +463,9 @@ for a reason; remove one once there is nothing left to watch.
   lists, `inc/3rd-party/plugins/ecommerce/` and `inc/functions/i18n.php` at its latest tag. For the phones,
   `wp_is_mobile` in `wp-includes/vars.php`.
 - **When it changes:** add the new name to its group, with its id, and keep the old one while releases that
-  use it are around. `runtimeChangedSinceLastApply` brings a release's new rules to every site at the next
-  boot, and the page cache clears. Anything new gets the same check, in the plugin's own code.
+  use it are around. `sweepSiteRuntime()` with `runtimeDigest()` (`panel/src/services/siteCaches.ts`)
+  brings a release's new rules to every site at the next boot, or within the hour, and the page cache
+  clears. Anything new gets the same check, in the plugin's own code.
 
 ## Debian's nginx and Apache, as the page cache and PHP sites rely on them
 
@@ -541,8 +615,13 @@ for a reason; remove one once there is nothing left to watch.
 ## Docker: the build cache and image names, as the nightly clean-up reads them
 
 - **Priority:** Medium
-- **Last checked:** 2026-10-27 17:47 UTC. Measured on Docker Engine 29.9.2, in two throwaway `docker:29-dind`
-  daemons, one on each image store (`--storage-driver=overlay2` for the classic one).
+- **Last checked:** 2026-11-28 18:22 UTC. Measured on Docker Engine 29.10.1, in two throwaway
+  `docker:29-dind` daemons, one on each image store. Its notes, 29.9.3's and 29.10.0's, and API
+  1.57 change nothing here: `keep-storage` is still read without `reserved-space`, BuildKit's prune
+  code is the same from v0.34.0 to v0.35.1, and `gc.go` is identical. A limit of 6.29 MB took the
+  private cache from 12.69 to 4.24 MB on containerd and from 12.58 to 4.19 MB on the classic store,
+  oldest first, and kept the shared cache. With `all`, a shared layer went first on both. On
+  containerd that freed 5.3 of its 10.5 MB, BuildKit's own copy, and the image still ran.
 - **The problem:** dockerd trims the build cache only when free space falls under 20% of the disk,
   and then only down to 10% of it (`DefaultGCPolicy` in moby's
   `daemon/internal/builder-next/worker/gc.go`). The nightly housekeeping trims it itself instead,
@@ -563,9 +642,10 @@ for a reason; remove one once there is nothing left to watch.
     uses, running or stopped, is refused with 409 without `force`.
 - **Check:** the Engine API changelog and the release notes since the last check. Look for
   `keep-storage` being removed, a change to how `reserved-space` and `all` select records, and a
-  change to the default builder GC policy. Then run the probe again: build three images whose
-  first stage writes a few MB that the final stage leaves out, and call `pruneBuildCache` with a
-  smaller limit. The private cache must shrink to it, oldest first.
+  change to the default builder GC policy. Then run the probe again: build three images with
+  BuildKit, `version=2` through the API, as the classic builder keeps no build cache. Their first
+  stage writes a few MB that the final stage leaves out. Call `pruneBuildCache` with a smaller
+  limit: the private cache must shrink to it, oldest first.
 - **When it changes:** if `keep-storage` is gone, drop it from `pruneBuildCache`. If the default
   GC starts trimming early enough on its own, consider dropping the nightly trim. If image listing
   changes, rerun `test/unit/dockerCleanup.test.ts`'s cases against a real daemon before relying on
@@ -574,10 +654,17 @@ for a reason; remove one once there is nothing left to watch.
 ## Docker: a signal counts as stopping a container by hand
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-01 06:30 UTC. On Docker 28.1.1, a site container with `unless-stopped`
-  stays `exited` after Apache exits if it was sent `docker kill --signal USR1` before, and comes back
-  if the same signal came from `docker exec <c> sh -c 'kill -USR1 1'`. `killWithSignal` in moby's
-  `daemon/kill.go` sets `HasBeenManuallyStopped` for any signal, and only a real start clears it.
+- **Last checked:** 2026-12-01 08:48 UTC. `killWithSignal` in moby's `daemon/kill.go` still sets
+  `HasBeenManuallyStopped` for any signal, and the file has not changed since July 2026. The notes of
+  Docker 29.9.3, 29.10.0 and 29.10.1 say nothing of `unless-stopped` or restart policies. 29.10.1
+  fixes something the reload from inside needs: on Ubuntu hosts where the kernel turns runc's
+  profile change into a stack (`kernel.apparmor_restrict_unprivileged_unconfined=1`, reported on
+  Ubuntu 26.04), `docker-default` denied signals between a container's own processes
+  ([moby/moby#54099](https://github.com/moby/moby/issues/54099)), so `kill -USR1 1` from
+  `docker exec` fails there on older releases. At the check before, on Docker 28.1.1, a site
+  container with `unless-stopped` stayed `exited` after Apache exited if it had been sent
+  `docker kill --signal USR1`, and came back if the same signal came from
+  `docker exec <c> sh -c 'kill -USR1 1'`. Only a real start clears the flag.
 - **The problem:** a signal meant as "reload" also turns the restart policy off, so a container that
   exits, or a server that reboots, leaves it down. Nothing shows until that happens.
 - **What we do about it:** `APACHE_RELOAD_COMMAND` in `panel/src/services/security.ts` signals Apache
@@ -612,14 +699,19 @@ for a reason; remove one once there is nothing left to watch.
 ## Traefik: a router on web beside the HTTPS redirect
 
 - **Priority:** High
-- **Last checked:** 2026-11-21 20:34 UTC. No Traefik release since v3.7.19 and v3.8.0-rc.3, both
-  2026-11-13; the engine test was not run at this check. Measured 2026-11-14 20:51 UTC: on Traefik
-  3.7.19, with `deploy/docker-compose.yml`'s own
-  flags plus `--entrypoints.web.http.redirections.entrypoint.priority=1`, a container app's router on
-  `web` answers plain http, and every other request on port 80 still redirects: a WordPress and a PHP
-  site under the panel's labels and protection files, and a host nobody has. The ACME challenge router
-  (`acme-http@internal`, MaxInt) stays above every app route, and Pebble issued certificates over
-  HTTP-01 for the app's host and the sites'. Without the flag, the redirect beats every router on `web`.
+- **Last checked:** 2026-12-01 14:56 UTC. No Traefik release since v3.7.20 and v3.8.0
+  (2026-11-23); `traefik:v3.7` is still 3.7.20. Since then `v3.7` has had two documentation commits
+  and `v3.8` seven, none about entry point redirections, router priorities or the HTTP challenge:
+  the internal provider that makes the redirect router, the HTTP challenge's code, the entry point
+  options and the HTTP muxer are unchanged on `v3.7`, `v3.8` and `master`. lego v5.8.0 to v5.8.2,
+  waiting on `v3.8` for 3.8.1, change nothing in HTTP-01. 3.7 lost active support with 3.8.0, so a
+  move to `traefik:v3.8` runs this test on 3.8 first. The engine test was not run at this check. At
+  the last one, on Traefik 3.7.19 with `deploy/docker-compose.yml`'s flags and the redirect at
+  priority 1, a container app's router on `web` answered plain http, and every other request on
+  port 80 still redirected: a WordPress and a PHP site under the panel's labels and protection
+  files, and a host nobody has. The ACME challenge router (`acme-http@internal`, MaxInt) stayed
+  above every app route, and Pebble issued certificates over HTTP-01 for the app's host and the
+  sites'. Without the flag, the redirect beats every router on `web`.
 - **The problem:** a container app may answer plain http (a payment provider's webhook, an old client).
   Traefik's entry point redirect is a router of its own; its default priority is the highest there is,
   so a router on `web` never answers. Set to 1, any router there wins over it.
@@ -638,13 +730,20 @@ for a reason; remove one once there is nothing left to watch.
 ## Docker: an image's labels on its container
 
 - **Priority:** High
-- **Last checked:** 2026-11-21 20:34 UTC. Docker 29.10.0 (2026-11-16) has nothing on labels in its
-  release notes, and Traefik has no release since v3.7.19; the engine test was not run at this check.
-  Measured 2026-11-14 20:51 UTC: on Docker 28.1.1 with Traefik 3.7.19, an image's `traefik.*`
-  and `wpl7.*` labels land on a container made without labels: Traefik routed another site's domain to
-  it at once, and `listManaged(['wpl7.role=wordpress'])` counted it as that site's. `traefik.enable=false`
-  on the container wins over the image's. A container with `traefik.enable=true` and only a service label
-  gets a default router, `Host(<container name>)` with no TLS, on ports 80 and 443.
+- **Last checked:** 2026-12-01 14:57 UTC. Docker Engine 29.10.1 (2026-11-24, still API 1.57) is the
+  only Engine release since the last check; neither its notes nor the API changelog say anything
+  about labels, and nothing about labels has merged on moby's `master` since. Its two advisories, a
+  `docker cp` race that writes through read-only bind mounts (CVE-2026-135124) and unbounded reads
+  of passwd and group files (CVE-2026-135844), are not about labels; the panel never uses Docker's
+  archive API (`siteFiles.ts`). No Traefik release since 3.7.20 and 3.8.0: the Docker provider last
+  changed on 2026-11-17, `exposedByDefault` still defaults to true and the default rule is still
+  `` Host(`{{ normalize .Name }}`) ``; 3.7.20 only keeps the provider's password out of logs. The
+  engine test (items 3 and 7) was not run at this check. At the last one, on Docker 28.1.1 with
+  Traefik 3.7.19, an image's `traefik.*` and `wpl7.*` labels landed on a container made without
+  labels: Traefik routed another site's domain to it at once, and
+  `listManaged(['wpl7.role=wordpress'])` counted it as that site's. `traefik.enable=false` on the
+  container won over the image's. A container with `traefik.enable=true` and only a service label
+  got a default router, `Host(<container name>)` with no TLS, on ports 80 and 443.
 - **The problem:** a container app's image is the user's, built elsewhere. Its labels would claim
   domains in Traefik and pass for a site's container in the panel's sweeps.
 - **What we do about it:** an image with a `traefik.*` or `wpl7.*` label is refused after its pull or
@@ -654,9 +753,11 @@ for a reason; remove one once there is nothing left to watch.
 - **Check:** the Docker Engine and Traefik release notes since the last check for label inheritance,
   `exposedByDefault` and the Docker provider's default rule. To measure: items 3 and 7 of the engine
   test above.
-- **When it changes:** if Traefik stops honouring `traefik.enable=false` over an image's label, the
-  container needs `--providers.docker.exposedbydefault=false` on the stack, with every site's router
-  opted in. If Docker stops passing labels on, nothing has to change.
+- **When it changes:** if Traefik stops honouring `traefik.enable=false` over an image's label, only
+  `labelRefusal` keeps such an image out: the stack already runs with
+  `--providers.docker.exposedbydefault=false`, and sites opt in with `traefik.enable=true`. Tell the
+  user, and make sure the refusal still runs on every pull and load. If Docker stops passing labels
+  on, nothing has to change.
 
 ## Docker: the names in an image archive
 
@@ -1114,11 +1215,12 @@ for a reason; remove one once there is nothing left to watch.
 ## The WordPress image's entrypoint, as an import and `wpl7-start` rely on it
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-01 09:08 UTC. `docker-entrypoint.sh` on docker-library/wordpress's default branch acts
+- **Last checked:** 2026-11-24 06:45 UTC. `docker-entrypoint.sh` on docker-library/wordpress's default branch acts
   only when its first argument starts with `apache2` or is `php-fpm`. It then copies WordPress into
   `/var/www/html` only when neither `index.php` nor `wp-includes/version.php` is there, and writes
-  `wp-config.php` from `wp-config-docker.php` only when there is none (`! -s`), then chowns it to
-  `www-data`. `wp-config-docker.php` reads the table prefix from `WORDPRESS_TABLE_PREFIX` and ends with
+  `wp-config.php` only when there is none (`! -s`), then chowns it to `www-data`. It writes it from
+  the first `wp-config-docker.php` it finds: the one in the site's folder, then its own in
+  `/usr/src/wordpress`. `wp-config-docker.php` reads the table prefix from `WORDPRESS_TABLE_PREFIX` and ends with
   the `/* That's all, stop editing!` line.
 - **The problem:** the site image is the fpm variant, whose services `wpl7-start` starts itself. So it
   runs the entrypoint once as `docker-entrypoint.sh php-fpm -t`: the first argument gets the seeding and
@@ -1128,13 +1230,17 @@ for a reason; remove one once there is nothing left to watch.
   `wp-config.php` of its own, with the site's prefix, which the import then adds the carried settings
   to with `wp config set` (placed above the "stop editing" line). The image copies its own `.htaccess`
   only into an empty folder, which is why the finish job writes WordPress's standard one when the old
-  site had none. PHP sites rely on the other side of it: `wpl7-start` runs the entrypoint only for a
+  site had none. An old site's own `wp-config-docker.php`, there when it ran on this image, would be
+  the template for the new `wp-config.php`: an import (`IMPORT_SKIPS` in `panel/src/services/imports.ts`,
+  for pulls saved before it too) and a Duplicator package (`siteFileFilter` in
+  `panel/src/services/duplicator.ts`) leave it out, and `leaveBehind` takes it out of the staging folder.
+  PHP sites rely on the other side of it: `wpl7-start` runs the entrypoint only for a
   container with `WORDPRESS_DB_HOST`, which every WordPress site's container has and a PHP site's
   never does, and plain `php-fpm -t` otherwise, so nothing is put into a PHP site's folder.
   `test/engine/phpSite.test.ts` proves that an empty folder stays empty without the variable, and
   that a WordPress container on the same image is still seeded.
 - **Check:** `gh api repos/docker-library/wordpress/contents/docker-entrypoint.sh --jq .content | base64 -d`
-  around the first `if`, and the `index.php` and `wp-config.php` tests, and
+  around the first `if`, the `index.php` and `wp-config.php` tests and the `wp-config-docker.php` list, and
   `gh api repos/docker-library/wordpress/contents/wp-config-docker.php --jq .content | base64 -d | grep -n 'table_prefix\|stop editing'`.
 - **When it changes:**
   - **It stops acting on `php-fpm`:** `wpl7-start` has to run it with whatever it takes instead. A new
@@ -1378,6 +1484,25 @@ for a reason; remove one once there is nothing left to watch.
 
 
 
+
+## GNU tar: its words for a file that changes while it is read
+
+- **Priority:** Low
+- **Last checked:** 2026-11-25 10:47 UTC. Ubuntu 24.04 and 26.04 both have GNU tar 1.35. In a
+  container, tar exits 1 with "file changed as we read it" for a folder that gains files and a
+  file that grows while it is read, "File removed before we read it" and "File shrank by N bytes;
+  padding with zeros", and the archive tests whole. A file it cannot open gives exit 2, "Cannot
+  open: Permission denied" and "Exiting with failure status due to previous errors".
+- **The problem:** a backup archives a running site's files, which the site may change while tar
+  reads them. tar's exit 1 says only that; the archive is whole.
+- **What we do about it:** `changedWhileArchived` in `panel/src/services/backup.ts` lets a backup
+  go on when tar exits 1 and every line it says is one of those three, and the backup's log names
+  the files. Anything else fails the backup.
+- **Check:** `tar --version` on a new Ubuntu release. For a new tar, read its NEWS for these
+  messages and the exit codes, or repeat the container test: a folder that gains files and a
+  file truncated while `tar -czf` reads them.
+- **When it changes:** reworded messages go into `CHANGED_WHILE_READ_RE` and its test. Until then a
+  backup of a busy site fails again on them, as it did before the change.
 ## RDAP: registry endpoints and bootstrap
 
 - **Priority:** Medium
@@ -1474,22 +1599,25 @@ for a reason; remove one once there is nothing left to watch.
 ## Adminer: the pinned build and its advisories
 
 - **Priority:** High
-- **Last checked:** 2026-11-15 19:04 UTC. No release and no advisory since the last check.
-  Adminer 6.3.0 (2026-11-03) is the latest release; the image still pins 6.2.0. 6.3.0 fixes a
-  CSRF regression from 6.0.1 that has no advisory: a POST
-  with any `auth[]` field and a wrong token had the token replaced by a valid one, and ran its
-  action in the existing session (vrana/adminer#1375). It does not reach our build: `router.php`
-  refuses a POST with `auth` that lacks the panel's login key, and the panel's own sign-in posts
-  no token. The notes rename or remove no hook `wpl7.php` uses, and `connection()`,
-  `adminer_object()` and `X-Forwarded-Prefix` work as before; they add the plugin methods
-  `executeQuery()` and `donation()`. But redirects after a POST now answer 303, not 302, the
-  sign-in's and Logout's among them, and the panel takes anything but 302 as a refused sign-in
-  (`prepare()` in `panel/src/adminer/index.ts`). Moving the pin needs that check to accept 303
-  too, the tests that expect 302 changed, and the engine test run on 6.3.0, which this check did
-  not do. There are still 22 advisories, the newest
-  GHSA-r9r5-j5q8-8c59 (2026-09-25), in the SQLite driver, which the MySQL-only build leaves out.
-  The image's base, `php:8.4-cli-alpine`, is still PHP 8.4.27 (built 2026-11-05). The engine test
-  was not run at this check.
+- **Last checked:** 2026-12-01 14:55 UTC. 6.3.1 (2026-11-20) is still the latest release, and
+  no advisory has been published since its two. `main` has 10 commits since, bug fixes only.
+  `php:8.4-cli-alpine` is still PHP 8.4.28, the latest 8.4. Engine test not run at this check.
+- **Pinned at 6.3.1** on 2026-11-24. The MySQL English build's SHA-256 matches GitHub's own
+  digest of the file. 6.3.1 fixes two advisories.
+  [GHSA-5xfm-7vgj-3f39](https://github.com/vrana/adminer/security/advisories/GHSA-5xfm-7vgj-3f39)
+  (medium, a `file:` URI as a database name) is in the SQLite driver, which the MySQL-only build
+  leaves out.
+  [GHSA-qjv8-pw8g-jw65](https://github.com/vrana/adminer/security/advisories/GHSA-qjv8-pw8g-jw65)
+  (low) put keys of `where[]` from the URL into the Select page's search form unescaped. It names
+  only 6.3.0, but 6.2.0 had the same code: 6.3.1 keeps only the keys' digits. Without an advisory,
+  it also escapes a geometry column's name in conditions, edit and export (SQL injection), and a
+  FULLTEXT index's name in the search form (HTML injection). The 6.3.1 file still calls all ten
+  hooks `wpl7.php` uses, as often as 6.2.0, and `connection()` and `adminer_object()`. Since 6.3.0
+  the sign-in and Logout redirect with 303, not 302: `prepare()` in `panel/src/adminer/index.ts` now
+  takes either, 302 for an older Adminer in an image set with `WPL7_ADMINER_IMAGE`. The image,
+  `6.3.1-wpl7.1`, builds on `php:8.4-cli-alpine` at PHP 8.4.28, and the engine test passes on it (6
+  of 6). Its `php.ini` leaves `session.upload_progress.enabled` on, which the site image turns off:
+  Adminer's import shows its progress bar with it.
 - **The problem:** "Open in Adminer" runs Adminer's MySQL-only English build on every server
   that uses it, pinned in `deploy/adminer-image/Dockerfile` by `ADMINER_VERSION` and
   `ADMINER_SHA256`. It sits behind the panel's front door, signs in as a site's own database
@@ -1682,3 +1810,350 @@ for a reason; remove one once there is nothing left to watch.
 - **When it changes:** adjust `wpl7_env_quote` and `wpl7_env_get` in `provision/lib.sh`, and the
   values in the engine test and in `test/unit/restoreScripts.test.ts`.
 
+## ssh2: ed25519 keys from its own generator
+
+- **Priority:** Low
+- **Last checked:** 2026-11-24 14:29 UTC. Open upstream since 2024-05-22 as
+  [mscdex/ssh2#1390](https://github.com/mscdex/ssh2/issues/1390), reported again as #1513 and #1514
+  on 2026-08-26. Its fix, [mscdex/ssh2#1515](https://github.com/mscdex/ssh2/pull/1515), waits for
+  review. 1.17.0, the version in `panel/package-lock.json`, is the latest on npm and has the bug: of
+  6,000 keys from `utils.generateKeyPairSync('ed25519')`, 23 had a 31-byte public key and failed
+  `utils.parseKey`, as 1 in 256 would. Of 20,000 from `newSshKeyPair()`, none failed, 74 had a public
+  key starting with a zero byte, and OpenSSH's `ssh-keygen` read the 8 of those it was given.
+- **The problem:** ssh2's generator strips every leading zero byte off an ed25519 public key
+  (`lib/keygen.js`). It means to drop the BIT STRING's unused-bits byte, but a public key that itself
+  starts with a zero byte, 1 in 256, comes out 31 bytes long. Neither ssh2 nor OpenSSH reads that
+  private key or its public line.
+- **What we do about it:** nothing in the panel or its tests uses ssh2's generator. `newSshKeyPair()`
+  in `panel/src/services/ftpKeys.ts` makes ed25519 keys with Node's crypto and writes OpenSSH's format
+  itself, for FTP logins and for the panel's own key when it has to make one
+  (`panel/src/servers/keys.ts`). An install has its key already: `provision/setup.sh` makes it with
+  `ssh-keygen`. A new key anywhere, in tests too, comes from `newSshKeyPair()`.
+- **Check:** `gh pr view 1515 -R mscdex/ssh2`, `gh issue view 1390 -R mscdex/ssh2` and
+  `npm view ssh2 version`. For a newer release, read the ed25519 case in its `lib/keygen.js`.
+- **When it changes:** nothing has to change, as `newSshKeyPair()` stays correct. Once a release we
+  use has the fix, remove this entry: ssh2's generator may then be used again.
+
+## Duplicator's package format, as New site reads it
+
+- **Priority:** Medium
+- **Last checked:** 2026-11-25 10:03 UTC. Duplicator Lite 5.2.0 is still the latest (the plugin's
+  SVN tags). What the panel does in place of the installer's last steps, below, was read in 5.2.0's
+  source and compared with the 1.5.17, 5.0.0, 5.0.6, 5.1.0 and 5.1.1 tags: the 5.x names are the
+  same from 5.0.0 on, 1.5.17 has the 1.x ones. A site made from the 5.2.0 `.zip` and the 1.5.11 `.zip`
+  on WordPress's own image and MariaDB 11.4, with the job's steps, then signed in to with curl:
+  the first login lands on Duplicator's **Tools** page ("This site has been successfully
+  migrated!", "No Duplicator files were found"), the next on a dashboard without a notice. Without
+  the steps, 5.2.0's dashboard says "Encrypted Settings Reset" and "Manual Backup Failed". On
+  2026-11-24 10:31 UTC: what the panel reads was taken from 5.2.0's source and from four packages
+  built with it and with 1.5.11 on WordPress 7.1.5: a 5.2.0 `.daf` (DupArchive 5.0.1, PHP dump in one
+  file per table), a 5.2.0 `.zip` (mysqldump, one dump file), and a 1.5.11 `.zip` and `.daf`
+  (DupArchive 1.0.0, the old layout). `WPL7_DUPLICATOR_E2E_DIR=… npx vitest run test/e2e/duplicator`
+  passes on all four: every file byte for byte, every table row for row against Duplicator's own
+  dump.
+- **What we rely on:** none of it is documented by Duplicator.
+  - Where things are. 5.x: `dup-installer/dup_descriptors_<hash>/archive.txt`, the dump in
+    `db_dumps/`, the old `.htaccess` and `.user.ini` in `orig_files/source_site_*`. 1.x:
+    `dup-installer/dup-archive__<hash>.txt`, `dup-installer/dup-database__<hash>.sql`,
+    `dup-installer/original_files_<hash>/source_site_*`. The root `wp-config.php`, `.htaccess` and
+    `.user.ini` are left out of the archive (`PackageArchive.php`'s global file filter).
+  - The dump's order: `dbInfo.dumpFiles` in archive.txt (`schema.sql` first, then a file per table,
+    each `.gz` in the archive, `DumpFileMap.php`), else the files of `db_dumps/` by name, else 1.x's
+    one file. No `SET NAMES`: the bytes are in WordPress's connection charset (`DB_CHARSET`) when
+    the PHP dump wrote them (`PhpDumpEngine.php` reads through `$wpdb`), and when mysqldump did
+    from 5.0.0 on (`--skip-set-charset --default-character-set=<$wpdb->charset>`, `DatabasePkg.php`).
+    1.5.x's mysqldump has `--skip-set-charset` and no character set of its own (the plugin's SVN
+    tags: every 1.5.x without `--default-character-set`, every 5.x with it): its dumps are in the
+    client's default, UTF-8 unless the old host's configuration sets another. The job tells which
+    from the bytes, which hold text only (`--hex-blob`).
+    `dbInfo.buildMode` says which wrote it (`PHP`, `PHPCHUNKING`, `MYSQLDUMP`).
+  - mysqldump's own header in 5.x, as the package keeps it: `/*!40014 SET @OLD_UNIQUE_CHECKS=@@UNIQUE_CHECKS,
+    UNIQUE_CHECKS=0 */;`. With unique checks off InnoDB may take a duplicate into a unique index
+    without a word; New site turns them on there (`PackageDumpFilter`).
+  - `wpInfo.configs.defines` holds `UPLOADS` when wp-config.php sets it (`addDefineIfExists`,
+    `PackInstaller.php`); New site carries it as it is.
+  - What the dump holds: rows in `INSERT IGNORE` statements of a row a line, at most the query size
+    limit each (`TableDumpWriter.php`, at most 1 MiB); views, procedures and functions in the
+    schema file as `SHOW CREATE` gives them, strings with line breaks in them and all
+    (`writeRoutines`). Rows load with `INSERT IGNORE` in both modes (mysqldump's `--insert-ignore`);
+    New site loads them with a plain `INSERT`, so a row that collides fails the load.
+    Triggers are left out (`--skip-triggers`): `dbInfo.triggerList` has each one's
+    `"DELIMITER ;;\n<SHOW CREATE TRIGGER>;;\nDELIMITER ;"` (`DatabaseInfo::addTriggers`, the same in
+    1.5.x), but not the SQL mode it was made in, which `SHOW CREATE TRIGGER` gives beside it.
+    Duplicator's own installer asks for them to be added by hand. New site adds them last, after
+    the address rewrite, in WordPress's SQL mode.
+  - `dbInfo.tablesList`: the base tables in the package, after its table filters; views only as
+    `viewCount`. A table left out by a filter is named nowhere.
+  - archive.txt's fields: `wp_tableprefix`, `version_*`, `mu_mode`, `exportOnlyDB`, `components`,
+    `wpInfo.configs.realValues` (`homeUrl`, `siteUrl`, `originalPaths`: `home`, `abs`, `wpcontent`,
+    `uploads`, `plugins`, `muplugins`, `themes`, from `SnapWP::getWpPaths` in both versions), `wpInfo.configs.defines`
+    (`value`, `inWpConfig`), `wpInfo.plugins` (`active`, `mustUse`, `dropIns`), `wpInfo.themes`,
+    `dbInfo.triggerList`, `viewCount`, `procCount`, `funcCount`.
+  - The plugin's own records, as its installer leaves them on a new site (`DbCleanup.php`, and
+    `duplicatorMigrationInfoSet` and `forceLogoutOfAllUsers` in `class.ctrl.s3.funcs.php`); the
+    panel does the same (`duplicatorAfterInstall`). The dump is taken in the middle of the package's
+    own build, so its row is there at status 20, exporting the database: left in place, the plugin
+    calls that build failed. Both versions: every transient and every user's `session_tokens` go,
+    and archive.txt's `opts_delete`. 5.x: the tables `duplicator_backups` and
+    `duplicator_activity_logs` are emptied, the options `dupli_opt_plugin_data_stats` and
+    `dupli_opt_unique_id` deleted, and `dupli_opt_first_login_after_install` (`1`) and
+    `dupli_opt_migration_data` (MigrateData's fields as JSON, `InstState::getMigrationData`) written
+    last. At the first administrator login `MigrationMng.php` reads them, finishes the move and
+    says so. The settings are encrypted with `DUPLICATOR_AUTH_KEY`, or the older `DUP_SECURE_KEY`,
+    from wp-config.php (`CryptBlowfish.php`); the installer keeps the old wp-config.php and so the
+    key. The panel reads it from `source_site_wpconfig`, which archive.txt's `defines` leave out.
+    Only a new install writes a key (`initSecureKey` in `UpgradeFunctions.php`): with none, the
+    plugin uses the md5 of `AUTH_KEY`, `DB_HOST`, `DB_NAME` and `DB_USER` (`getLegacyKey`), as a site
+    that has had it since 1.x does. Those four differ on a new site, so the panel works that key out
+    from the old wp-config.php and writes it as `DUPLICATOR_AUTH_KEY`.
+    1.x: `duplicator_packages`, `duplicator_plugin_data_stats`,
+    `duplicator_first_login_after_install` and `duplicator_migration_data` (an array with `time`,
+    `getMigrationData` in `class.installer.state.php`); no key. `opts_delete` is a JSON string there.
+    Duplicator Pro's names were not read: its packages (`dup_type` `pro`) are left as they came.
+  - DupArchive: `<A><V>` then `<C>` before 5.0.0, `<X>` flags and `<P>` password hash from 5.0.0; a
+    file's own `<X>` flags from 5.0.0; every glob with its CRC-32 (`hash('crc32b')`, so eight hex
+    digits), of the stored bytes before 5.0.0 and of the content since; each file's own CRC-32 of
+    its content, taken before it is read in, or 32 zeros past 100 MiB. A file that changed between
+    the two does not match: Duplicator's installer notes it and goes on (`validateExpandedFile`); the index file `__dup__archive__index.json` never compressed, its
+    `extraPos` where the installer's files start.
+- **Check:** the version of
+  `https://downloads.wordpress.org/plugin/duplicator.latest-stable.zip`. For a newer one, compare
+  with the last: `installer/dup-installer/src/Package/InstallerDescriptors.php`,
+  `src/Package/Database/Dump/DumpFileMap.php`, `src/Package/Archive/PackageArchive.php`
+  (`getDefaultGlobalFileFilter` and the config files after it), `src/Package/Create/PackInstaller.php`
+  (`createArchiveConfigFile`, `getWpInfo`), `src/Package/Database/` (`DatabaseInfo.php`'s triggers,
+  `Dump/PhpDumpEngine.php`, `Dump/TableDumpWriter.php`, the mysqldump flags in `DatabasePkg.php`) and
+  `src/Libs/DupArchive/` (`DUPARCHIVE_VERSION`, the headers, `DupArchiveFileProcessor.php`'s globs),
+  and for the plugin's records `installer/dup-installer/src/Core/Deploy/Database/DbCleanup.php`,
+  `installer/dup-installer/ctrls/classes/class.ctrl.s3.funcs.php`,
+  `installer/dup-installer/src/Core/InstState.php` (`getMigrationData`),
+  `installer/dup-installer/src/Models/MigrateData.php`, `src/Core/MigrationMng.php` and
+  `src/Utils/Crypt/CryptBlowfish.php`. Then build a `.zip` and a `.daf` package with it on any WordPress (**Duplicator →
+  Settings → Backups → Archive engine**) and run the end-to-end test on them.
+- **When it changes:** a moved or renamed file goes into the patterns in
+  `panel/src/services/duplicator.ts`; a new DupArchive header into `panel/src/lib/dupArchive.ts`; a
+  field into `descriptorSchema`. Triggers in the dump: they would load with the rows, before the
+  address rewrite fires them, so take them out there and keep adding them last. A `SET NAMES` of
+  its own in the dump: it wins over `packageDumpPreamble`'s. A new mysqldump character set flag, or
+  one gone: `packageCharset`. Add the layout to `panel/test/duplicatorFixtures.ts` and run the
+  unit and end-to-end tests. Until then the panel refuses such a package and says why. A renamed
+  table, option or key constant of the plugin's, or a field its first login reads: `duplicatorAfterInstall`.
+  Then make a site from a package and log in to it: the first login should end on Duplicator's
+  own message, with no notice of settings reset or a failed backup.
+
+## MariaDB: MySQL 8's collations
+
+- **Priority:** Medium
+- **Last checked:** 2026-11-24 08:46 UTC. MariaDB 11.4.13 knows MySQL 8.0's 44 `utf8mb4_*0900_*`
+  collations: the root four, and twenty languages in `ai_ci` and `as_cs`. Their `WEIGHT_STRING` is the
+  same as that of the `utf8mb4_uca1400_[<language>_]nopad_*` collation they are mapped to, and like
+  MySQL's they pad no spaces. 11.4.4 has none of them, but every `uca1400` `nopad` collation, `ai`/`as`
+  and `ci`/`cs`, in the same twenty languages. MySQL 8.0.30's later languages (`ru`, `nb`, `ja`, …) are
+  in neither.
+- **The problem:** a dump from MySQL 8 names these collations. A server before 11.4.5, which an install
+  that never pulled its MariaDB again still runs, refuses the tables, and one mapped to a collation that
+  compares less strictly (case-insensitive for `as_cs`, padded for any of them) makes two values one:
+  a unique key keeps only the first, and Duplicator's dumps load with `INSERT IGNORE`.
+- **What we do about it:** `replaceCollations` in `panel/src/services/importSql.ts`, for packages, the
+  import's pull and backups of sites hosted elsewhere: the same strength and no padding, the language's
+  own rules where MariaDB has them, the accent-sensitive root order where it does not.
+  `test/unit/importSql.test.ts` pins the names. No MariaDB collation is UCA 9.0, MySQL 8's: UCA 14.0
+  counts some characters Unicode added since alike with what they decompose to (`㋿` and `令和`), so
+  rows always load with a plain `INSERT` (packages lose their `INSERT IGNORE`): such a pair fails the
+  load, and the job says to change one of the rows.
+- **Check:** on the compose file's MariaDB and on `mariadb:11.4.4`:
+  `SELECT COLLATION_NAME FROM information_schema.COLLATIONS WHERE COLLATION_NAME LIKE 'utf8mb4%0900%'`,
+  the `uca1400` `nopad` names, and `WEIGHT_STRING` of a few strings under a `0900` collation and its
+  mapped one.
+- **When it changes:** once every supported MariaDB has the `0900` names, leave them as they are and drop
+  the mapping. A language MariaDB gains goes into `UCA1400_LANGUAGES`.
+
+## WordPress's incompatible SQL modes, as a package's triggers run in them
+
+- **Priority:** Low
+- **Last checked:** 2026-11-24 10:31 UTC. `wpdb::$incompatible_modes` in `src/wp-includes/class-wpdb.php` is
+  `NO_ZERO_DATE`, `ONLY_FULL_GROUP_BY`, `STRICT_TRANS_TABLES`, `STRICT_ALL_TABLES`, `TRADITIONAL` and
+  `ANSI` in WordPress 6.9.9, 7.0.6 and 7.1.5; trunk (last changed 2026-10-28) adds
+  `NO_BACKSLASH_ESCAPES`.
+- **The problem:** a trigger keeps the SQL mode it was made in, and Duplicator does not record it.
+  New site adds a package's triggers in the mode WordPress gives its own queries: the server's, without
+  the modes wpdb takes out. That is the mode a plugin's trigger was made in, and the one in which a
+  wrong guess makes no write fail.
+- **What we do about it:** `WORDPRESS_INCOMPATIBLE_MODES` and `TRIGGER_PREAMBLE` in
+  `panel/src/jobs/handlers/sitePackage.ts` copy trunk's list.
+- **Check:** `gh api repos/WordPress/wordpress-develop/contents/src/wp-includes/class-wpdb.php --jq
+  .content | base64 -d | sed -n '/incompatible_modes = array(/,/);/p'`, for trunk and the latest release.
+- **When it changes:** copy the list. A mode taken back out of it stays out of the panel's copy until a
+  release has done so.
+
+## MariaDB's keywords and functions, as a trigger's words are read
+
+- **Priority:** Low
+- **Last checked:** 2026-11-24 11:54 UTC. MariaDB 11.4.13 lists 699 words in `information_schema.KEYWORDS` and 268
+  in `information_schema.SQL_FUNCTIONS`; the spatial functions (`ST_Distance` and the like) are in
+  neither.
+- **The problem:** New site adds a package's trigger only when every word of it is accounted for
+  (`panel/src/services/packageTriggers.ts`): a keyword or function of MariaDB's, or a name of the
+  site's database. A keyword or function MariaDB adds is an unknown name until the list has it, and a
+  trigger that uses it is left out and named.
+- **What we do about it:** `panel/src/lib/mariadbWords.ts` is the two tables of the compose file's
+  MariaDB, written out.
+- **Check:** on the compose file's MariaDB, `SELECT WORD FROM information_schema.KEYWORDS ORDER BY
+  WORD` and `SELECT FUNCTION FROM information_schema.SQL_FUNCTIONS ORDER BY FUNCTION`, against the file.
+- **When it changes:** write the file again from the two tables. Left out, a word only makes a
+  trigger that uses it stay out: nothing breaks.
+
+## MCP: no way to hand a tool a file
+
+- **Priority:** Low
+- **Last checked:** 2026-11-25 18:17 UTC. File transfer is not in the MCP specification. The working
+  group's draft extension, `io.modelcontextprotocol/files` in
+  [modelcontextprotocol/experimental-ext-file-uploads](https://github.com/modelcontextprotocol/experimental-ext-file-uploads),
+  was announced on the MCP blog on 2026-11-10 and last changed on 2026-11-09. It says "Status: Draft",
+  has no reference implementation, and names no app that supports it. The blog expects it to be
+  stable by the end of 2026.
+- **The problem:** an MCP tool's arguments are written by the model, so a file can only reach a tool
+  as text the model writes out. A zip or an image costs a token every few characters of its base64,
+  and past a few hundred kilobytes it does not fit in a call at all.
+- **What we do about it:** `wpl7_upload_site_file` (`panel/src/mcp/tools.ts`) takes a file up to
+  1 MiB as base64, or answers with a curl command and a one-time upload link
+  (`panel/src/services/uploadLinks.ts`, `PUT /api/file-uploads`) for a file on the app's own disk.
+  The link takes one file, named by its size and SHA-256, so the bytes never pass through the model.
+  It needs an app whose shell can reach the panel, such as Claude Code, or claude.ai's code sandbox
+  once its network settings allow the panel's domain.
+- **Check:** the extension's repository: `gh api 'repos/modelcontextprotocol/experimental-ext-file-uploads/commits?per_page=5'`
+  and its `specification/` folder for a version that is no longer a draft. The MCP blog and
+  specification changelog for the extension being made official. Whether Claude (claude.ai, the
+  desktop app, Claude Code) or ChatGPT say they support it.
+- **When it changes:** once it is stable and an app the panel's users connect supports it, give
+  `wpl7_upload_site_file` a file argument marked `x-mcp-file` for clients that declare the extension,
+  and answer its `upload_required` with an upload link as the target. The app then sends the file
+  itself, from a file picker or its sandbox. Keep base64 and the curl command for apps without it.
+
+## CI: the Web FTP scripts' tests, on the site image's Debian
+
+- **Priority:** Low
+- **Last checked:** 2026-11-26 09:05 UTC. `wordpress:php8.4-fpm`, which `deploy/wordpress-image` builds on, is
+  Debian 13.8 with GNU coreutils 9.7, findutils 4.10.0 and dash. `node:22-trixie` is Debian 13.8 with
+  the same coreutils. `ubuntu-latest` is the `ubuntu-26.04` runner image, whose `head` is
+  `uutils coreutils 0.10.0`.
+- **The problem:** `panel/test/unit/siteFilesScripts.test.ts` runs the Web FTP scripts for real
+  only on GNU tools, as the site's container has them, and skips those tests elsewhere. Once
+  `ubuntu-latest` moved to Ubuntu 26.04 and its Rust coreutils, the main test job skipped 43 of the
+  file's 47 tests and still passed.
+- **What we do about it:** the `scripts` job in `.github/workflows/test.yml` runs the file in
+  `node:22-trixie`, the Debian release of the site image's base, as the `node` user.
+  `WPL7_SCRIPT_TESTS=required` makes a missing tool, or running as root, a failure there.
+- **Check:** `docker run --rm --entrypoint sh wordpress:php8.4-fpm -c 'cat /etc/debian_version;
+  head --version | head -1'`, and the same in the `scripts` job's image. In a recent pull request's
+  run, the `scripts` job ran the file with nothing skipped.
+- **When it changes:** when the WordPress image moves to another Debian release, move the job to the
+  node image of that release (`node:22-<codename>`), in the same pull request as the site image if
+  it can be.
+
+## rclone: its words for a failed connection, as the connection test reads them
+
+- **Priority:** Low
+- **Last checked:** 2026-12-01 08:48 UTC. rclone 1.71.2, in the image `rclone/rclone:1.71`. Run
+  against its own S3, SFTP, FTP and WebDAV servers, and against AWS S3 with no valid key, it words
+  every failure as `panel/src/lib/rcloneMessages.ts` reads it. `lsd` exits 3 for a directory or a
+  bucket that is not there. A bucket found in another region is logged as
+  `Switched region to "<to>" from "<from>"`, and the command goes on there. With
+  `RCLONE_CONFIG=/dev/null` it keeps its configuration in memory and no longer says
+  `Config file "/config/rclone/rclone.conf" not found`. The engine test passes.
+- **The problem:** a backup destination's **Test connection** puts rclone's errors in plain words,
+  and its exit codes decide which step runs next. rclone does not promise either.
+- **What we do about it:** `rcloneFailure` and `explainRcloneFailure` match rclone's words. A
+  message they do not know is shown as rclone wrote it, without the log's noise. A server's
+  directory that is not there passes on exit code 3, and a bucket that is not there fails on it.
+  `panel/test/engine/offsiteProbe.test.ts` runs the probe against rclone's own servers and checks
+  what each failure says.
+- **Check:** when the rclone image in `panel/src/config.ts` moves, run
+  `WPL7_ENGINE_TESTS=1 npx vitest run test/engine/offsiteProbe.test.ts` in `panel/`. For the words
+  only AWS gives (a region that does not exist, a refused call, a switched region), read the new
+  release's changelog for the S3 backend.
+- **When it changes:** a reworded message goes into `rcloneMessages.ts` and
+  `panel/test/unit/rcloneMessages.test.ts`, with the words as rclone prints them. Until then the
+  test shows rclone's own message for that failure.
+
+## Vitest: a stopped run and the global setup's teardown
+
+- **Priority:** Low
+- **Last checked:** 2026-11-26 13:47 UTC. Vitest 5.0.3, the version in `panel/package-lock.json`, and
+  5.1.2, the latest: on SIGINT and SIGTERM, `vitest run` ends in its logger's signal handler, which
+  calls `process.exit()` and never closes Vitest, so a global setup's teardown does not run. Stopped
+  with either signal, sent to its process group or to Vitest's own process, a run of four API test
+  files left no temp folder behind. The nearest upstream issue,
+  [vitest-dev/vitest#11749](https://github.com/vitest-dev/vitest/issues/11749), is the coverage lock
+  file an interrupted run leaves in the temp folder.
+- **The problem:** `panel/test/globalSetup.ts` deletes the run's own temp folder in its teardown. A
+  run stopped with Ctrl-C, or with SIGTERM as an agent's timeout does, skips the teardown and would
+  leave the folder, with up to two thousand others in it.
+- **What we do about it:** the global setup also deletes the folder on the main process's `exit`
+  event, which `process.exit()` still fires. Only a run killed outright (SIGKILL) leaves it, and a
+  later run deletes it once the process is gone and a day has passed.
+  `panel/test/unit/testRunFolder.test.ts` fails if the workers stop getting the folder as TMPDIR,
+  the other thing this relies on.
+- **Check:** `npm view vitest version`. In that version's `dist/chunks/`, read
+  `addCleanupListeners`: does the signal handler now close Vitest, which runs the teardown, instead
+  of exiting? To see it, start `node node_modules/vitest/vitest.mjs run test/api` in `panel/`, wait
+  until `$TMPDIR/wpl7-test-run-<its pid>-*` has folders in it, send that process SIGTERM, and look
+  for the folder after it exits.
+- **When it changes:** if the signal handler runs the teardown, the `exit` hook can go. If the
+  workers stop inheriting the global setup's TMPDIR, hand them the folder through Vitest's `env`
+  option instead, made when `panel/vitest.config.ts` loads.
+
+## rclone: which destinations keep checksums, as a backup leaving the server relies on it
+
+- **Priority:** Medium
+- **Last checked:** 2026-11-29 20:16 UTC. rclone 1.76.0 is the latest (the panel pins `rclone/rclone:1.71`,
+  `panel/src/config.ts`). In `fs/operations/check.go` of v1.71.0 and v1.76.0, `check` ends with
+  `"%d hashes could not be checked"` (`fs.Logf`) for files it compared without a hash, and returns an
+  error only for differences, missing files among them. An SFTP server that runs no command reports
+  no hash type (`backend/sftp/sftp.go`, v1.76.0). `cryptcheck` refuses to run where the remote under
+  the encryption has no hash: `"%s:%s does not support any hashes"`. Its [FTP page](https://rclone.org/ftp/): "Rclone's FTP backend does not
+  support any checksums but can compare file sizes." Its [WebDAV page](https://rclone.org/webdav/):
+  "when used with Fastmail Files, ownCloud or Nextcloud rclone will support SHA1 and MD5 hashes", and
+  "plain WebDAV does not support hashes". The [overview](https://rclone.org/overview/) lists no hash
+  for FTP.
+- **The problem:** `rclone check` compares sizes only where a destination keeps no checksum, and
+  still succeeds. With none kept on the server (`backup.retention` 0), that check is the
+  last one before a backup's files leave its server, so a damaged copy of the right size would be
+  found only at Fetch back. Where something is already at a copy's path (an earlier attempt, a
+  destination added again), `rclone copy` skips an object of the right size there too: rclone 1.71
+  against `rclone serve webdav` (vendor `other`) transferred 0 B over an archive with one wrong byte,
+  and `check` said "3 hashes could not be checked" and exited 0, while `check --download` said
+  "1 differences found" and `copy --ignore-times` put it right.
+- **What we do about it:** `checksSizeOnly` in `panel/src/services/offsite.ts` names FTP, and WebDAV
+  unless its server software is Nextcloud or ownCloud. With none kept on the server, a copy there is
+  compared with `rclone check --download`, which reads it back at the destination's bandwidth limit. Anywhere
+  else, a plain `check` whose summary says "N hashes could not be checked" (`comparedBySizeAlone`:
+  an SFTP account that may run no command, a custom remote) is followed by the same read-back.
+  Encrypted destinations use `cryptcheck`. Every upload first asks `rclone lsf` what is at the copy's
+  path (`listAt`; exit code 3, "directory not found", is nothing): anything there is compared the
+  same strict way, whatever the server keeps, and before anything is written there, the
+  `manifest.json` and `sha256sums` already there are read back and compared (`metadataCompares`,
+  `check --download --include /<file>`): another backup's stops the upload. A comparison that fails
+  with "N differences found" (`differs`) leads to a resend with `--ignore-times`; one naming
+  `manifest.json: file not in` the destination puts it back. Where a copy has to pass Fetch back's
+  checks on its own (`remoteFetchable`), `rclone hashsum sha256 --download --checkfile
+  <copy>/sha256sums <copy>` reads it back, `manifest.json` and `sha256sums` excluded: rclone 1.71
+  takes a sums file at the destination, and counts a file the list leaves out as a difference
+  ("sum not found"). It answers a listed file missing with "N files missing" and one that differs
+  with "N differences found", both exit 1, and a line `sha256sum --strict` refuses with only a notice,
+  "improperly formatted checksum line", and exit 0: the panel takes that notice as not usable.
+- **Check:** the three pages above, for the rclone release the panel pins and the latest: whether FTP
+  gained a checksum, whether WebDAV's list of vendors with hashes changed, and whether the vendors the
+  destination form offers (`panel/shared/backupProviders.ts`) are still among them. In
+  `fs/operations/check.go` of both releases, the summary line for files compared without a hash:
+  still `"%d hashes could not be checked"`, logged at NOTICE; and `"%d differences found"` and
+  `"file not in %v"` as they are. rclone's exit code 3 still means "directory not found" (its docs,
+  List of exit codes). `hashsum --checkfile` with a sums file at the destination, against a copy with
+  a listed file missing, one that differs, and a malformed line: the three answers above.
+- **When it changes:** a destination that gained checksums leaves `checksSizeOnly`, so its copies are
+  not read back for nothing. One that lost them, or a new vendor or provider without them, joins it.
+  A reworded summary line means changing `comparedBySizeAlone`, or a copy compared by size alone would
+  pass, and `differs` or `metadataCompares`, or a difference would read as a failure to compare. A
+  listing that answers otherwise only costs work: `listAt` then says something is there. If
+  `hashsum` starts refusing a malformed line itself, the notice check can go; if its answers change,
+  `remoteFetchable` reads a damaged copy as one it could not check, and keeps the files on the server.

@@ -458,7 +458,7 @@ describe.skipIf(!HAS_PHP)("the reducer, in AMWScan's container", () => {
         '4f4983a1': String.raw`does-not-match-the-text(?<X33334444>)`,
       }),
     );
-    const res = reduce(path.join(FIXTURES, 'amwscan-report.json'), '1', '0', '/dev/null', JSON.stringify({ inert: ['22c684e7'] }), groups);
+    const res = reduce(path.join(FIXTURES, 'amwscan-report.json'), '1', '0', '/dev/null', JSON.stringify({ inert: [{ id: '22c684e7' }] }), groups);
     expect(res.stderr).toBe('');
     const parsed = parseSignatures(res);
     const rules = parsed.findings.map((f) => `${f.rule} ${f.path}`);
@@ -470,6 +470,43 @@ describe.skipIf(!HAS_PHP)("the reducer, in AMWScan's container", () => {
     // Its group does not match the reported text, or there is no group: AMWScan's name, still known malware.
     expect(rules).toContain('sign:4f4983a1 wp-admin/includes/class-ftp.php');
     expect(rules).toContain('sign:608dc015 wp-content/uploads/link.php');
+  });
+
+  it('drops only the matches of a signature its tuning calls ordinary code, and keeps the rest of what it matches', () => {
+    // A stand-in for AMWScan's attack-probe signature, merged on its own as AMWScan has it.
+    const groups = tmp('groups.json', JSON.stringify({ '195178b1': String.raw`^[ ;|]+sleep[\s\S]{0,10}$(?<Xb694cdd3>)` }));
+    const sign = (subject: string, line: number, match: string) => ({
+      kind: 'malware',
+      rule_id: 'sign:195178b1',
+      subject: `/var/www/html/${subject}`,
+      severity: 'danger',
+      message: 'Malware Signature (hash: 195178b1)',
+      evidence: { line, match, content_hash: 'b'.repeat(64) },
+    });
+    const report = tmp(
+      'report.json',
+      JSON.stringify({
+        scanned: 3,
+        coverage: { complete: true, errors: 0, reasons: { unreadable: 0 } },
+        findings: [
+          sign('wp-content/plugins/demo/retry.php', 3, '    sleep($wait);\n}'),
+          sign('wp-content/uploads/probe.php', 1, ';sleep 5'),
+          // The call itself, then an SQL comment: a probe, not code.
+          sign('wp-content/uploads/probe-sql.php', 2, "    sleep(5)-- -\n';"),
+        ],
+      }),
+    );
+
+    const parsed = parseSignatures(reduce(report, '1', '0', '/dev/null', tuningArg(), groups));
+    expect(parsed.findings.map((f) => `${f.rule} ${f.path}`).sort()).toEqual([
+      'signature:b694cdd3 wp-content/uploads/probe-sql.php',
+      'signature:b694cdd3 wp-content/uploads/probe.php',
+    ]);
+    expect(parsed.quieted.inert).toBe(1);
+
+    // A pattern that does not compile drops nothing.
+    const broken = JSON.stringify({ inert: [{ id: 'b694cdd3', matching: '/(/' }] });
+    expect(parseSignatures(reduce(report, '1', '0', '/dev/null', broken, groups)).findings).toHaveLength(3);
   });
 
   it('keeps a function or a process runner the scanner calls dangerous - hidden behind an encoding, fed from a request', () => {
