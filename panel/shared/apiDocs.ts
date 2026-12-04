@@ -1948,9 +1948,9 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
       {
         method: 'POST',
         path: '/api/servers/:id/recover',
-        summary: "Bring every site of the server back from its newest backup that reaches the target, one job each; sites that share routes come back in one job, all or none",
+        summary: "Bring every site of the server back from its newest backup that reaches the target, one job each",
         input: '{targetServerId, slugs?: string[]}',
-        returns: '{jobs (the ones queued: one a site, the others of a group waiting on its first), skipped: [{slug, reason}], external: slugs whose backups are kept on the target from now on}',
+        returns: '{jobs (those queued; sites that share routes come back in the first job of their group, all or none, the others waiting on it), skipped: [{slug, reason}], external: slugs whose backups are kept on the target from now on}',
         job: true,
         danger: true,
         level: 'full',
