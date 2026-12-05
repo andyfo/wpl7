@@ -49,8 +49,9 @@ another job got meanwhile is left out, and the dialog then lists it with why.
 same name shows in the site's **Recover** dialog, to pick by hand.
 
 A container app that routes paths on another site's hostname comes back with that site, onto
-the same server, in one job: both of them, or neither. The job waits while a file is being saved or
-a database changed on either of them. Each site's own job then shows its DNS records, and fails
+the same server, in one job: both of them, or neither. Canceling either site's job stops both, and
+neither site takes a change until what was built is undone. The job waits while a file is being
+saved or a database changed on either of them. Each site's own job then shows its DNS records, and fails
 when a step after the site came back did. **Recover** on one of them alone is refused; use
 **Recover sites**, or take those routes off first.
 

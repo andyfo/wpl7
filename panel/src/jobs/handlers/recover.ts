@@ -6,6 +6,7 @@ import { appRoutes, appSettings, backups, jobs, moveCleanups, siteDatabases, sit
 import type { CoreServices } from '../../services/index.js';
 import type { ServerHandle } from '../../servers/registry.js';
 import { JobContext } from '../context.js';
+import { JobCanceledError } from '../../lib/errors.js';
 import { assertPhpImage, siteImage, sitePaths } from '../../services/siteSpec.js';
 import { hasDatabase, isContainerApp, isExternal, isPhpSite } from '../../lib/siteKind.js';
 import { loadSite, probeOptsFor, probeSite, removeSiteContainers, rewriteWordPressUrls, siteDomains, siteUrl, stopGraceOf, updateSiteRow, writeSiteJson } from './shared.js';
@@ -263,6 +264,7 @@ async function recoverSites(
     for (const member of members) staged.push(await stageRecovery(ctx, s, member, { target, except, together, releases }));
 
     // ------------------------------------------------------------ 5: cutover, of every site at once
+    ctx.checkCanceled(); // the last step that can be undone: a cancel of one of the sites' jobs lands here at the latest
     const cleanupIds: (number | null)[] = [];
     s.db.transaction(() => {
       // One whose job was canceled while the others were built: none of them comes back.
@@ -309,16 +311,17 @@ async function recoverSites(
         ctx.info(`Nothing of "${slugs[i]}" is left on "${target.name}"; the site is as it was. Running the recovery again is safe.`);
       }
     }
-    // Their jobs end with this one, and say why.
+    // Their jobs end with this one, now that what it built is undone, and say why.
     const now = Date.now();
+    const canceled = err instanceof JobCanceledError;
     for (const id of followers) {
-      const error = `It comes back only with "${slugs[0]}", in job #${ctx.jobId}, which failed. Nothing was changed.`;
+      const why = `It comes back only with "${slugs[0]}", in job #${ctx.jobId}, which ${canceled ? 'was canceled' : 'failed'}. Nothing was changed.`;
       const ended = s.db
         .update(jobs)
-        .set({ status: 'failed', startedAt: now, finishedAt: now, error })
+        .set({ status: canceled ? 'canceled' : 'failed', startedAt: now, finishedAt: now, error: canceled ? null : why })
         .where(and(eq(jobs.id, id), eq(jobs.status, 'queued')))
         .run().changes;
-      if (ended > 0) new JobContext(id, {}, s.db).error(error);
+      if (ended > 0) new JobContext(id, {}, s.db).log(canceled ? 'warn' : 'error', why);
     }
     throw err;
   } finally {

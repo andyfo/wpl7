@@ -350,6 +350,15 @@ export class JobWorker {
    * transaction as the status flip.
    */
   cancel(jobId: number): 'canceled' | 'requested' | 'not_cancelable' {
+    // One that a running job runs as part of its own (RegistryEntry.runBy) stays queued, and its site
+    // that job's, until it ends: the cancel is that job's. One timed out and still unwinding was asked
+    // to stop then.
+    const runner = this.runnerOf(jobId);
+    if (runner !== null) {
+      const entry = this.running.get(runner);
+      if (entry) entry.ctx.cancelRequested = true;
+      return 'requested';
+    }
     const canceled = this.db.transaction(() => {
       const updated = this.db
         .update(jobs)
@@ -374,6 +383,22 @@ export class JobWorker {
       return 'requested';
     }
     return 'not_cancelable';
+  }
+
+  /** The job, running or still unwinding, that runs this queued one as part of its own (RegistryEntry.runBy). */
+  private runnerOf(jobId: number): number | null {
+    const job = this.db.select({ type: jobs.type, payload: jobs.payload, status: jobs.status }).from(jobs).where(eq(jobs.id, jobId)).get();
+    const entry = job ? getRegistry()[job.type as JobType] : undefined;
+    if (!job || job.status !== 'queued' || !entry?.runBy) return null;
+    let payload: unknown;
+    try {
+      payload = JSON.parse(job.payload);
+    } catch {
+      return null;
+    }
+    const parsed = entry.payloadSchema.safeParse(payload);
+    const runner = parsed.success ? entry.runBy(parsed.data) : null;
+    return runner !== null && (this.running.has(runner) || this.zombieLanes.has(runner)) ? runner : null;
   }
 
   /**

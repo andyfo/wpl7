@@ -518,15 +518,40 @@ describe('recovery', () => {
     expect(refused.error).toContain(`"${second.site.slug}" comes back only with this site, and its job no longer waits for this one: it was canceled, or ran. Nothing was changed.`);
     untouched();
 
-    // Canceled while the other was being built: the cutover finds it gone.
+    // Canceled while the other was being built: the cancel is the recovery's, and the site stays the
+    // recovery's until what it built there is undone - a file save does not get in meanwhile.
     const during = queueTogether(w, s2.id, ...members);
     const start = s2.docker.onStart;
+    const seen: { outcome?: string; hold?: string } = {};
     s2.docker.onStart = (name) => {
       start?.(name);
-      if (name === second.site.containerName) w.worker.cancel(during.waiting.id);
+      if (name !== second.site.containerName || seen.outcome) return;
+      seen.outcome = w.worker.cancel(during.waiting.id);
+      try {
+        w.worker.holdSite(second.site, new Set(['backup.create']))();
+        seen.hold = 'taken';
+      } catch (err) {
+        seen.hold = (err as Error).message;
+      }
     };
     const stopped = await runJob(w, during.leader.id);
-    expect(stopped.error).toBe(`Job #${during.waiting.id} of "${second.site.slug}", which comes back only with "${first.site.slug}", "${second.site.slug}", was canceled meanwhile. Nothing was changed.`);
+    expect(seen).toEqual({ outcome: 'requested', hold: expect.stringContaining(`is busy with job #${during.waiting.id} (site.recover)`) });
+    expect(stopped.status).toBe('canceled');
+    expect(w.db.select().from(jobs).where(eq(jobs.id, during.waiting.id)).get()).toMatchObject({ status: 'canceled', error: null });
+    expect(await logOf(w, during.waiting.id)).toBe(`It comes back only with "${first.site.slug}", in job #${during.leader.id}, which was canceled. Nothing was changed.`);
+    untouched();
+
+    // Canceled as the last of it is built - a stopped site stopped again there: the cutover is not reached.
+    s2.docker.onStart = start;
+    w.db.update(sites).set({ status: 'stopped' }).where(eq(sites.id, second.site.id)).run();
+    const last = queueTogether(w, s2.id, ...members);
+    const stop = s2.docker.stopContainer.bind(s2.docker);
+    s2.docker.stopContainer = async (name: string, grace?: number) => {
+      if (name === second.site.containerName) w.worker.cancel(last.waiting.id);
+      return stop(name, grace);
+    };
+    expect((await runJob(w, last.leader.id)).status).toBe('canceled');
+    expect(await logOf(w, last.leader.id)).toContain('The site was stopped; stopping it again.');
     untouched();
   });
 

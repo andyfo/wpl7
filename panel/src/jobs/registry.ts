@@ -105,6 +105,12 @@ export interface RegistryEntry<TSchema extends z.ZodType = z.ZodType> {
    * held for a change made outside the queue (JobWorker.holdSite), the job waits, as for its own.
    */
   alsoSites?: (payload: z.infer<TSchema>) => number[];
+  /**
+   * The job that runs this one as part of its own, from its payload. While that job runs, a cancel of
+   * this one is a cancel of that one (JobWorker.cancel): canceled alone, its site would look free while
+   * that job still builds it, and undoes it later.
+   */
+  runBy?: (payload: z.infer<TSchema>) => number | null;
 }
 
 const entry = <TSchema extends z.ZodType>(
@@ -114,13 +120,16 @@ const entry = <TSchema extends z.ZodType>(
   onQueuedCancel?: (payload: z.infer<TSchema>, services: CoreServices) => void,
 ): RegistryEntry<TSchema> => ({ payloadSchema, handler, timeoutMs, onQueuedCancel });
 
+/** The longest delay a timer takes (about 24.8 days): Node fires a longer one at once. */
+const MAX_DEADLINE_MS = 2 ** 31 - 1;
+
 /**
  * One job's deadline: its type's, worked out from its payload where the type says how, and 30
- * minutes for a type that sets none.
+ * minutes for a type that sets none, and never more than a timer takes.
  */
 export function jobDeadline(entry: Pick<RegistryEntry, 'timeoutMs'> | undefined, payload: unknown): number {
   const ms = typeof entry?.timeoutMs === 'function' ? entry.timeoutMs(payload) : entry?.timeoutMs;
-  return ms ?? 30 * 60_000;
+  return Math.min(ms ?? 30 * 60_000, MAX_DEADLINE_MS);
 }
 
 /**
@@ -142,6 +151,7 @@ const plusBackup =
 const RECOVER_SITE_MS = 15 * 3600_000;
 const recoverDeadline = (payload: { together?: number[] }): number => RECOVER_SITE_MS * (1 + (payload.together?.length ?? 0));
 const recoveredTogether = (payload: { together?: number[] }): number[] => payload.together ?? [];
+const recoveredBy = (payload: { recoveredBy?: number }): number | null => payload.recoveredBy ?? null;
 
 // Only tests queue it. `stepMs` lets one that just needs a job to have run skip the wait.
 const demoPayload = zod.object({
@@ -211,7 +221,7 @@ const registry: Partial<Record<JobType, RegistryEntry>> = {
   // A build of every PHP version on a small server is minutes each; a pull is less.
   'server.refreshSiteImages': entry(serverRefreshSiteImagesPayload, serverRefreshSiteImages, 90 * 60_000) as RegistryEntry,
   'site.move': entry(siteMovePayload, siteMove, 180 * 60_000) as RegistryEntry,
-  'site.recover': { ...entry(siteRecoverPayload, siteRecover, recoverDeadline), alsoSites: recoveredTogether } as RegistryEntry,
+  'site.recover': { ...entry(siteRecoverPayload, siteRecover, recoverDeadline), alsoSites: recoveredTogether, runBy: recoveredBy } as RegistryEntry,
   'site.recoverHandover': entry(siteRecoverHandoverPayload, siteRecoverHandover) as RegistryEntry,
   'site.moveFinalize': entry(siteMoveFinalizePayload, siteMoveFinalize, 15 * 60_000) as RegistryEntry,
   // A whole day: a big site over a slow old host is hours of requests, in a lane of its own.
