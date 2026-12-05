@@ -454,9 +454,16 @@ export class PluginClient {
     const encoding = this.gzip ? 'gzip' : 'base64';
     const answer = await this.call('bundle', { snapshot_id: snapshotId, ids, max_bytes: maxBytes, encoding });
     const json = answer.json as { files?: Record<string, unknown>[]; next?: number | null };
+    const entries = json.files ?? [];
+    // One entry at most for each id, as both plugins answer, checked before anything is unpacked:
+    // a small file unpacked keeps zlib's whole 16 KiB buffer, so many tiny files would hold
+    // gigabytes while the bytes counted below stay small.
+    if (entries.length > ids.length) {
+      throw new PluginSourceError(`The bundle answered for ${entries.length} files when ${ids.length} were asked for.`, true, 'mangled');
+    }
     const files: BundleFile[] = [];
     let unpacked = 0;
-    for (const f of json.files ?? []) {
+    for (const f of entries) {
       const id = Number(f.id);
       if (typeof f.error === 'string') {
         files.push({ id, error: f.error });
@@ -464,8 +471,7 @@ export class PluginClient {
       }
       const raw = Buffer.from(String(f.data ?? ''), 'base64');
       const data = encoding === 'gzip' ? gunzipAtMost(raw, BUNDLE_FILE_MAX, `A file of the bundle (#${id})`) : raw;
-      // Each file under its cap, and still no more in all than an answer may be: a site that
-      // answers with more files than were asked for gets no further.
+      // Each file under its cap, and still no more in all than an answer may be.
       unpacked += data.length;
       if (unpacked > ANSWER_MAX) throw new PluginSourceError(`The files of the bundle unpack to more than ${formatBytes(ANSWER_MAX)} in all.`, true, 'mangled');
       const sum = String(f.sha256 ?? '');

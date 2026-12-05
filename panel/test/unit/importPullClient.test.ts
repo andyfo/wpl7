@@ -259,14 +259,23 @@ describe('gzip from the old site', () => {
     }
   });
 
-  it('refuses a bundle of more files than were asked for, once they unpack past 64 MiB in all', async () => {
-    const mib = gzipOfZeros(MIB).toString('base64');
-    const sum = crypto.createHash('sha256').update(Buffer.alloc(MIB)).digest('hex');
-    // Each file within its own 1 MiB.
-    const files = Array.from({ length: 65 }, (_, i) => ({ id: i + 1, size: MIB, mtime: 1_700_000_000, sha256: sum, data: mib }));
+  it('refuses a bundle that answers for more files than were asked for, before unpacking any', async () => {
+    // Not gzip at all: unpacked first, the first entry would fail on that instead.
+    const files = Array.from({ length: 4 }, (_, i) => ({ id: i + 1, size: 1, mtime: 1_700_000_000, sha256: '0'.repeat(64), data: Buffer.from('not gzip').toString('base64') }));
     const { client } = clientOf(async (req) => (req.url.pathname.endsWith('/ping') ? plugin(200, PING) : plugin(200, { files, next: null })));
     await client.ping();
     const { err } = await failure(() => client.bundle('a1b2c3', [1, 2, 3], 65536));
+    expect(err).toMatchObject({ code: 'mangled', fatal: true, message: 'The bundle answered for 4 files when 3 were asked for.' });
+  });
+
+  it('refuses a bundle whose files unpack past 64 MiB in all, each within its own 1 MiB', async () => {
+    const mib = gzipOfZeros(MIB).toString('base64');
+    const sum = crypto.createHash('sha256').update(Buffer.alloc(MIB)).digest('hex');
+    const ids = Array.from({ length: 65 }, (_, i) => i + 1);
+    const files = ids.map((id) => ({ id, size: MIB, mtime: 1_700_000_000, sha256: sum, data: mib }));
+    const { client } = clientOf(async (req) => (req.url.pathname.endsWith('/ping') ? plugin(200, PING) : plugin(200, { files, next: null })));
+    await client.ping();
+    const { err } = await failure(() => client.bundle('a1b2c3', ids, 65536));
     expect(err).toMatchObject({ code: 'mangled', fatal: true, message: 'The files of the bundle unpack to more than 64.0 MiB in all.' });
   });
 

@@ -434,7 +434,8 @@ reads one byte more than the cap, so such a file is never sent cut short as if w
 file whose size or mtime differs from its listing, and the panel uses what it got. A file that
 changes while it is read is read once more; if it changes again, the last read is returned and
 described. `error` is one of `missing`, `unreadable`, `too_large`, `excluded`, `not_a_file`, as for
-`range`. `next` is the first id not answered for, or null when all were.
+`range`. `next` is the first id not answered for, or null when all were. An answer has one entry at
+most for each id asked; the panel refuses one with more entries than `ids`.
 
 ### tables
 
