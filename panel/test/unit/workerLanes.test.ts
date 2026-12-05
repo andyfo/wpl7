@@ -162,6 +162,15 @@ describe('job deadlines', () => {
     }
   });
 
+  it('gives a recovery the time of one site for each site it brings back', () => {
+    const hours = (payload: Record<string, unknown>) => jobDeadline(getRegistry()['site.recover'], payload) / 3600_000;
+    expect(hours({})).toBe(15);
+    expect(hours({ together: [] })).toBe(15);
+    expect(hours({ together: [7, 8] })).toBe(45);
+    // No longer than a timer takes: past that, Node fires it at once, and the job would time out as it starts.
+    expect(jobDeadline(getRegistry()['site.recover'], { together: Array.from({ length: 40 }, (_, i) => i) })).toBe(2 ** 31 - 1);
+  });
+
   it("holds each job to the deadline its own payload gives", async () => {
     const registry = getRegistry();
     const original = registry.demo!;

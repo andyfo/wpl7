@@ -18,6 +18,7 @@ import {
 import type { Config } from '../config.js';
 import type { BackupType, SiteApp } from '../../shared/schemas.js';
 import { backupRootProblem } from '../../shared/backupRoot.js';
+import { extraDbNameSchema } from '../../shared/databases.js';
 import { conflict } from '../lib/errors.js';
 import { safeJoin } from '../lib/slug.js';
 import { shellQuote } from '../servers/sshExec.js';
@@ -63,7 +64,7 @@ const FETCHED_STAYS_MS = 7 * DAY_MS;
 export const LOOK_HOLD_MS = 7 * DAY_MS;
 
 /** Job types that read or write a site's backup files while they run. */
-const BACKUP_USING_JOB_TYPES = ['backup.create', 'backup.restore', 'site.move', 'site.delete', 'site.importFinish', 'site.importRefresh'] as const;
+const BACKUP_USING_JOB_TYPES = ['backup.create', 'backup.restore', 'site.move', 'site.delete', 'site.importFinish', 'site.importRefresh', 'site.recover'] as const;
 /** Job types that read or write ONE backup's files, outside the site's job lane. */
 const COPY_JOB_TYPES = ['backup.offsite', 'backup.fetch'] as const;
 
@@ -135,7 +136,10 @@ export const extraDbFile = (name: string) => `${EXTRA_DB_DIR}/${name}.sql.gz`;
 /** The other databases a backup's manifest lists; none for one from before sites had any. */
 export function manifestDatabases(manifest: { databases?: unknown } | null): string[] {
   const list = manifest?.databases;
-  return Array.isArray(list) ? list.filter((n): n is string => typeof n === 'string' && /^[a-z0-9_]{1,64}$/.test(n)) : [];
+  // Only names a site's other database can have, never the site's own (wp_) nor MariaDB's: a
+  // restore makes each one and grants it to the site's user, and whoever can write a backup's
+  // files can write its manifest.
+  return Array.isArray(list) ? list.filter((n): n is string => extraDbNameSchema.safeParse(n).success) : [];
 }
 
 export const tsStamp = (d: Date) =>
@@ -144,6 +148,17 @@ export const tsStamp = (d: Date) =>
     .replace(/[-:]/g, '')
     .replace('T', '-')
     .slice(0, 15); // YYYYMMDD-HHMMSS (UTC)
+
+/**
+ * When a folder was set aside: the tsStamp at the end of its name. A rename keeps a folder's own
+ * mtime, so a site folder untouched for a week would read as a week old the moment it was set
+ * aside. The mtime stands in for a name without a stamp.
+ */
+async function setAsideAt(h: ServerHandle, full: string, name: string): Promise<number> {
+  const m = /(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})$/.exec(name);
+  if (m) return Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6]));
+  return (await h.files.stat(full))?.mtimeMs ?? Date.now();
+}
 
 
 /** What a backup's site ran: one from before PHP sites names nothing, and is a WordPress site's. */
@@ -349,7 +364,8 @@ export class BackupService {
       // Only a note for a restore: not knowing it is no reason to fail the backup.
       const container = app ? null : await h.docker.containerStack(site.containerName).catch(() => null);
       const manifest = {
-        format: 1,
+        // 2: with `site`, what a deleted site is made again from (services/recovery.ts).
+        format: 2,
         slug: site.slug,
         title: site.title,
         type,
@@ -376,6 +392,30 @@ export class BackupService {
          * archive are what the site ran with. None from before there was a choice, or with no container.
          */
         stack: container?.stack ?? null,
+        /**
+         * The site's own settings beyond the ones above, so a deleted site comes back as it was
+         * (services/recovery.ts siteRowFromManifest). Nothing secret: no password of any kind.
+         */
+        site: {
+          isLive: site.isLive === 1,
+          keepDevAlias: site.keepDevAlias === 1,
+          wpAdminUser: site.wpAdminUser,
+          wpAdminEmail: site.wpAdminEmail,
+          pageCache: site.pageCache,
+          objectCache: site.objectCache === 1,
+          cacheRules: site.cacheRules,
+          cpuLimit: site.cpuLimit,
+          memoryLimitMb: site.memoryLimitMb,
+          pidsLimit: site.pidsLimit,
+          backupsEnabled: site.backupsEnabled === 1,
+          offsiteEnabled: site.offsiteEnabled === 1,
+          backupKeepDays: site.backupKeepDays,
+          backupBeforeUpdates: site.backupBeforeUpdates,
+          backupCron: site.backupCron,
+          backupRetention: site.backupRetention,
+          remoteBackupRetention: site.remoteBackupRetention,
+          remoteBackupKeepDays: site.remoteBackupKeepDays,
+        },
         /**
          * A container app's image, which a restore puts back (handlers/backups.ts), and the mounts in
          * this archive. Never a secret: no registry token, no environment value. The reference is the
@@ -516,6 +556,24 @@ export class BackupService {
       return check.exitCode === 0 ? true : check.exitCode === 1 ? false : null;
     } catch {
       return null; // a read failed, or its server did not answer: asked again later
+    }
+  }
+
+  /**
+   * Whether this backup's folder is gone from its server: not there, or holding neither its
+   * manifest.json nor its sha256sums, as Docker leaves a folder that was missing where something
+   * mounted it. A reinstalled disk, or a panel installed from its snapshot. Null when that could not be
+   * told, a backup root that is not there at all among it: an unmounted disk is no lost one.
+   */
+  async folderGone(backup: BackupRow): Promise<boolean | null> {
+    try {
+      const h = this.handleForBackup(backup);
+      if (!(await h.files.exists(this.rootOf(backup)))) return null;
+      const dir = this.backupDir(backup);
+      if (!(await h.files.exists(dir))) return true;
+      return !(await h.files.exists(path.join(dir, 'manifest.json'))) && !(await h.files.exists(path.join(dir, 'sha256sums')));
+    } catch {
+      return null;
     }
   }
 
@@ -1079,7 +1137,8 @@ export class BackupService {
     const fetches = this.db
       .select({ payload: jobs.payload })
       .from(jobs)
-      .where(and(eq(jobs.type, 'backup.fetch'), eq(jobs.status, 'succeeded'), gte(jobs.finishedAt, Date.now() - FETCHED_STAYS_MS)))
+      // A recovery fetches the backup it comes back from too, and somebody may want it again soon.
+      .where(and(inArray(jobs.type, ['backup.fetch', 'site.recover']), eq(jobs.status, 'succeeded'), gte(jobs.finishedAt, Date.now() - FETCHED_STAYS_MS)))
       .all();
     return fetches.some((job) => {
       try {
@@ -1250,7 +1309,97 @@ export class BackupService {
     this.db.delete(backups).where(eq(backups.id, row.id)).run();
   }
 
-  /** GC wordpress.pre-restore-* (and a container app's app.pre-restore-*) safety copies older than 24h, on every reachable server. */
+  /**
+   * Bring `files_present` in line with what is on the server's disk, for the backups that have a
+   * complete offsite copy. One whose folder is gone - a reinstalled server, a panel database
+   * restored onto a new machine - reads as remote only, so Fetch back offers its copy. One at 0
+   * whose folder is back, with its `sha256sums` and `manifest.json`, reads as present again.
+   *
+   * A backup with no copy is never flipped: retention drops a row at 0 that has no copy
+   * (OffsiteService.dropEmptyBackups), and an empty mount point looks exactly like a lost disk.
+   * Rows under a backup root that is not there at all are left alone too. Either way it is in
+   * `missing`, with every other backup listed as present whose folder is not there: a recovery
+   * can't take its files from this server. A folder without its `sha256sums` is not there either:
+   * Docker makes an empty one where something mounts a folder that is missing. A site folder that
+   * can't be listed says nothing about the backups in it. Throws only when the server can't be
+   * asked. `slugs` narrows it to those sites'.
+   */
+  async checkFiles(serverId: number, opts: { slugs?: string[] } = {}): Promise<{ gone: number; back: number; missing: Set<number> }> {
+    const h = this.servers.handleFor(serverId);
+    const missing = new Set<number>();
+    if (opts.slugs?.length === 0) return { gone: 0, back: 0, missing };
+    const rows = this.db
+      .select()
+      .from(backups)
+      .where(
+        and(
+          eq(backups.serverId, serverId),
+          eq(backups.status, 'complete'),
+          ...(opts.slugs ? [inArray(backups.siteSlug, opts.slugs)] : []),
+        ),
+      )
+      .all();
+    if (rows.length === 0) return { gone: 0, back: 0, missing };
+    const copied = new Set(
+      this.db
+        .select({ backupId: backupCopies.backupId })
+        .from(backupCopies)
+        .where(and(inArray(backupCopies.backupId, rows.map((r) => r.id)), eq(backupCopies.status, 'complete')))
+        .all()
+        .map((c) => c.backupId),
+    );
+    const roots = new Map<string, boolean>();
+    // One listing per site folder rather than one question per backup: over SSH each is a round trip.
+    // tree answers nothing for a folder that is not there; null here is one it could not list.
+    const listings = new Map<string, Set<string> | null>();
+    const listed = async (folder: string): Promise<Set<string> | null> => {
+      if (!listings.has(folder)) listings.set(folder, await h.files.tree(folder).then((t) => new Set(t.files.keys()), () => null));
+      return listings.get(folder)!;
+    };
+    let gone = 0;
+    let back = 0;
+    for (const row of rows) {
+      const copy = copied.has(row.id);
+      if (!copy && row.filesPresent !== 1) continue;
+      const root = this.rootOf(row);
+      let rootThere = roots.get(root);
+      if (rootThere === undefined) {
+        rootThere = await h.files.exists(root);
+        roots.set(root, rootThere);
+      }
+      if (!rootThere) {
+        if (row.filesPresent === 1) missing.add(row.id);
+        continue;
+      }
+      const listing = await listed(path.dirname(row.path));
+      if (listing === null) continue;
+      const base = path.basename(row.path);
+      const there = listing.has(`${base}/sha256sums`);
+      if (row.filesPresent === 1) {
+        if (there) continue;
+        missing.add(row.id);
+        if (!copy) continue;
+        gone += this.db
+          .update(backups)
+          .set({ filesPresent: 0 })
+          .where(and(eq(backups.id, row.id), eq(backups.filesPresent, 1)))
+          .run().changes;
+      } else {
+        if (!there || !listing.has(`${base}/manifest.json`)) continue;
+        back += this.db
+          .update(backups)
+          .set({ filesPresent: 1 })
+          .where(and(eq(backups.id, row.id), eq(backups.filesPresent, 0)))
+          .run().changes;
+      }
+    }
+    return { gone, back, missing };
+  }
+
+  /**
+   * GC wordpress.pre-restore-* (and a container app's app.pre-restore-*) safety copies older than 24h, on every reachable
+   * server, and the `<slug>.pre-recover-*` folders a recovery left.
+   */
   async gcSafetyCopies(): Promise<void> {
     const cutoff = Date.now() - 24 * 3600_000;
     for (const server of this.servers.listRows()) {
@@ -1262,13 +1411,22 @@ export class BackupService {
       }
       const slugs = await h.files.readdir(this.config.paths.sites).catch(() => [] as string[]);
       for (const slug of slugs) {
+        // What a recovery set aside and did not get to tidy (jobs/handlers/recover.ts): a folder of its own.
+        if (/\.pre-recover-\d{8}-\d{6}$/.test(slug)) {
+          const full = safeJoin(this.config.paths.sites, slug);
+          try {
+            if ((await setAsideAt(h, full, slug)) < cutoff) await h.files.rm(full);
+          } catch {
+            /* ignore */
+          }
+          continue;
+        }
         const entries = await h.files.readdir(path.join(this.config.paths.sites, slug)).catch(() => [] as string[]);
         for (const entry of entries) {
           if (!entry.startsWith('wordpress.pre-restore-') && !entry.startsWith('app.pre-restore-')) continue;
           const full = safeJoin(this.config.paths.sites, slug, entry);
           try {
-            const stat = await h.files.stat(full);
-            if (stat && stat.mtimeMs < cutoff) await h.files.rm(full);
+            if ((await setAsideAt(h, full, entry)) < cutoff) await h.files.rm(full);
           } catch {
             /* ignore */
           }

@@ -585,15 +585,23 @@ export class OffsiteService {
     return created;
   }
 
-  /** Backups with a pending copy (or a failed one whose retry is due) and no job running. */
+  /**
+   * Backups with a pending copy (or a failed one whose retry is due) and no job running. Only copies at
+   * a destination that is switched on count: the uploader passes the others by (uploadBackup), so a job
+   * for one would take a place under the per-server cap every tick and copy nothing.
+   */
   private enqueueDue(doomed: ReadonlyMap<number, unknown>): number {
     if (!this.worker) return 0;
     const now = Date.now();
     const due = this.db
       .select({ backupId: backupCopies.backupId })
       .from(backupCopies)
+      .innerJoin(backupDestinations, eq(backupDestinations.id, backupCopies.destinationId))
       .where(
-        sql`${backupCopies.status} = 'pending' OR (${backupCopies.status} = 'failed' AND ${backupCopies.nextAttemptAt} IS NOT NULL AND ${backupCopies.nextAttemptAt} <= ${now})`,
+        and(
+          eq(backupDestinations.enabled, 1),
+          sql`(${backupCopies.status} = 'pending' OR (${backupCopies.status} = 'failed' AND ${backupCopies.nextAttemptAt} IS NOT NULL AND ${backupCopies.nextAttemptAt} <= ${now}))`,
+        ),
       )
       .all();
     const backupIds = [...new Set(due.map((r) => r.backupId))];
@@ -611,7 +619,8 @@ export class OffsiteService {
     let enqueued = 0;
     for (const backup of rows) {
       if (active.has(backup.id) || doomed.has(backup.id)) continue;
-      if (backup.filesPresent === 0) continue; // nothing left locally to upload
+      // One whose files are gone - kept only offsite since a copy of it was complete - still has this
+      // copy to settle, from what its destination holds (uploadOne): no file of it is sent.
       const server = this.servers.rowById(backup.serverId);
       if (!server || server.status === 'unreachable') continue; // next tick
       const count = perServer.get(backup.serverId) ?? 0;
@@ -708,10 +717,7 @@ export class OffsiteService {
         ctx.warn(`Backup #${backupId} was deleted while copying; stopping.`);
         break;
       }
-      if (backup.filesPresent === 0) {
-        ctx.warn(`Backup #${backupId} no longer has local files; nothing to upload.`);
-        break;
-      }
+      // One whose files left the server meanwhile is settled from what its destination holds (uploadOne).
       const dest = this.db.select().from(backupDestinations).where(eq(backupDestinations.id, copy.destinationId)).get();
       if (!dest || dest.enabled === 0) continue;
 
@@ -739,6 +745,79 @@ export class OffsiteService {
     return { ok, failed, retrying, listed, verified };
   }
 
+  /**
+   * A copy whose backup's folder is gone from its server: a panel installed from its snapshot meets
+   * the night's uploads this way, as the old panel may have finished them after the snapshot was taken.
+   * Complete when what is at the copy's path is this backup's and passes Fetch back's checks on its own
+   * (remoteFetchable); BackupService.checkFiles then reads the backup as kept there only, once every
+   * copy of it is settled. Given up on when it is not whole there; asked again later when that could
+   * not be told.
+   */
+  private async settleFromDestination(
+    backup: BackupRow,
+    dest: BackupDestinationRow,
+    copy: BackupCopyRow,
+    names: string[] | null,
+    ctx: CopyLog,
+  ): Promise<false> {
+    const handle = this.servers.handleFor(backup.serverId);
+    const gone = `Backup #${backup.id}'s files are not on "${handle.name}" any more`;
+    if (names === null) throw new Error(`${gone}, and what is at "${dest.name}" could not be listed: it is asked again later`);
+    if (!names.includes('manifest.json') || !names.includes('sha256sums')) {
+      throw new NeedsLook(`${gone}, and "${dest.name}" has no whole copy of it: none can be made now.`, true);
+    }
+    // Its manifest.json names the site and the kind of backup: another backup at this path is not this one.
+    const remote = this.remoteFor(dest, backup, copy.remotePath);
+    let named: { slug?: unknown; type?: unknown } | null = null;
+    try {
+      const res = await this.rclone(handle, dest, ['cat', `${remote.target}/manifest.json`], {
+        timeoutMs: 10 * 60_000,
+        what: `manifest.json at ${dest.name}`,
+        tolerateFailure: true,
+      });
+      if (res.exitCode === 0) named = JSON.parse(res.stdout) as { slug?: unknown; type?: unknown };
+    } catch {
+      named = null;
+    }
+    if (named === null) throw new Error(`${gone}, and the manifest.json at "${dest.name}" could not be read: it is asked again later`);
+    // Another backup of the same site and kind at this path is not this one either: its size, which
+    // the panel noted when it made the backup, tells them apart (a panel snapshot's is its database's).
+    let size: number | null = null;
+    if (named.slug === backup.siteSlug && named.type === backup.type && backup.sizeBytes) {
+      try {
+        const target = backup.type === 'panel' ? `${remote.target}/panel.db.gz` : remote.target;
+        const res = await this.rclone(handle, dest, ['size', target, '--json'], { timeoutMs: 10 * 60_000, what: `size at ${dest.name}`, tolerateFailure: true });
+        const bytes = res.exitCode === 0 ? (JSON.parse(res.stdout.trim()) as { bytes?: unknown }).bytes : null;
+        if (typeof bytes === 'number') size = bytes;
+      } catch {
+        size = null;
+      }
+      if (size === null) throw new Error(`${gone}, and the size of the copy at "${dest.name}" could not be read: it is asked again later`);
+    }
+    if (named.slug !== backup.siteSlug || named.type !== backup.type || !backup.sizeBytes || size !== backup.sizeBytes) {
+      // Not taken as this copy: nothing at that path may ever be purged as this backup's (purgeCopies).
+      this.db.update(backupCopies).set({ startedAt: null, completedAt: null }).where(eq(backupCopies.id, copy.id)).run();
+      const why = !backup.sizeBytes
+        ? 'the panel has no size noted for the backup to tell it is its own'
+        : named.slug !== backup.siteSlug || named.type !== backup.type
+          ? 'its manifest.json names another backup'
+          : `it holds ${size} bytes, and the backup ${backup.sizeBytes}`;
+      throw new NeedsLook(`${gone}, and what is at its copy's path at "${dest.name}" is not taken as its copy: ${why}. Look at ${copy.remotePath} there by hand.`);
+    }
+    const usable = await this.remoteFetchable(backup, dest, copy.remotePath, ctx);
+    if (usable === null) throw new Error(`${gone}. ${unsettledMessage(dest, 'whether Fetch back could use the copy there')}: it is asked again later`);
+    if (!usable) throw new NeedsLook(`${gone}, and its copy at "${dest.name}" is not whole - a file is missing there, or does not match its sha256sums -: none can be made now.`, true);
+    const now = Date.now();
+    this.db
+      .update(backupCopies)
+      .set({ status: 'complete', startedAt: copy.startedAt ?? now, completedAt: now, error: null, nextAttemptAt: null })
+      .where(eq(backupCopies.id, copy.id))
+      .run();
+    this.db.update(backupDestinations).set({ lastSuccessAt: now, lastError: null }).where(eq(backupDestinations.id, dest.id)).run();
+    ctx.info(`${gone}, and its copy at "${dest.name}" is whole: it is complete there.`);
+    return false;
+  }
+
   /** Upload one copy and compare it; true when compared as strictly as removing the files asks (verifyCopy). */
   private async uploadOne(
     backup: BackupRow,
@@ -764,6 +843,9 @@ export class OffsiteService {
     // back where rclone has no checksum: rclone skips an object of the right size - and time, where it
     // keeps one - as done. manifest.json, which nothing vouches for, is sent only where it is missing.
     const names = await this.listAt(handle, dest, remote.target);
+    // Nothing here to send, and nothing to compare with: what is at the copy's path settles it. A
+    // backup kept only offsite already is never read here, whatever its folder holds now.
+    if (backup.filesPresent === 0 || (await this.backup.folderGone(backup)) === true) return this.settleFromDestination(backup, dest, copy, names, ctx);
     const there =
       copy.startedAt !== null || copy.completedAt !== null || repairMarkerOf(copy) !== null || names === null || names.length > 0;
     if (there) {
@@ -964,9 +1046,15 @@ export class OffsiteService {
    *
    * Fetching onto the site's *current* server is what quietly lifts the cross-server
    * restore limitation: a backup taken before a move can be brought to where the site
-   * lives now, and the ordinary restore then works.
+   * lives now, and the ordinary restore then works. A recovery names the server instead
+   * (`targetServerId`): the site's own may be the one that is gone.
    */
-  async fetchBackup(backupId: number, destinationId: number, ctx: CopyLog = silentLog): Promise<BackupRow> {
+  async fetchBackup(
+    backupId: number,
+    destinationId: number,
+    ctx: CopyLog = silentLog,
+    opts: { targetServerId?: number } = {},
+  ): Promise<BackupRow> {
     const backup = this.db.select().from(backups).where(eq(backups.id, backupId)).get();
     if (!backup) throw notFound(`Backup #${backupId} not found`);
     const dest = this.byId(destinationId);
@@ -981,7 +1069,7 @@ export class OffsiteService {
 
     // Prefer the site's current server; fall back to the one the row remembers.
     const site = this.db.select().from(sites).where(eq(sites.slug, backup.siteSlug)).get();
-    const targetServerId = site?.serverId ?? backup.serverId;
+    const targetServerId = opts.targetServerId ?? site?.serverId ?? backup.serverId;
     const handle = this.servers.handleFor(targetServerId);
     // Download into a staging directory and swap it in only once the checksums agree: a
     // half-finished fetch must not be mistaken for a backup, and re-fetching one that is

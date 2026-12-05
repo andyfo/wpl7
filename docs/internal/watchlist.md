@@ -90,6 +90,8 @@ for a reason; remove one once there is nothing left to watch.
 | [rclone: its words for a failed connection, as the connection test reads them](#rclone-its-words-for-a-failed-connection-as-the-connection-test-reads-them) | Low | 2026-12-01 08:48 UTC | rclone 1.71.2: every message the test explains is worded as expected; `lsd` exits 3 for a missing directory or bucket; the engine test passes |
 | [Vitest: a stopped run and the global setup's teardown](#vitest-a-stopped-run-and-the-global-setups-teardown) | Low | 2026-11-26 13:47 UTC | 5.0.3 and 5.1.2, the latest: Ctrl-C and SIGTERM end `vitest run` with `process.exit()`, which skips the teardown; the `exit` hook deletes the run's temp folder |
 | [rclone: which destinations keep checksums, as a backup leaving the server relies on it](#rclone-which-destinations-keep-checksums-as-a-backup-leaving-the-server-relies-on-it) | Medium | 2026-11-29 20:16 UTC | rclone 1.76.0's docs: FTP keeps none; WebDAV keeps SHA1 and MD5 for Fastmail, ownCloud and Nextcloud only. In 1.71.0 and 1.76.0, `check` sums up "%d hashes could not be checked" and exits 0 for them |
+| [rclone: what install.sh --restore reads from it](#rclone-what-installsh---restore-reads-from-it) | Medium | 2026-11-21 10:15 UTC | `rclone/rclone:1.71` (v1.71.2): `lsf -R --files-only` lists the snapshots, exit 3 is a missing folder, crypt reads back with the pair; the engine test passes |
+| [Docker Compose: a quoted value in deploy/.env](#docker-compose-a-quoted-value-in-deployenv) | Medium | 2026-11-21 20:15 UTC | Compose v5.8.0, the newest, and v2.35.1: all 30 test values reach a container as `wpl7_env_set` was given them; the engine test passes |
 
 ## Traefik: an idle visitor's rate limit refills
 
@@ -2145,3 +2147,52 @@ for a reason; remove one once there is nothing left to watch.
   listing that answers otherwise only costs work: `listAt` then says something is there. If
   `hashsum` starts refusing a malformed line itself, the notice check can go; if its answers change,
   `remoteFetchable` reads a damaged copy as one it could not check, and keeps the files on the server.
+
+## rclone: what install.sh --restore reads from it
+
+- **Priority:** Medium
+- **Last checked:** 2026-11-21 10:15 UTC. The pinned `rclone/rclone:1.71` is rclone v1.71.2.
+  `test/engine/snapshotRestore.test.ts` passes, 2 of 2, on a local folder remote in the clear and
+  through crypt.
+- **What we rely on:** `install.sh --restore` finds the panel's newest snapshot at a backup
+  destination with the panel's own rclone image (`panel/src/cli/snapshotRestore.ts`). Three
+  behaviours carry it:
+  - `rclone lsf -R --files-only --max-depth 2` on `<prefix>/panel` prints one relative path per
+    line, `<timestamp>/<file>`, which `snapshotsIn` reads.
+  - Exit code 3 means the folder is not there, and only that: the restore then says there is no
+    snapshot. Every run's output says "not found" in the config notice, so the words are no test.
+  - A crypt remote with the destination's passphrase and salt lists and copies the clear names;
+    without them it finds nothing, which the restore reports as "check the passphrase".
+- **The problem:** a change to any of the three would show as a restore that fails, or that finds
+  no snapshot where one is. Nothing else in the panel uses `lsf`.
+- **Check:** with Docker running, in `panel/`:
+  `WPL7_ENGINE_TESTS=1 npx vitest run test/engine/snapshotRestore.test.ts`. Read the rclone
+  changelog since the pinned version for `lsf` output and exit codes.
+- **When it changes:** adjust `snapshotsIn` or `RCLONE_DIRECTORY_NOT_FOUND`, and the engine test,
+  before moving `rcloneImage` in `panel/src/config.ts`.
+
+## Docker Compose: a quoted value in deploy/.env
+
+- **Priority:** Medium
+- **Last checked:** 2026-11-21 20:15 UTC. Docker Compose v5.8.0, the newest release (2026-11-17),
+  and v2.35.1: `test/engine/envFile.test.ts` passes, all 30 values reaching a container as given.
+  v5.8.0 was its release binary for macOS, checked against its `.sha256`.
+- **What we rely on:** every service in `deploy/docker-compose.yml` takes its settings from
+  `deploy/.env` through Compose, which reads the file by rules of its own. A value written plain has
+  `$` expanded and ` #…` cut off as a comment, and loses its quotes; one in double quotes reads
+  `\\` as `\`, `\"` as `"` and `$$` as `$`, and keeps the rest as it is, `#`, `'` and spaces
+  included. `wpl7_env_set` (`provision/lib.sh`) writes a value Compose would change in double quotes
+  with those escapes, and `wpl7_env_get` reads it back the same way. A value of characters Compose
+  leaves alone is written plain, so the scripts that grep the file read it as before.
+- **The problem:** a change to how Compose reads a double-quoted value would change the values on
+  their way into the containers: the smarthost login, the admin password of a first boot, a DNS
+  provider's token, the values `install.sh --restore` brings back. It would show as a login that
+  fails.
+- **Check:** with Docker running, in `panel/`:
+  `WPL7_ENGINE_TESTS=1 npx vitest run test/engine/envFile.test.ts`, once with the installed Compose
+  and once with the newest release's binary from `github.com/docker/compose/releases`, checked
+  against its `.sha256`, in `WPL7_ENGINE_COMPOSE`. Read the release notes since the last check for
+  `.env`, dotenv and interpolation. The `Env file` workflow runs the test with the runner's Compose
+  whenever `provision/lib.sh` changes.
+- **When it changes:** adjust `wpl7_env_quote` and `wpl7_env_get` in `provision/lib.sh`, and the
+  values in the engine test and in `test/unit/restoreScripts.test.ts`.
