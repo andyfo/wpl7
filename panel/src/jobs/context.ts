@@ -48,17 +48,23 @@ export class JobContext<TPayload = unknown> {
 
   /** Run compensations newest-first. Returns true when every one succeeded. */
   async runCompensations(): Promise<boolean> {
-    let allClean = true;
+    return (await this.undo()).length === 0;
+  }
+
+  /** Run compensations newest-first: the steps that failed, each with why, so what is left can be named. */
+  async undo(): Promise<{ name: string; error: string }[]> {
+    const failed: { name: string; error: string }[] = [];
     for (const comp of [...this.compensations].reverse()) {
       try {
         this.info(`Rolling back: ${comp.name}`);
         await comp.fn();
       } catch (err) {
-        allClean = false;
-        this.error(`Rollback step "${comp.name}" failed: ${err instanceof Error ? err.message : String(err)}`);
+        const error = err instanceof Error ? err.message : String(err);
+        failed.push({ name: comp.name, error });
+        this.error(`Rollback step "${comp.name}" failed: ${error}`);
       }
     }
-    return allClean;
+    return failed;
   }
 
   clearCompensations(): void {

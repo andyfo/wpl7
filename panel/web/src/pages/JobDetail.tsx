@@ -73,6 +73,8 @@ export function JobDetail() {
 
   const stopping = job.status === 'running' && (job.cancelRequested || stopRequested);
   const cancelable = (job.status === 'queued' || job.status === 'running') && !stopping;
+  // Jobs that run together, as the sites of one recovery do, are canceled together: that is asked first.
+  const together = job.cancelsWith ?? [];
   const readOnly = meta.data?.maintenance ? 'The panel is read-only while it updates' : undefined;
   const firstError = firstErrorSeq(logs);
   const info = jobInfo(job.type);
@@ -122,7 +124,7 @@ export function JobDetail() {
               variant="secondary"
               disabled={cancelBusy || !!readOnly}
               title={readOnly}
-              onClick={() => (job.status === 'queued' ? cancelQueued() : setConfirmCancel(true))}
+              onClick={() => (job.status === 'queued' && together.length === 0 ? cancelQueued() : setConfirmCancel(true))}
             >
               {cancelBusy ? 'Canceling…' : 'Cancel job'}
             </Button>
@@ -177,6 +179,11 @@ export function JobDetail() {
                   <Link to={`/servers/${job.serverId}`} className="hover:underline">
                     {serverName(job.serverId)}
                   </Link>
+                </Detail>
+              )}
+              {together.length > 0 && (
+                <Detail label="Runs together with">
+                  <JobLinks jobs={together} />
                 </Detail>
               )}
               <Detail label="Triggered by">
@@ -239,19 +246,43 @@ export function JobDetail() {
       {confirmCancel && (
         <ActionDialog
           title={`Cancel “${jobLabel(job.type)}”`}
-          submitLabel="Cancel the job"
+          submitLabel={together.length === 0 ? 'Cancel the job' : together.length === 1 ? 'Cancel both' : 'Cancel them all'}
           danger
           disabled={!!readOnly}
           disabledReason={readOnly}
           onClose={() => setConfirmCancel(false)}
           onSubmit={cancel}
         >
+          {together.length > 0 && (
+            <p className="text-neutral-700">
+              It runs together with <JobLinks jobs={together} />: canceling it cancels {together.length === 1 ? 'that one' : 'them'} too.
+            </p>
+          )}
           <p className="text-neutral-700">
-            It is running. It stops at the next safe step; what it already did is not rolled back.
+            {job.status === 'running'
+              ? 'It is running. It stops at the next safe step; what it already did is not rolled back.'
+              : 'None of them has started.'}
           </p>
         </ActionDialog>
       )}
     </div>
+  );
+}
+
+/** Other jobs, each a link to its page: `job #13 (cafe)`. */
+function JobLinks({ jobs }: { jobs: { id: number; siteSlug: string | null }[] }) {
+  return (
+    <>
+      {jobs.map((other, i) => (
+        <span key={other.id}>
+          {i > 0 && (i === jobs.length - 1 ? ' and ' : ', ')}
+          <Link to={`/jobs/${other.id}`} className="font-medium hover:underline">
+            job #{other.id}
+            {other.siteSlug ? ` (${other.siteSlug})` : ''}
+          </Link>
+        </span>
+      ))}
+    </>
   );
 }
 

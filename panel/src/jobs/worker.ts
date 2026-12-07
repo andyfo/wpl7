@@ -336,9 +336,18 @@ export class JobWorker {
     }
   }
 
-  /** A running job that was asked to stop and has not reached its next checkpoint yet. */
+  /**
+   * A running job that was asked to stop and has not reached its next checkpoint yet. One that
+   * another job runs as part of its own (RegistryEntry.runBy) stops with it: asked when that one was.
+   */
   cancelRequested(jobId: number): boolean {
-    return this.running.get(jobId)?.ctx.cancelRequested === true;
+    const own = this.running.get(jobId);
+    if (own) return own.ctx.cancelRequested;
+    if (this.running.size === 0 && this.zombieLanes.size === 0) return false;
+    const runner = this.runnerOf(jobId);
+    if (runner === null) return false;
+    // One still unwinding past its deadline was asked to stop then.
+    return this.running.get(runner)?.ctx.cancelRequested ?? true;
   }
 
   /**
@@ -348,35 +357,29 @@ export class JobWorker {
    * that queued it may already have reserved state (a `provisioning` site row, a
    * `provisioning` server row). Registry entries undo that via `onQueuedCancel`, in the same
    * transaction as the status flip.
+   *
+   * Jobs that run together (RegistryEntry.runBy) are canceled together: one that a running job runs
+   * as part of its own is that job's to stop, and its site stays that job's until it has; while none
+   * of them has started, every one of them is canceled at once (cancelsWith).
    */
   cancel(jobId: number): 'canceled' | 'requested' | 'not_cancelable' {
-    // One that a running job runs as part of its own (RegistryEntry.runBy) stays queued, and its site
-    // that job's, until it ends: the cancel is that job's. One timed out and still unwinding was asked
-    // to stop then.
     const runner = this.runnerOf(jobId);
     if (runner !== null) {
+      // One timed out and still unwinding was asked to stop then.
       const entry = this.running.get(runner);
       if (entry) entry.ctx.cancelRequested = true;
       return 'requested';
     }
+    const others: number[] = [];
     const canceled = this.db.transaction(() => {
-      const updated = this.db
-        .update(jobs)
-        .set({ status: 'canceled', finishedAt: Date.now() })
-        .where(and(eq(jobs.id, jobId), eq(jobs.status, 'queued')))
-        .returning({ id: jobs.id, type: jobs.type, payload: jobs.payload })
-        .all();
-      const job = updated[0];
-      if (!job) return false;
-      const entry = getRegistry()[job.type as JobType];
-      if (entry?.onQueuedCancel) {
-        const parsed = entry.payloadSchema.safeParse(JSON.parse(job.payload));
-        if (parsed.success) entry.onQueuedCancel(parsed.data, this.services);
-      }
-      this.forgetSecrets(job);
+      if (!this.cancelQueued(jobId)) return false;
+      for (const other of this.cancelsWith(jobId)) if (this.cancelQueued(other.id)) others.push(other.id);
       return true;
     });
-    if (canceled) return 'canceled';
+    if (canceled) {
+      for (const id of others) new JobContext(id, {}, this.db).warn(`Canceled with job #${jobId}, which it runs together with.`);
+      return 'canceled';
+    }
     const entry = this.running.get(jobId);
     if (entry) {
       entry.ctx.cancelRequested = true;
@@ -385,11 +388,60 @@ export class JobWorker {
     return 'not_cancelable';
   }
 
-  /** The job, running or still unwinding, that runs this queued one as part of its own (RegistryEntry.runBy). */
+  /** queued -> canceled for one job, with what its request reserved undone: whether it was queued. */
+  private cancelQueued(jobId: number): boolean {
+    const job = this.db
+      .update(jobs)
+      .set({ status: 'canceled', finishedAt: Date.now() })
+      .where(and(eq(jobs.id, jobId), eq(jobs.status, 'queued')))
+      .returning({ id: jobs.id, type: jobs.type, payload: jobs.payload })
+      .get();
+    if (!job) return false;
+    const entry = getRegistry()[job.type as JobType];
+    if (entry?.onQueuedCancel) {
+      const parsed = entry.payloadSchema.safeParse(JSON.parse(job.payload));
+      if (parsed.success) entry.onQueuedCancel(parsed.data, this.services);
+    }
+    this.forgetSecrets(job);
+    return true;
+  }
+
+  /**
+   * The other unfinished jobs that run together with this one (RegistryEntry.runBy): the job that runs
+   * the others as part of its own, first, and those. A cancel of one is a cancel of all of them. None
+   * for a job that runs alone.
+   */
+  cancelsWith(jobId: number): { id: number; siteSlug: string | null; status: string }[] {
+    const job = this.db.select({ type: jobs.type, payload: jobs.payload }).from(jobs).where(eq(jobs.id, jobId)).get();
+    const entry = job ? getRegistry()[job.type as JobType] : undefined;
+    if (!job || !entry?.runBy) return [];
+    const runBy = entry.runBy;
+    const runnerOf = (payload: string): number | null => {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(payload);
+      } catch {
+        return null;
+      }
+      const ok = entry.payloadSchema.safeParse(parsed);
+      return ok.success ? runBy(ok.data) : null;
+    };
+    const lead = runnerOf(job.payload) ?? jobId;
+    return this.db
+      .select({ id: jobs.id, payload: jobs.payload, siteSlug: jobs.siteSlug, status: jobs.status })
+      .from(jobs)
+      .where(and(eq(jobs.type, job.type), inArray(jobs.status, ['queued', 'running'])))
+      .orderBy(jobs.id)
+      .all()
+      .filter((row) => row.id !== jobId && (row.id === lead || runnerOf(row.payload) === lead))
+      .map(({ id, siteSlug, status }) => ({ id, siteSlug, status }));
+  }
+
+  /** The job, running or still unwinding, that runs this unfinished one as part of its own (RegistryEntry.runBy). */
   private runnerOf(jobId: number): number | null {
     const job = this.db.select({ type: jobs.type, payload: jobs.payload, status: jobs.status }).from(jobs).where(eq(jobs.id, jobId)).get();
     const entry = job ? getRegistry()[job.type as JobType] : undefined;
-    if (!job || job.status !== 'queued' || !entry?.runBy) return null;
+    if (!job || (job.status !== 'queued' && job.status !== 'running') || !entry?.runBy) return null;
     let payload: unknown;
     try {
       payload = JSON.parse(job.payload);
@@ -398,7 +450,7 @@ export class JobWorker {
     }
     const parsed = entry.payloadSchema.safeParse(payload);
     const runner = parsed.success ? entry.runBy(parsed.data) : null;
-    return runner !== null && (this.running.has(runner) || this.zombieLanes.has(runner)) ? runner : null;
+    return runner !== null && runner !== jobId && (this.running.has(runner) || this.zombieLanes.has(runner)) ? runner : null;
   }
 
   /**

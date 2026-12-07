@@ -11,6 +11,7 @@ import { autoFinalizeMoves } from '../../src/services/housekeeping.js';
 import { jobConflict } from '../../src/lib/errors.js';
 import { alertStates } from '../../src/db/schema.js';
 import { JobContext } from '../../src/jobs/context.js';
+import { getRegistry } from '../../src/jobs/registry.js';
 import { panelSnapshot } from '../../src/jobs/handlers/offsite.js';
 import { seed } from '../../src/db/seed.js';
 import { createTestDb, makeTestConfig } from '../helpers.js';
@@ -511,22 +512,45 @@ describe('recovery', () => {
       expect(w.db.select().from(moveCleanups).all()).toEqual([]);
     };
 
-    // Canceled before it started.
-    const before = queueTogether(w, s2.id, ...members);
-    expect(w.worker.cancel(before.waiting.id)).toBe('canceled');
-    const refused = await runJob(w, before.leader.id);
-    expect(refused.error).toContain(`"${second.site.slug}" comes back only with this site, and its job no longer waits for this one: it was canceled, or ran. Nothing was changed.`);
+    const statusOf = (id: number) => w.db.select().from(jobs).where(eq(jobs.id, id)).get()!;
+    const free = () => {
+      for (const site of [first.site, second.site]) expect(w.worker.activeSiteJob(site.id)).toBeNull();
+    };
+
+    // Canceled before it started, the first site's job or the other's: both end at once, and free their sites.
+    for (const which of ['leader', 'waiting'] as const) {
+      const before = queueTogether(w, s2.id, ...members);
+      const other = which === 'leader' ? before.waiting : before.leader;
+      expect(w.worker.cancelsWith(before[which].id).map((job) => job.id)).toEqual([other.id]);
+      expect(w.worker.cancel(before[which].id)).toBe('canceled');
+      expect(statusOf(other.id).status).toBe('canceled');
+      expect(await logOf(w, other.id)).toBe(`Canceled with job #${before[which].id}, which it runs together with.`);
+      free();
+    }
+    untouched();
+
+    // Its job gone some other way before the recovery started: none of them comes back.
+    const gone = queueTogether(w, s2.id, ...members);
+    w.db.update(jobs).set({ status: 'canceled' }).where(eq(jobs.id, gone.waiting.id)).run();
+    const refused = await runJob(w, gone.leader.id);
+    expect(refused.error).toBe(
+      `"${second.site.slug}" comes back only with "${first.site.slug}", and its job no longer waits for job #${gone.leader.id}: it was canceled, or ran. Nothing was changed.`,
+    );
     untouched();
 
     // Canceled while the other was being built: the cancel is the recovery's, and the site stays the
     // recovery's until what it built there is undone - a file save does not get in meanwhile.
+    // Its job runs in the recovery from the start: its page shows it under way, and a cancel of it says Stopping.
     const during = queueTogether(w, s2.id, ...members);
     const start = s2.docker.onStart;
-    const seen: { outcome?: string; hold?: string } = {};
+    const seen: { status?: string; asked?: boolean; outcome?: string; stopping?: boolean; hold?: string } = {};
     s2.docker.onStart = (name) => {
       start?.(name);
       if (name !== second.site.containerName || seen.outcome) return;
+      seen.status = statusOf(during.waiting.id).status;
+      seen.asked = w.worker.cancelRequested(during.waiting.id);
       seen.outcome = w.worker.cancel(during.waiting.id);
+      seen.stopping = w.worker.cancelRequested(during.waiting.id);
       try {
         w.worker.holdSite(second.site, new Set(['backup.create']))();
         seen.hold = 'taken';
@@ -535,10 +559,18 @@ describe('recovery', () => {
       }
     };
     const stopped = await runJob(w, during.leader.id);
-    expect(seen).toEqual({ outcome: 'requested', hold: expect.stringContaining(`is busy with job #${during.waiting.id} (site.recover)`) });
+    expect(seen).toEqual({
+      status: 'running',
+      asked: false,
+      outcome: 'requested',
+      stopping: true,
+      hold: expect.stringContaining(`is busy with job #${during.waiting.id} (site.recover)`),
+    });
     expect(stopped.status).toBe('canceled');
-    expect(w.db.select().from(jobs).where(eq(jobs.id, during.waiting.id)).get()).toMatchObject({ status: 'canceled', error: null });
-    expect(await logOf(w, during.waiting.id)).toBe(`It comes back only with "${first.site.slug}", in job #${during.leader.id}, which was canceled. Nothing was changed.`);
+    expect(statusOf(during.waiting.id)).toMatchObject({ status: 'canceled', error: null });
+    const log = await logOf(w, during.waiting.id);
+    expect(log).toContain(`It comes back in job #${during.leader.id}, with "${first.site.slug}", whose routes it shares.`);
+    expect(log).toContain(`It comes back only with "${first.site.slug}", in job #${during.leader.id}, which was canceled. Nothing was changed.`);
     untouched();
 
     // Canceled as the last of it is built - a stopped site stopped again there: the cutover is not reached.
@@ -553,6 +585,137 @@ describe('recovery', () => {
     expect((await runJob(w, last.leader.id)).status).toBe('canceled');
     expect(await logOf(w, last.leader.id)).toContain('The site was stopped; stopping it again.');
     untouched();
+  });
+
+  it('fails, and says what is left, when undoing the recovery does not finish; recovering onto that server again clears it', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const s2 = w.addSshServer('s2', { real: true, publicIp: '203.0.113.20' });
+    const first = await siteOnLostServer(w, s2);
+    const second = await alsoOnLostServer(w, s2, first.lost.id, first.destinationId, 'Cafe');
+    const members = [
+      { site: first.site, backupId: first.backup.id, destinationId: first.destinationId },
+      { site: second.site, backupId: second.backup.id, destinationId: first.destinationId },
+    ] as const;
+    const { leader, waiting } = queueTogether(w, s2.id, ...members);
+    // Canceled as the other is built, and Docker can't remove that one's container then.
+    const start = s2.docker.onStart;
+    s2.docker.onStart = (name) => {
+      start?.(name);
+      if (name === second.site.containerName) w.worker.cancel(waiting.id);
+    };
+    const remove = s2.docker.removeContainer.bind(s2.docker);
+    s2.docker.removeContainer = async (name: string, opts?: { volumes?: boolean }) => {
+      if (name === second.site.containerName && s2.docker.containers.has(name)) throw new Error('device or resource busy');
+      return remove(name, opts);
+    };
+
+    const done = await runJob(w, leader.id);
+    expect(done).toMatchObject({
+      status: 'failed',
+      error: `Canceled. Undoing it did not finish: remove container ${second.site.containerName} on "s2". Recover again onto "s2", which clears what is left there first, or remove it by hand.`,
+    });
+    expect(w.db.select().from(jobs).where(eq(jobs.id, waiting.id)).get()).toMatchObject({
+      status: 'failed',
+      error: `It comes back only with "${first.site.slug}", in job #${leader.id}, which was canceled, and undoing what that job built on "s2" did not finish: its log says what is left.`,
+    });
+    const log = await logOf(w, leader.id);
+    expect(log).toContain(`Rollback step "remove container ${second.site.containerName} on "s2"" failed: device or resource busy`);
+    expect(log).not.toContain('Nothing of');
+    expect(s2.docker.containers.has(second.site.containerName)).toBe(true);
+    for (const site of [first.site, second.site]) expect(w.db.select().from(sites).where(eq(sites.id, site.id)).get()!.serverId).toBe(first.lost.id);
+
+    // Once Docker can remove it, the recovery again clears it first, and both come back.
+    s2.docker.onStart = start;
+    s2.docker.removeContainer = remove;
+    const again = queueTogether(w, s2.id, ...members);
+    expect((await runJob(w, again.leader.id)).status).toBe('succeeded');
+    expect(await logOf(w, again.leader.id)).toContain(`Removing leftover container ${second.site.containerName} on "s2"`);
+    for (const site of [first.site, second.site]) expect(w.db.select().from(sites).where(eq(sites.id, site.id)).get()!.serverId).toBe(s2.id);
+  });
+
+  it("keeps a deleted site that was being made again, marked as failed, when undoing it does not finish", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = await makeSite(w);
+    const backup = await w.core.backup.create(site, 'final', {});
+    w.db.delete(sites).where(eq(sites.id, site.id)).run();
+    w.dbAdmin.databases.delete(site.dbName);
+    w.dbAdmin.users.delete(site.dbUser);
+    w.docker.containers.delete(site.containerName);
+    fs.rmSync(sitePaths(w.config, site.slug).root, { recursive: true, force: true });
+    let jobId = 0;
+    const start = w.docker.onStart;
+    w.docker.onStart = (name) => {
+      start?.(name);
+      if (name === site.containerName) w.worker.cancel(jobId);
+    };
+    const remove = w.docker.removeContainer.bind(w.docker);
+    w.docker.removeContainer = async (name: string, opts?: { volumes?: boolean }) => {
+      if (name === site.containerName && w.docker.containers.has(name)) throw new Error('device or resource busy');
+      return remove(name, opts);
+    };
+
+    jobId = (await queueDeletedSiteRestore(w.core, backup.id, 1)).id;
+    const done = await runJob(w, jobId);
+    expect(done).toMatchObject({
+      status: 'failed',
+      error: `Canceled. Undoing it did not finish: remove container ${site.containerName} on "local". "${site.slug}" stays, marked as failed: delete it, which removes what is left of it, then restore its backup again.`,
+    });
+    // Delete takes it, as it takes a site whose making failed half-way.
+    expect(w.db.select().from(sites).where(eq(sites.slug, site.slug)).get()).toMatchObject({ status: 'error', serverId: 1 });
+  });
+
+  it("ends the other sites' jobs as failed, not canceled, when the recovery runs out of time", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const s2 = w.addSshServer('s2', { real: true, publicIp: '203.0.113.20' });
+    const first = await siteOnLostServer(w, s2);
+    const second = await alsoOnLostServer(w, s2, first.lost.id, first.destinationId, 'Cafe');
+    const entry = getRegistry()['site.recover']!;
+    const deadline = entry.timeoutMs;
+    entry.timeoutMs = 50;
+    try {
+      const { leader, waiting } = queueTogether(
+        w,
+        s2.id,
+        { site: first.site, backupId: first.backup.id, destinationId: first.destinationId },
+        { site: second.site, backupId: second.backup.id, destinationId: first.destinationId },
+      );
+      expect((await runJob(w, leader.id)).error).toMatch(/^Job timed out after/);
+      // Asked to stop then, it undoes what it built, and ends the other's job as it ended.
+      const theirs = () => w.db.select().from(jobs).where(eq(jobs.id, waiting.id)).get()!;
+      await waitFor(() => theirs().status !== 'running', 60_000);
+      expect(theirs()).toMatchObject({ status: 'failed', error: `It comes back only with "${first.site.slug}", in job #${leader.id}, which failed. Nothing was changed.` });
+      expect(await logOf(w, leader.id)).toMatch(/Recovery failed: Job timed out after/);
+    } finally {
+      entry.timeoutMs = deadline;
+    }
+  });
+
+  it('names on the job page the jobs a cancel ends with it', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const s2 = w.addSshServer('s2', { real: true, publicIp: '203.0.113.20' });
+    const first = await siteOnLostServer(w, s2);
+    const second = await alsoOnLostServer(w, s2, first.lost.id, first.destinationId, 'Cafe');
+    const { leader, waiting } = queueTogether(
+      w,
+      s2.id,
+      { site: first.site, backupId: first.backup.id, destinationId: first.destinationId },
+      { site: second.site, backupId: second.backup.id, destinationId: first.destinationId },
+    );
+    const { app } = await makeApp(w);
+    const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'correct-horse-battery' } });
+    const c = login.cookies.find((x) => x.name === 'panel.sid')!;
+    const headers = { cookie: `${c.name}=${c.value}`, 'x-csrf': '1' };
+    const page = async (id: number) => (await app.inject({ method: 'GET', url: `/api/jobs/${id}`, headers })).json().job;
+    try {
+      expect((await page(leader.id)).cancelsWith).toEqual([{ id: waiting.id, siteSlug: second.site.slug }]);
+      expect((await page(waiting.id)).cancelsWith).toEqual([{ id: leader.id, siteSlug: first.site.slug }]);
+      expect((await app.inject({ method: 'POST', url: `/api/jobs/${waiting.id}/cancel`, headers })).statusCode).toBe(200);
+      const after = await page(leader.id);
+      expect(after.status).toBe('canceled');
+      expect(after).not.toHaveProperty('cancelsWith');
+    } finally {
+      await app.close();
+    }
   });
 
   it('says which recoveries it queued: a site that gained a job meanwhile is left out, and a group not queued whole is none', async () => {

@@ -106,9 +106,10 @@ export interface RegistryEntry<TSchema extends z.ZodType = z.ZodType> {
    */
   alsoSites?: (payload: z.infer<TSchema>) => number[];
   /**
-   * The job that runs this one as part of its own, from its payload. While that job runs, a cancel of
-   * this one is a cancel of that one (JobWorker.cancel): canceled alone, its site would look free while
-   * that job still builds it, and undoes it later.
+   * The job that runs this one as part of its own, from its payload: they are canceled together
+   * (JobWorker.cancel). While that job runs, a cancel of this one is a cancel of that one: canceled
+   * alone, its site would look free while that job still builds it, and undoes it later. While none of
+   * them has started, all of them are canceled at once, which frees their sites.
    */
   runBy?: (payload: z.infer<TSchema>) => number | null;
 }

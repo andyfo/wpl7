@@ -84,7 +84,7 @@ export async function restoreSiteOnServer(
   ctx.info('Restoring files on the target…');
   await target.files.mkdirp(paths.root);
   if (source.kind === 'archive') {
-    ctx.pushCompensation('remove site files on target', async () => {
+    ctx.pushCompensation(`remove ${site.slug}'s files on "${target.name}"`, async () => {
       await rmOn(target, s.config.paths.sites, site.slug);
     });
     const untar = await target.exec.run('tar', ['-xzf', source.filesTarGz, '-C', paths.root], {
@@ -97,7 +97,7 @@ export async function restoreSiteOnServer(
     await target.files.rm(paths.runtimeDir);
   } else {
     // Back where they came from on a rollback, so a retry does not have to pull them again.
-    ctx.pushCompensation('move site files back to staging', async () => {
+    ctx.pushCompensation(`move ${site.slug}'s files back to staging on "${target.name}"`, async () => {
       if (await target.files.exists(paths.wordpress)) await target.files.rename(paths.wordpress, source.wordpressDir);
       await rmOn(target, s.config.paths.sites, site.slug);
     });
@@ -120,7 +120,7 @@ export async function restoreSiteOnServer(
   // must not leave what it did make behind (see site.create). A PHP site may have no database.
   if (hasDatabase(site)) {
     ctx.info(`Creating database ${site.dbName} on the target…`);
-    ctx.pushCompensation('drop database on target', async () => {
+    ctx.pushCompensation(`drop database ${site.dbName} on "${target.name}"`, async () => {
       await target.dbAdmin.dropSiteDb(site.dbName, site.dbUser);
     });
     await target.dbAdmin.createSiteDb(site.dbName, site.dbUser, site.dbPassword);
@@ -134,7 +134,7 @@ export async function restoreSiteOnServer(
     // Armed after the create, unlike the rest: createExtraDb undoes its own half-way failure, and
     // a create that failed because the name is taken there must not drop what it found.
     await target.dbAdmin.createExtraDb(extra.name, site.dbUser);
-    ctx.pushCompensation(`drop database ${extra.name} on target`, async () => {
+    ctx.pushCompensation(`drop database ${extra.name} on "${target.name}"`, async () => {
       await target.dbAdmin.dropDb(extra.name);
     });
     await target.dbAdmin.importFrom(extra.sqlGz, extra.name);
@@ -142,7 +142,7 @@ export async function restoreSiteOnServer(
   ctx.checkCanceled();
 
   ctx.info('Creating the site network on the target…');
-  ctx.pushCompensation('remove site network on target', () => removeSiteNetwork(target.docker, site.slug));
+  ctx.pushCompensation(`remove ${site.slug}'s network on "${target.name}"`, () => removeSiteNetwork(target.docker, site.slug));
   const attached = await ensureSiteNetwork(target.docker, site.slug);
   if (attached.missing.length > 0) {
     ctx.warn(`Not attached to the site network on "${target.name}": ${attached.missing.join(', ')}.`);
@@ -160,7 +160,7 @@ export async function restoreSiteOnServer(
     releaseRoutes();
   };
   await s.security.kick(target.id);
-  ctx.pushCompensation('remove container on target', async () => {
+  ctx.pushCompensation(`remove container ${site.containerName} on "${target.name}"`, async () => {
     await target.docker.removeContainer(site.containerName, app ? { volumes: true } : undefined);
   });
   if (app) {

@@ -76,43 +76,65 @@ export async function siteRecover(ctx: JobContext<z.infer<typeof siteRecoverPayl
     const made = await makeDeletedSite(ctx, s);
     return recoverSites(ctx, s, [{ siteId: made.siteId, backupId: made.backup.id, destinationId: null, prepared: made }], []);
   }
-  const followers = waitingWith(s, ctx.jobId, p.together);
+  const followers = takeFollowers(s, ctx.jobId, p.together, loadSite(s.db, p.siteId).slug);
   const members: Member[] = [{ siteId: p.siteId, backupId: p.backupId, destinationId: p.destinationId, prepared: null }, ...followers.map((f) => f.member)];
   return recoverSites(ctx, s, members, followers.map((f) => f.jobId));
 }
 
 /**
- * The jobs of the sites that come back in this one (`together`), each still waiting on it. One that
- * no longer waits - canceled, or run before this one - means none of them may come back now.
+ * The jobs of the sites that come back in this one (`together`), each waiting on it, taken over: from
+ * now on they run, in this job, which ends them (recoverSites). Running, they show their sites under
+ * way, and a cancel of one is a cancel of this job (JobWorker.cancel). One that no longer waits -
+ * canceled, or run before this one - means none of them may come back now: the others fail with it.
  */
-function waitingWith(s: CoreServices, jobId: number, together: number[]): { jobId: number; member: Member }[] {
+function takeFollowers(s: CoreServices, jobId: number, together: number[], lead: string): { jobId: number; member: Member }[] {
   if (together.length === 0) return [];
-  const waiting = s.db
-    .select({ id: jobs.id, payload: jobs.payload })
-    .from(jobs)
-    .where(and(eq(jobs.type, 'site.recover'), eq(jobs.status, 'queued')))
-    .all()
-    .flatMap((job) => {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(job.payload);
-      } catch {
-        return [];
-      }
-      const payload = siteRecoverPayload.safeParse(parsed);
-      return payload.success && payload.data.recoveredBy === jobId ? [{ jobId: job.id, payload: payload.data }] : [];
-    });
-  return together.map((siteId) => {
-    const found = waiting.find((w) => w.payload.siteId === siteId);
-    if (!found) {
-      let name = `site #${siteId}`;
-      try {
-        name = `"${loadSite(s.db, siteId).slug}"`;
-      } catch {
-        // deleted meanwhile: its number names it
-      }
-      throw new Error(`${name} comes back only with this site, and its job no longer waits for this one: it was canceled, or ran. Nothing was changed.`);
+  const taken = s.db.transaction(() => {
+    const waiting = s.db
+      .select({ id: jobs.id, payload: jobs.payload })
+      .from(jobs)
+      .where(and(eq(jobs.type, 'site.recover'), eq(jobs.status, 'queued')))
+      .all()
+      .flatMap((job) => {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(job.payload);
+        } catch {
+          return [];
+        }
+        const payload = siteRecoverPayload.safeParse(parsed);
+        return payload.success && payload.data.recoveredBy === jobId ? [{ jobId: job.id, payload: payload.data }] : [];
+      });
+    const missing = together.find((siteId) => !waiting.some((w) => w.payload.siteId === siteId));
+    const now = Date.now();
+    for (const w of waiting) {
+      s.db
+        .update(jobs)
+        .set(missing === undefined ? { status: 'running', startedAt: now } : { status: 'failed', startedAt: now, finishedAt: now, error: notWaiting(missing) })
+        .where(eq(jobs.id, w.jobId))
+        .run();
     }
+    return { waiting, missing };
+  });
+  function notWaiting(siteId: number): string {
+    let name = `site #${siteId}`;
+    try {
+      name = `"${loadSite(s.db, siteId).slug}"`;
+    } catch {
+      // deleted meanwhile: its number names it
+    }
+    return `${name} comes back only with "${lead}", and its job no longer waits for job #${jobId}: it was canceled, or ran. Nothing was changed.`;
+  }
+  if (taken.missing !== undefined) {
+    const error = notWaiting(taken.missing);
+    for (const w of taken.waiting) new JobContext(w.jobId, {}, s.db).error(error);
+    throw new Error(error);
+  }
+  for (const w of taken.waiting) {
+    new JobContext(w.jobId, {}, s.db).info(`It comes back in job #${jobId}, with "${lead}", whose routes it shares. Until the sites are cut over, the steps are in that job's log.`);
+  }
+  return together.map((siteId) => {
+    const found = taken.waiting.find((w) => w.payload.siteId === siteId)!;
     return {
       jobId: found.jobId,
       member: { siteId, backupId: found.payload.backupId, destinationId: found.payload.destinationId, prepared: null },
@@ -122,8 +144,8 @@ function waitingWith(s: CoreServices, jobId: number, together: number[]): { jobI
 
 /**
  * The job of a site that comes back in another one (`recoveredBy`), with the sites it shares routes
- * with. That job runs this one from its cutover on, or ends it with its own failure (recoverSites):
- * this runs only when that job never came to it, canceled before it started.
+ * with. That job takes this one over as it starts, and ends it (recoverSites): this runs only when it
+ * never did, as when that job ended before it started.
  */
 async function recoveredWith(ctx: JobContext<z.infer<typeof siteRecoverPayload>>, s: CoreServices, leaderId: number): Promise<void> {
   const leader = s.db.select({ status: jobs.status }).from(jobs).where(eq(jobs.id, leaderId)).get();
@@ -243,8 +265,9 @@ const probeTimeoutOf = (s: CoreServices) => Math.max(s.config.probeTimeoutMs, 60
  * container app's path on another site's hostname -, which have to land on one server together. Each
  * is built on the target in turn (stageRecovery), every step undone on a failure; then they are cut
  * over in one transaction, and the steps after it run for each (finishRecovery). `followers` are the
- * jobs of the sites after the first, which wait on this one: each fails with it before the cutover,
- * and runs in it after, its site's steps logged in its own job and ending it (finishFollower).
+ * jobs of the sites after the first, which run in this one from its start (takeFollowers): each ends
+ * with it before the cutover, and after it with its own site's steps, logged in its own job
+ * (finishFollower).
  */
 async function recoverSites(
   ctx: JobContext<z.infer<typeof siteRecoverPayload>>,
@@ -267,16 +290,13 @@ async function recoverSites(
     ctx.checkCanceled(); // the last step that can be undone: a cancel of one of the sites' jobs lands here at the latest
     const cleanupIds: (number | null)[] = [];
     s.db.transaction(() => {
-      // One whose job was canceled while the others were built: none of them comes back.
+      // One whose job ended while the others were built: none of them comes back.
       for (const [i, id] of followers.entries()) {
-        if (s.db.select({ status: jobs.status }).from(jobs).where(eq(jobs.id, id)).get()?.status !== 'queued') {
-          throw new Error(`Job #${id} of "${slugs[i + 1]}", which comes back only with ${names}, was canceled meanwhile. Nothing was changed.`);
+        if (s.db.select({ status: jobs.status }).from(jobs).where(eq(jobs.id, id)).get()?.status !== 'running') {
+          throw new Error(`Job #${id} of "${slugs[i + 1]}", which comes back only with ${names}, ended meanwhile.`);
         }
       }
       for (const st of staged) cleanupIds.push(commitRecovery(s, st, target));
-      // Their jobs run on in this one, each until its own site's steps after the cutover have ended.
-      const now = Date.now();
-      for (const id of followers) s.db.update(jobs).set({ status: 'running', startedAt: now }).where(eq(jobs.id, id)).run();
     });
     ctx.clearCompensations(); // the target is authoritative now - never tear it down below
     committed = true;
@@ -296,39 +316,65 @@ async function recoverSites(
     ctx.setResult(theirs.length === 0 ? result : { ...result, together: theirs });
     ctx.info('Recovery complete.');
   } catch (err) {
-    ctx.error(`Recovery failed: ${errMsg(err)}`);
+    const ending = endingOf(s, ctx.jobId, err);
+    ctx.log(ending.canceled ? 'warn' : 'error', ending.canceled ? 'Recovery canceled.' : `Recovery failed: ${ending.reason}`);
     if (committed) {
       ctx.error(cutOverOnly(slugs[0]!, target));
       throw err;
     }
-    await ctx.runCompensations();
-    for (const [i, member] of members.entries()) {
-      if (member.prepared) {
-        // The site was made for this recovery: without it, its backups read as a deleted site's again.
-        s.db.delete(sites).where(eq(sites.id, member.siteId)).run();
-        ctx.info(`Nothing of "${slugs[i]}" is left on "${target.name}"; its backups are as they were.`);
-      } else {
-        ctx.info(`Nothing of "${slugs[i]}" is left on "${target.name}"; the site is as it was. Running the recovery again is safe.`);
+    const left = await ctx.undo();
+    const how = ending.canceled ? 'was canceled' : 'failed';
+    if (left.length === 0) {
+      for (const [i, member] of members.entries()) {
+        if (member.prepared) {
+          // The site was made for this recovery: without it, its backups read as a deleted site's again.
+          s.db.delete(sites).where(eq(sites.id, member.siteId)).run();
+          ctx.info(`Nothing of "${slugs[i]}" is left on "${target.name}"; its backups are as they were.`);
+        } else {
+          ctx.info(`Nothing of "${slugs[i]}" is left on "${target.name}"; the site is as it was. Running the recovery again is safe.`);
+        }
       }
+      // Their jobs end with this one, now that what it built is undone, and say why.
+      const why = `It comes back only with "${slugs[0]}", in job #${ctx.jobId}, which ${how}. Nothing was changed.`;
+      for (const id of followers) {
+        if (endFollowers(s, [id], ending.canceled ? { status: 'canceled' } : { status: 'failed', error: why }) > 0) {
+          new JobContext(id, {}, s.db).log(ending.canceled ? 'warn' : 'error', why);
+        }
+      }
+      throw err;
     }
-    // Their jobs end with this one, now that what it built is undone, and say why.
-    const now = Date.now();
-    const canceled = err instanceof JobCanceledError;
+    // Some of it is still on the target: however it ended, it failed, and says what is left.
+    const prepared = members.find((member) => member.prepared);
+    if (prepared) {
+      // Kept, as a site whose making failed half-way is: Delete removes what is left of it.
+      updateSiteRow(s.db, prepared.siteId, { status: 'error' });
+    }
+    const steps = left.map((step) => step.name).join('; ');
+    const message =
+      `${ending.canceled ? 'Canceled' : ending.reason}. Undoing it did not finish: ${steps}. ` +
+      (prepared
+        ? `"${slugs[0]}" stays, marked as failed: delete it, which removes what is left of it, then restore its backup again.`
+        : `Recover again onto "${target.name}", which clears what is left there first, or remove it by hand.`);
+    const why = `It comes back only with "${slugs[0]}", in job #${ctx.jobId}, which ${how}, and undoing what that job built on "${target.name}" did not finish: its log says what is left.`;
     for (const id of followers) {
-      const why = `It comes back only with "${slugs[0]}", in job #${ctx.jobId}, which ${canceled ? 'was canceled' : 'failed'}. Nothing was changed.`;
-      const ended = s.db
-        .update(jobs)
-        .set({ status: canceled ? 'canceled' : 'failed', startedAt: now, finishedAt: now, error: canceled ? null : why })
-        .where(and(eq(jobs.id, id), eq(jobs.status, 'queued')))
-        .run().changes;
-      if (ended > 0) new JobContext(id, {}, s.db).log(canceled ? 'warn' : 'error', why);
+      if (endFollowers(s, [id], { status: 'failed', error: why }) > 0) new JobContext(id, {}, s.db).error(why);
     }
-    throw err;
+    throw new Error(message);
   } finally {
-    // A job of the others still running here ends with this one: running, it would hold its lane.
-    if (committed) endFollowers(s, followers, { status: 'failed', error: `Job #${ctx.jobId}, which brought it back, ended before this site's steps after the cutover did.` });
+    // A job of the others that still runs here ends with this one: running, it would hold its lane.
+    endFollowers(s, followers, { status: 'failed', error: `Job #${ctx.jobId}, which brought it back, ended before this site's part of it did.` });
     for (const release of releases.reverse()) await release();
   }
+}
+
+/**
+ * How the job ended, for what it says and for the jobs of the sites that came back with it. Past its
+ * deadline the worker has failed it already and asked it to stop, which is no cancel.
+ */
+function endingOf(s: CoreServices, jobId: number, err: unknown): { canceled: boolean; reason: string } {
+  const row = s.db.select({ status: jobs.status, error: jobs.error }).from(jobs).where(eq(jobs.id, jobId)).get();
+  if (row?.status === 'failed' && row.error) return { canceled: false, reason: row.error };
+  return err instanceof JobCanceledError ? { canceled: true, reason: 'Canceled' } : { canceled: false, reason: errMsg(err) };
 }
 
 /** A site's steps after its cutover failed: it lives on the target all the same. */
@@ -336,14 +382,14 @@ const cutOverOnly = (slug: string, target: ServerHandle): string =>
   `The recovery itself SUCCEEDED - "${slug}" lives on "${target.name}" - but a follow-up step (DNS, or the old server) failed. ` +
   'Nothing was rolled back. Check the DNS records above.';
 
-/** End the jobs of these sites that come back with another (`recoveredBy`), where they still run. */
-function endFollowers(s: CoreServices, ids: number[], end: { status: 'succeeded' | 'failed'; result?: string; error?: string }): void {
-  if (ids.length === 0) return;
-  s.db
+/** End the jobs of these sites that come back with another (`recoveredBy`), where they still run: how many it ended. */
+function endFollowers(s: CoreServices, ids: number[], end: { status: 'succeeded' | 'failed' | 'canceled'; result?: string; error?: string }): number {
+  if (ids.length === 0) return 0;
+  return s.db
     .update(jobs)
     .set({ ...end, finishedAt: Date.now() })
     .where(and(inArray(jobs.id, ids), eq(jobs.status, 'running')))
-    .run();
+    .run().changes;
 }
 
 /**
@@ -553,7 +599,7 @@ async function stageRecovery(
       await target.files.rename(paths.root, setAside);
       aside = setAside;
       ctx.info(`What was left in the site's folder is set aside in ${setAside}.`);
-      ctx.pushCompensation('put the site folder back', async () => {
+      ctx.pushCompensation(`put ${site.slug}'s folder back on "${target.name}"`, async () => {
         await rmOn(target, s.config.paths.sites, site.slug);
         await target.files.rename(setAside, paths.root);
       });

@@ -637,6 +637,12 @@ export interface JobDto {
   serverId: number | null;
   /** A running job asked to stop; it does at its next safe step. */
   cancelRequested: boolean;
+  /**
+   * The other unfinished jobs that run together with this one, which a cancel of it cancels too: the
+   * sites of one recovery come back together or not at all. Only on `GET /api/jobs/:id`, and only
+   * while there are any.
+   */
+  cancelsWith?: { id: number; siteSlug: string | null }[];
 }
 
 /** `GET /jobs`. */
