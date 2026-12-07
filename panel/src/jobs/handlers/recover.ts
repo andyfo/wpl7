@@ -275,15 +275,21 @@ async function recoverSites(
   members: Member[],
   followers: number[],
 ): Promise<void> {
-  const target = s.servers.handleFor(ctx.payload.targetServerId);
-  const slugs = members.map((member) => loadSite(s.db, member.siteId).slug);
+  // Read without failing, and the target looked up inside the try: a site or the server gone meanwhile
+  // ends this job in its first step, and the others' jobs with it.
+  const slugs = members.map((member) => s.db.select({ slug: sites.slug }).from(sites).where(eq(sites.id, member.siteId)).get()?.slug ?? `site #${member.siteId}`);
   const names = slugs.map((slug) => `"${slug}"`).join(', ');
   const except = [ctx.jobId, ...followers];
   const together = new Set(slugs);
   const releases: (() => Promise<void>)[] = [];
   const staged: Staged[] = [];
   let committed = false;
+  let found: ServerHandle | null = null;
   try {
+    const target = s.servers.handleFor(ctx.payload.targetServerId);
+    found = target;
+    // What a cancel does until the cutover, as the job's page says it (JobWorker.cancelInfo).
+    ctx.cancelNote = `It stops at its next safe step, and removes what it built on "${target.name}".`;
     for (const member of members) staged.push(await stageRecovery(ctx, s, member, { target, except, together, releases }));
 
     // ------------------------------------------------------------ 5: cutover, of every site at once
@@ -300,6 +306,8 @@ async function recoverSites(
     });
     ctx.clearCompensations(); // the target is authoritative now - never tear it down below
     committed = true;
+    // Nothing is left that a cancel could stop: refused from now on, saying why.
+    ctx.closeCancel(`${slugs.length === 1 ? `"${slugs[0]}" is` : 'The sites are'} on "${target.name}" now: the rest of the recovery finishes on its own.`);
 
     // The steps after the cutover, for each site in its own job.
     const [first, ...others] = staged;
@@ -318,20 +326,22 @@ async function recoverSites(
   } catch (err) {
     const ending = endingOf(s, ctx.jobId, err);
     ctx.log(ending.canceled ? 'warn' : 'error', ending.canceled ? 'Recovery canceled.' : `Recovery failed: ${ending.reason}`);
+    const target = found;
     if (committed) {
-      ctx.error(cutOverOnly(slugs[0]!, target));
+      ctx.error(cutOverOnly(slugs[0]!, target!));
       throw err;
     }
     const left = await ctx.undo();
     const how = ending.canceled ? 'was canceled' : 'failed';
+    const there = target ? ` on "${target.name}"` : '';
     if (left.length === 0) {
       for (const [i, member] of members.entries()) {
         if (member.prepared) {
           // The site was made for this recovery: without it, its backups read as a deleted site's again.
           s.db.delete(sites).where(eq(sites.id, member.siteId)).run();
-          ctx.info(`Nothing of "${slugs[i]}" is left on "${target.name}"; its backups are as they were.`);
+          ctx.info(`Nothing of "${slugs[i]}" is left${there}; its backups are as they were.`);
         } else {
-          ctx.info(`Nothing of "${slugs[i]}" is left on "${target.name}"; the site is as it was. Running the recovery again is safe.`);
+          ctx.info(`Nothing of "${slugs[i]}" is left${there}; the site is as it was. Running the recovery again is safe.`);
         }
       }
       // Their jobs end with this one, now that what it built is undone, and say why.
@@ -354,8 +364,8 @@ async function recoverSites(
       `${ending.canceled ? 'Canceled' : ending.reason}. Undoing it did not finish: ${steps}. ` +
       (prepared
         ? `"${slugs[0]}" stays, marked as failed: delete it, which removes what is left of it, then restore its backup again.`
-        : `Recover again onto "${target.name}", which clears what is left there first, or remove it by hand.`);
-    const why = `It comes back only with "${slugs[0]}", in job #${ctx.jobId}, which ${how}, and undoing what that job built on "${target.name}" did not finish: its log says what is left.`;
+        : `Recover again onto "${target!.name}", which clears what is left there first, or remove it by hand.`);
+    const why = `It comes back only with "${slugs[0]}", in job #${ctx.jobId}, which ${how}, and undoing what that job built${there} did not finish: its log says what is left.`;
     for (const id of followers) {
       if (endFollowers(s, [id], { status: 'failed', error: why }) > 0) new JobContext(id, {}, s.db).error(why);
     }
@@ -624,15 +634,19 @@ async function stageRecovery(
   }
 
   // Databases the backup holds that the site no longer lists come back as the site's.
-  const reserved: number[] = [];
+  const reserved: { id: number; name: string }[] = [];
   for (const name of inBackup.filter((n) => !extrasBefore.includes(n))) {
     const id = s.databases.reserve(site.id, name, null);
     if (id === null) throw new Error(`The backup's database ${name} is another site's now. Nothing was changed.`);
-    reserved.push(id);
+    reserved.push({ id, name });
   }
   if (reserved.length > 0) {
     ctx.pushCompensation('forget the databases reserved for the recovery', async () => {
-      s.db.delete(siteDatabases).where(inArray(siteDatabases.id, reserved)).run();
+      // A deleted site made again stays when its undoing does not finish (recoverSites): a database of
+      // it still on the target stays its own, so that deleting the site removes it too.
+      const left = prepared ? new Set((await target.dbAdmin.inventory()).map((row) => row.name)) : new Set<string>();
+      const forgotten = reserved.filter((r) => !left.has(r.name)).map((r) => r.id);
+      if (forgotten.length > 0) s.db.delete(siteDatabases).where(inArray(siteDatabases.id, forgotten)).run();
     });
   }
 

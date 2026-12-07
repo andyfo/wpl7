@@ -75,6 +75,9 @@ export function JobDetail() {
   const cancelable = (job.status === 'queued' || job.status === 'running') && !stopping;
   // Jobs that run together, as the sites of one recovery do, are canceled together: that is asked first.
   const together = job.cancelsWith ?? [];
+  // What a cancel does now, in the job's own words when it says more than every job does.
+  const onCancel = job.cancelNote ?? 'It stops at the next safe step; what it already did is not rolled back.';
+  const closed = job.cancelClosed ?? null;
   const readOnly = meta.data?.maintenance ? 'The panel is read-only while it updates' : undefined;
   const firstError = firstErrorSeq(logs);
   const info = jobInfo(job.type);
@@ -120,14 +123,17 @@ export function JobDetail() {
             </p>
           </div>
           {cancelable && (
-            <Button
-              variant="secondary"
-              disabled={cancelBusy || !!readOnly}
-              title={readOnly}
-              onClick={() => (job.status === 'queued' && together.length === 0 ? cancelQueued() : setConfirmCancel(true))}
-            >
-              {cancelBusy ? 'Canceling…' : 'Cancel job'}
-            </Button>
+            <div className="flex flex-col items-end gap-1">
+              <Button
+                variant="secondary"
+                disabled={cancelBusy || !!readOnly || !!closed}
+                title={readOnly ?? closed ?? undefined}
+                onClick={() => (job.status === 'queued' && together.length === 0 ? cancelQueued() : setConfirmCancel(true))}
+              >
+                {cancelBusy ? 'Canceling…' : 'Cancel job'}
+              </Button>
+              {closed && <p className="max-w-xs text-right text-xs text-neutral-500">{closed}</p>}
+            </div>
           )}
         </div>
       </div>
@@ -137,8 +143,7 @@ export function JobDetail() {
         <div className="flex items-center gap-2 rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm text-neutral-700">
           <Spinner />
           <span>
-            <b>Stopping…</b> Cancellation requested. The job stops at its next safe step; what it already did is not
-            rolled back.
+            <b>Stopping…</b> Cancellation requested. {onCancel}
           </span>
         </div>
       )}
@@ -259,9 +264,7 @@ export function JobDetail() {
             </p>
           )}
           <p className="text-neutral-700">
-            {job.status === 'running'
-              ? 'It is running. It stops at the next safe step; what it already did is not rolled back.'
-              : 'None of them has started.'}
+            {job.status === 'running' ? `It is running. ${onCancel}` : 'None of them has started.'}
           </p>
         </ActionDialog>
       )}

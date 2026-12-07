@@ -81,6 +81,8 @@ On the site's own server, whatever is left of the site is set aside first, and k
 The site comes back as it was in the backup. Anything written since is not in it.
 
 A recovery that fails or is canceled before the site comes back undoes what it built on the target.
+Once the site is on the target, **Cancel job** is turned off, with why beside it, and the rest
+finishes on its own.
 When that does not finish, the job fails and names what is left. Recovering onto that server again
 clears it first. A deleted site that was being made again stays, marked as failed: delete it, then
 restore its backup again.

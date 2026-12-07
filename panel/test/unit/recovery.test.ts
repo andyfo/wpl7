@@ -718,6 +718,147 @@ describe('recovery', () => {
     }
   });
 
+  it("ends the other sites' jobs when the recovery stops before it starts, its target removed meanwhile", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const s2 = w.addSshServer('s2', { real: true, publicIp: '203.0.113.20' });
+    const first = await siteOnLostServer(w, s2);
+    const second = await alsoOnLostServer(w, s2, first.lost.id, first.destinationId, 'Cafe');
+    const { leader, waiting } = queueTogether(
+      w,
+      s2.id,
+      { site: first.site, backupId: first.backup.id, destinationId: first.destinationId },
+      { site: second.site, backupId: second.backup.id, destinationId: first.destinationId },
+    );
+    // Nothing is on it yet, so the API lets it go while the group waits.
+    const { app } = await makeApp(w);
+    const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'correct-horse-battery' } });
+    const c = login.cookies.find((x) => x.name === 'panel.sid')!;
+    try {
+      const removed = await app.inject({ method: 'DELETE', url: `/api/servers/${s2.id}`, headers: { cookie: `${c.name}=${c.value}`, 'x-csrf': '1' } });
+      expect(removed.statusCode).toBe(200);
+    } finally {
+      await app.close();
+    }
+
+    expect(await runJob(w, leader.id)).toMatchObject({ status: 'failed', error: `Server #${s2.id} not found` });
+    expect(w.db.select().from(jobs).where(eq(jobs.id, waiting.id)).get()).toMatchObject({
+      status: 'failed',
+      error: `It comes back only with "${first.site.slug}", in job #${leader.id}, which failed. Nothing was changed.`,
+    });
+    expect(w.worker.activeSiteJob(second.site.id)).toBeNull();
+  });
+
+  it('ends, when it is canceled, the job of a linked site that nothing runs any more', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const s2 = w.addSshServer('s2', { real: true, publicIp: '203.0.113.20' });
+    const first = await siteOnLostServer(w, s2);
+    const second = await alsoOnLostServer(w, s2, first.lost.id, first.destinationId, 'Cafe');
+    const { leader, waiting } = queueTogether(
+      w,
+      s2.id,
+      { site: first.site, backupId: first.backup.id, destinationId: first.destinationId },
+      { site: second.site, backupId: second.backup.id, destinationId: first.destinationId },
+    );
+    // Left behind: the recovery that took it over ended without ending it.
+    w.db.update(jobs).set({ status: 'failed', error: 'gone' }).where(eq(jobs.id, leader.id)).run();
+    w.db.update(jobs).set({ status: 'running', startedAt: Date.now() }).where(eq(jobs.id, waiting.id)).run();
+
+    expect(w.worker.cancel(waiting.id)).toBe('canceled');
+    expect(w.db.select().from(jobs).where(eq(jobs.id, waiting.id)).get()!.status).toBe('canceled');
+    expect(await logOf(w, waiting.id)).toBe('Canceled: nothing ran it any more.');
+    expect(w.worker.activeSiteJob(second.site.id)).toBeNull();
+  });
+
+  it("keeps a database that survives the undoing of a deleted site made again as its own, so that deleting the site removes it", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = await makeSite(w);
+    w.db.insert(siteDatabases).values({ siteId: site.id, name: 'bakery_crm', createdAt: Date.now() }).run();
+    w.dbAdmin.databases.add('bakery_crm');
+    const backup = await w.core.backup.create(site, 'final', {});
+    // Deleted, its other database with it.
+    w.db.delete(sites).where(eq(sites.id, site.id)).run();
+    for (const name of [site.dbName, 'bakery_crm']) w.dbAdmin.databases.delete(name);
+    w.dbAdmin.users.delete(site.dbUser);
+    w.docker.containers.delete(site.containerName);
+    fs.rmSync(sitePaths(w.config, site.slug).root, { recursive: true, force: true });
+    // Canceled once it is built, and its other database can't be dropped then.
+    let jobId = 0;
+    const start = w.docker.onStart;
+    w.docker.onStart = (name) => {
+      start?.(name);
+      if (name === site.containerName) w.worker.cancel(jobId);
+    };
+    const drop = w.dbAdmin.dropDb.bind(w.dbAdmin);
+    let stuck = true;
+    w.dbAdmin.dropDb = async (name: string) => {
+      if (stuck && name === 'bakery_crm') throw new Error('Lock wait timeout exceeded');
+      return drop(name);
+    };
+
+    jobId = (await queueDeletedSiteRestore(w.core, backup.id, 1)).id;
+    const done = await runJob(w, jobId);
+    expect(done.status).toBe('failed');
+    expect(done.error).toContain('Undoing it did not finish: drop database bakery_crm on "local".');
+    const kept = w.db.select().from(sites).where(eq(sites.slug, site.slug)).get()!;
+    expect(kept.status).toBe('error');
+    expect(w.db.select().from(siteDatabases).where(eq(siteDatabases.name, 'bakery_crm')).get()!.siteId).toBe(kept.id);
+
+    // As the error says: delete the site, which removes what is left of it, then restore its backup again.
+    stuck = false;
+    w.docker.onStart = start;
+    expect((await runJob(w, w.deps.sites.delete(site.slug, false).id)).status).toBe('succeeded');
+    expect(w.dbAdmin.databases.has('bakery_crm')).toBe(false);
+    expect((await runJob(w, (await queueDeletedSiteRestore(w.core, backup.id, 1)).id)).status).toBe('succeeded');
+    expect(w.dbAdmin.databases.has('bakery_crm')).toBe(true);
+  });
+
+  it('can be canceled until the sites are cut over, and says what that does; after, a cancel is refused, saying why', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const s2 = w.addSshServer('s2', { real: true, publicIp: '203.0.113.20' });
+    const first = await siteOnLostServer(w, s2);
+    const second = await alsoOnLostServer(w, s2, first.lost.id, first.destinationId, 'Cafe');
+    const { leader, waiting } = queueTogether(
+      w,
+      s2.id,
+      { site: first.site, backupId: first.backup.id, destinationId: first.destinationId },
+      { site: second.site, backupId: second.backup.id, destinationId: first.destinationId },
+    );
+    const { app } = await makeApp(w);
+    const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'correct-horse-battery' } });
+    const c = login.cookies.find((x) => x.name === 'panel.sid')!;
+    const headers = { cookie: `${c.name}=${c.value}`, 'x-csrf': '1' };
+    const closed = 'The sites are on "s2" now: the rest of the recovery finishes on its own.';
+
+    const before: { note?: string | null } = {};
+    const start = s2.docker.onStart;
+    s2.docker.onStart = (name) => {
+      start?.(name);
+      if (name === second.site.containerName) before.note = w.worker.cancelInfo(waiting.id).note;
+    };
+    const after: { outcomes?: string[]; refused?: { status: number; message: string }; page?: Record<string, unknown> } = {};
+    const writeFile = s2.files.writeFile.bind(s2.files);
+    s2.files.writeFile = async (file: string, ...rest: unknown[]) => {
+      const cutOver = w.db.select().from(sites).where(eq(sites.id, first.site.id)).get()!.serverId === s2.id;
+      if (cutOver && !after.outcomes && file === sitePaths(w.config, first.site.slug).siteJson) {
+        after.outcomes = [w.worker.cancel(waiting.id), w.worker.cancel(leader.id)];
+        const refused = await app.inject({ method: 'POST', url: `/api/jobs/${waiting.id}/cancel`, headers });
+        after.refused = { status: refused.statusCode, message: refused.json().error.message };
+        after.page = (await app.inject({ method: 'GET', url: `/api/jobs/${waiting.id}`, headers })).json().job;
+      }
+      return (writeFile as (...a: unknown[]) => Promise<void>)(file, ...rest);
+    };
+    try {
+      expect((await runJob(w, leader.id)).status).toBe('succeeded');
+    } finally {
+      await app.close();
+    }
+    expect(before.note).toBe('It stops at its next safe step, and removes what it built on "s2".');
+    expect(after.outcomes).toEqual(['not_cancelable', 'not_cancelable']);
+    expect(after.refused).toEqual({ status: 409, message: closed });
+    expect(after.page).toMatchObject({ status: 'running', cancelRequested: false, cancelClosed: closed });
+    expect(w.db.select().from(jobs).where(eq(jobs.id, waiting.id)).get()!.status).toBe('succeeded');
+  });
+
   it('says which recoveries it queued: a site that gained a job meanwhile is left out, and a group not queued whole is none', async () => {
     const w = await makeWorld({ exec: hostExec });
     const s2 = w.addSshServer('s2', { real: true, publicIp: '203.0.113.20' });

@@ -2356,7 +2356,8 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
         method: 'POST',
         path: '/api/jobs/:id/cancel',
         summary: 'Cancel a queued job, or ask a running one to stop',
-        returns: '{job}. The jobs it runs together with (GET /api/jobs/:id `cancelsWith`, the sites of one recovery) are canceled with it',
+        returns:
+          '{job}. The jobs it runs together with (GET /api/jobs/:id `cancelsWith`, the sites of one recovery) are canceled with it. A running job past the point where it could stop answers 409 with why (`cancelClosed`)',
         danger: true,
         level: 'manage',
       },

@@ -126,7 +126,13 @@ export function registerJobRoutes(app: FastifyInstance, deps: AppDeps): void {
     const dto = liveJobToDto(job, deps.worker.cancelRequested(job.id), viewer);
     if (job.status !== 'queued' && job.status !== 'running') return dto;
     const together = deps.worker.cancelsWith(job.id);
-    return together.length > 0 ? { ...dto, cancelsWith: together.map(({ id, siteSlug }) => ({ id, siteSlug })) } : dto;
+    const { note, closed } = job.status === 'running' ? deps.worker.cancelInfo(job.id) : { note: null, closed: null };
+    return {
+      ...dto,
+      ...(together.length > 0 ? { cancelsWith: together.map(({ id, siteSlug }) => ({ id, siteSlug })) } : {}),
+      ...(note ? { cancelNote: note } : {}),
+      ...(closed ? { cancelClosed: closed } : {}),
+    };
   };
 
   r.get('/api/jobs/:id', { schema: { params: idParams, querystring: jobDetailQuery } }, async (req) => {
@@ -188,7 +194,9 @@ export function registerJobRoutes(app: FastifyInstance, deps: AppDeps): void {
         { cancelRequested: true },
       );
     }
-    throw conflict(`Job is ${job.status} and cannot be canceled`);
+    // Running, but past the point where it could stop: what the job says of it.
+    const closed = job.status === 'running' ? deps.worker.cancelInfo(job.id).closed : null;
+    throw conflict(closed ?? `Job is ${job.status} and cannot be canceled`);
   });
 }
 

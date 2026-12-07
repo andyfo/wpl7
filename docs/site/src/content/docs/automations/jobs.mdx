@@ -113,6 +113,10 @@ recovering a site undo their own steps instead.
 Jobs that run together, as the sites of one recovery do, are canceled together. The job's page lists
 the others under **Runs together with**, and asks first.
 
+A recovery says what a cancel does: until its sites are on the new server, it removes what it built.
+From then on a cancel would stop nothing, so **Cancel job** is turned off, with why beside it, and
+the job finishes on its own.
+
 A WP-CLI command, shell command or REST API request that has started cannot be interrupted. It runs
 to its end or to its time limit.
 

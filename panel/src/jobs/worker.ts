@@ -365,8 +365,10 @@ export class JobWorker {
   cancel(jobId: number): 'canceled' | 'requested' | 'not_cancelable' {
     const runner = this.runnerOf(jobId);
     if (runner !== null) {
-      // One timed out and still unwinding was asked to stop then.
+      // One timed out and still unwinding was asked to stop then. One past the point where it could
+      // stop is refused (JobContext.closeCancel).
       const entry = this.running.get(runner);
+      if (entry?.ctx.cancelClosed) return 'not_cancelable';
       if (entry) entry.ctx.cancelRequested = true;
       return 'requested';
     }
@@ -382,10 +384,42 @@ export class JobWorker {
     }
     const entry = this.running.get(jobId);
     if (entry) {
+      if (entry.ctx.cancelClosed) return 'not_cancelable';
       entry.ctx.cancelRequested = true;
       return 'requested';
     }
-    return 'not_cancelable';
+    return this.endLeftBehind(jobId) ? 'canceled' : 'not_cancelable';
+  }
+
+  /**
+   * What a cancel of this running job does now, and why it would do nothing once it is past that point
+   * (JobContext): the job's own, or for one that another job runs as part of its own, that job's.
+   */
+  cancelInfo(jobId: number): { note: string | null; closed: string | null } {
+    let ctx = this.running.get(jobId)?.ctx;
+    if (!ctx && this.running.size > 0) {
+      const runner = this.runnerOf(jobId);
+      ctx = runner === null ? undefined : this.running.get(runner)?.ctx;
+    }
+    return { note: ctx?.cancelNote ?? null, closed: ctx?.cancelClosed ?? null };
+  }
+
+  /**
+   * A job that another runs as part of its own (RegistryEntry.runBy), whose row still says running
+   * when neither runs any more - left behind - would keep its site busy until the panel restarts. A
+   * cancel ends it: whether it did.
+   */
+  private endLeftBehind(jobId: number): boolean {
+    const job = this.db.select({ type: jobs.type, status: jobs.status }).from(jobs).where(eq(jobs.id, jobId)).get();
+    if (!job || job.status !== 'running' || !getRegistry()[job.type as JobType]?.runBy) return false;
+    if (this.running.has(jobId) || this.zombieLanes.has(jobId)) return false;
+    const ended = this.db
+      .update(jobs)
+      .set({ status: 'canceled', finishedAt: Date.now() })
+      .where(and(eq(jobs.id, jobId), eq(jobs.status, 'running')))
+      .run().changes;
+    if (ended > 0) new JobContext(jobId, {}, this.db).warn('Canceled: nothing ran it any more.');
+    return ended > 0;
   }
 
   /** queued -> canceled for one job, with what its request reserved undone: whether it was queued. */

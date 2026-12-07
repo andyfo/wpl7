@@ -643,6 +643,10 @@ export interface JobDto {
    * while there are any.
    */
   cancelsWith?: { id: number; siteSlug: string | null }[];
+  /** A running job's own words for what a cancel does now, where it says more than every job does. Only on `GET /api/jobs/:id`. */
+  cancelNote?: string;
+  /** A running job past the point where a cancel could stop it: why. A cancel is refused then. Only on `GET /api/jobs/:id`. */
+  cancelClosed?: string;
 }
 
 /** `GET /jobs`. */

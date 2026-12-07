@@ -9,6 +9,13 @@ export class JobContext<TPayload = unknown> {
   private compensations: Compensation[] = [];
   private result: Record<string, unknown> | null = null;
   cancelRequested = false;
+  /**
+   * What a cancel does now, where that is more than the job page says of every job: shown before one is
+   * asked, and while the job stops (JobWorker.cancelInfo).
+   */
+  cancelNote: string | null = null;
+  /** Why a cancel would stop nothing any more, once the job is past that point: one asked then is refused. */
+  cancelClosed: string | null = null;
 
   constructor(
     readonly jobId: number,
@@ -31,6 +38,12 @@ export class JobContext<TPayload = unknown> {
   /** Register an undo for a resource that was just created. Runs in reverse order on failure. */
   pushCompensation(name: string, fn: () => Promise<void>): void {
     this.compensations.push({ name, fn });
+  }
+
+  /** From here on a cancel would stop nothing: refused, and the job page says why (`why`). */
+  closeCancel(why: string): void {
+    this.cancelClosed = why;
+    this.cancelNote = null;
   }
 
   /** Handlers call this between steps; a pending cancellation aborts the job cleanly. */
