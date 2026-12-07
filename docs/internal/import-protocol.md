@@ -434,7 +434,8 @@ reads one byte more than the cap, so such a file is never sent cut short as if w
 file whose size or mtime differs from its listing, and the panel uses what it got. A file that
 changes while it is read is read once more; if it changes again, the last read is returned and
 described. `error` is one of `missing`, `unreadable`, `too_large`, `excluded`, `not_a_file`, as for
-`range`. `next` is the first id not answered for, or null when all were.
+`range`. `next` is the first id not answered for, or null when all were. An answer has one entry at
+most for each id asked; the panel refuses one with more entries than `ids`.
 
 ### tables
 
@@ -695,6 +696,9 @@ import can go on after activating the plugin again. Deleting the plugin runs `un
 | `max_ms` | Half of PHP's `max_execution_time`, at most 10000 ms; 10000 when there is no limit. Counted from the request's start, WordPress's own loading included |
 | `max_bytes` | A twelfth of `memory_limit` (after `wp_raise_memory_limit('admin')`), at least 256 KiB, at most 8 MiB |
 | `max_row_bytes` | An eighth of `memory_limit`, at least 1 MiB, at most 15 MiB |
+
+The panel refuses a gzip answer that unpacks to more than it may hold: a `range` past its
+`length`, a file of a `bundle` past 1 MiB or all of its files past 64 MiB, an `sql` page past 64 MiB.
 
 A request that runs out of time ends with what it has, and the next one goes on: the walk
 (`snapshot`), the `files` hashes, `bundle` and `sql` all stop at `max_ms` after doing at least one
