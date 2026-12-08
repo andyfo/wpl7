@@ -92,8 +92,9 @@ none on the server with no destination to copy to, give way to those in Settings
 says so. The site is in no group but **All websites**. Its dev address comes back only under a dev
 domain the panel has now; otherwise it gets one under the target server's.
 
-A domain another site has taken since is left out. The site's database gets a new password, which
-WordPress reads by itself. A PHP site with its own database config needs it there, from the
+A domain another site has taken since is left out. A database or database user of the site's name
+that is on the server already is someone else's: the restore stops then, and changes nothing. The
+site's database gets a new password, which WordPress reads by itself. A PHP site with its own database config needs it there, from the
 **Database** tab. A site that does not answer once it is back is a warning in the log, not a failed
 job, so it can be repaired. Its domains' DNS records are left as they are: the job's log lists the
 ones to point at the server. A container app's settings are not in its backups: create the app

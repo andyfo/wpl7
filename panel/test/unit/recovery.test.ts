@@ -915,6 +915,20 @@ describe('recovery', () => {
     expect(w.dbAdmin.databases.has('bakery_shop')).toBe(true);
   });
 
+  it("leaves alone a database user of a deleted site's name that is there again: someone's login", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const { site, backup } = await deletedWithExtra(w, []);
+    w.dbAdmin.users.set(site.dbUser, 'someone-elses');
+
+    const done = await runJob(w, (await queueDeletedSiteRestore(w.core, backup.id, 1)).id);
+    expect(done).toMatchObject({
+      status: 'failed',
+      error: `A database user called ${site.dbUser} is on "local" and no site uses it. Remove it there, then try again. Nothing was changed.`,
+    });
+    expect(w.dbAdmin.users.get(site.dbUser)).toBe('someone-elses');
+    expect(w.db.select().from(sites).where(eq(sites.slug, site.slug)).get()).toBeUndefined();
+  });
+
   it("takes the names of a backup's other databases all at once: one taken by another site meanwhile leaves none behind", async () => {
     const w = await makeWorld({ exec: hostExec });
     const s2 = w.addSshServer('s2', { real: true, publicIp: '203.0.113.20' });

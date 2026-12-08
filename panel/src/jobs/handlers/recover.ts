@@ -595,9 +595,13 @@ async function stageRecovery(
   // ------------------------------------------------------------ 3: clear the way on the target
   if (sameServer) {
     // A deleted site's name may still have a database there that no site uses: someone's data,
-    // which is not this recovery's to drop.
+    // which is not this recovery's to drop. Or a database user: someone's login, whose password and
+    // grants dropping and making it again would take.
     if (prepared && hasDatabase(site) && (await target.dbAdmin.inventory()).some((r) => r.name === site.dbName)) {
       throw new Error(`A database called ${site.dbName} is on "${target.name}" and no site uses it. Delete it under Databases, then try again. Nothing was changed.`);
+    }
+    if (prepared && hasDatabase(site) && (await target.dbAdmin.userExists(site.dbUser))) {
+      throw new Error(`A database user called ${site.dbUser} is on "${target.name}" and no site uses it. Remove it there, then try again. Nothing was changed.`);
     }
     // What is left of the site there is not a working site, but it is not ours to delete either:
     // set aside, then kept for a day as the restore keeps the files it replaces.
