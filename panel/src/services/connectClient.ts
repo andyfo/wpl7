@@ -438,7 +438,7 @@ export class ConnectClient extends PluginClient {
     for (;;) {
       const encoding = this.state.encoding;
       const { answer } = await this.act<unknown>('fs_read', { path, offset, length, encoding }, { binary: encoding === 'raw' });
-      const read = this.decodeRange(answer, encoding, length);
+      const read = this.decodeRange(answer, encoding, length, `Part of "${path}"`);
       if (read) return read;
     }
   }

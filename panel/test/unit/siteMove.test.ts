@@ -1,9 +1,11 @@
+import dnsPromises from 'node:dns/promises';
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { backups, jobs, moveCleanups, servers, sites } from '../../src/db/schema.js';
-import { FakeDnsProvider, makeWorld, waitFor, type TestWorld } from '../helpers.js';
+import { FakeDnsProvider, addPhpSite, makeApp, makeWorld, waitFor, type TestWorld } from '../helpers.js';
+import type { MoveCheckDto } from '../../shared/types.js';
 import { asideContainerName, sitePaths } from '../../src/services/siteSpec.js';
 import { hostExec } from '../../src/lib/exec.js';
 import { autoFinalizeMoves } from '../../src/services/housekeeping.js';
@@ -402,5 +404,103 @@ describe('dev hostname records when a site moves back to the wildcard server', (
 
     const result = await moveHome(w, site.slug);
     expect(result.dns.manual).toEqual([{ host: site.devHostname, ip: PANEL_IP }]);
+  });
+});
+
+describe('Check now on a moved site', () => {
+  const HOUR = 3600_000;
+  afterEach(() => vi.restoreAllMocks());
+
+  /** What the machine's resolver answers: each name's A and AAAA records, and ENODATA for the rest. */
+  function answer(records: Record<string, { a?: string[]; aaaa?: string[] }>) {
+    const lookup = (kind: 'a' | 'aaaa') => async (host: string) => {
+      const found = records[host]?.[kind] ?? [];
+      if (found.length === 0) throw Object.assign(new Error(`query ENODATA ${host}`), { code: 'ENODATA' });
+      return found;
+    };
+    vi.spyOn(dnsPromises, 'resolve4').mockImplementation(lookup('a') as never);
+    vi.spyOn(dnsPromises, 'resolve6').mockImplementation(lookup('aaaa') as never);
+  }
+
+  /** A site moved to s2 (203.0.113.9) `age` ago, its old copy still on server 1. */
+  async function moved(age: number) {
+    const w = await makeWorld();
+    const s2 = w.addSshServer('s2', { publicIp: '203.0.113.9' });
+    const site = addPhpSite(w, 'shop', { serverId: s2.id, domains: ['shop.example.com', 'www.shop.example.com'] });
+    const cleanup = w.db
+      .insert(moveCleanups)
+      .values({
+        siteId: site.id, siteSlug: site.slug, sourceServerId: 1, targetServerId: s2.id,
+        containerName: site.containerName, dbName: '', dbUser: '', filesPath: sitePaths(w.config, site.slug).root,
+        verifyHosts: JSON.stringify(['shop.example.com', 'www.shop.example.com']), targetIp: '203.0.113.9',
+        status: 'pending', createdAt: Date.now() - age,
+      })
+      .returning()
+      .get();
+    const { app } = await makeApp(w);
+    const login = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { username: 'admin', password: 'correct-horse-battery' } });
+    const c = login.cookies.find((x) => x.name === 'panel.sid')!;
+    const headers = { cookie: `${c.name}=${c.value}`, 'x-csrf': '1' };
+    const check = () => app.inject({ method: 'POST', url: '/api/sites/shop/move/check', headers });
+    const queued = () => w.db.select().from(jobs).where(eq(jobs.type, 'site.moveFinalize')).all();
+    return { w, app, headers, cleanup, check, queued };
+  }
+
+  it('says where each hostname points, and queues the removal once every one points only at the new server', async () => {
+    const { cleanup, check, queued } = await moved(25 * HOUR);
+
+    // The old address still in one answer, as the daily check would see it.
+    answer({ 'shop.example.com': { a: ['203.0.113.9'] }, 'www.shop.example.com': { a: ['203.0.113.9', '198.51.100.1'] } });
+    let res = await check();
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({
+      hosts: [
+        { host: 'shop.example.com', ipv4: ['203.0.113.9'], ipv6: [], ok: true },
+        { host: 'www.shop.example.com', ipv4: ['203.0.113.9', '198.51.100.1'], ipv6: [], ok: false },
+      ],
+      dueAt: cleanup.createdAt + 24 * HOUR,
+      job: null,
+    } satisfies MoveCheckDto);
+
+    // IPv6, which the panel cannot follow, and a name with no records at all.
+    answer({ 'shop.example.com': { a: ['203.0.113.9'], aaaa: ['2001:db8::1'] } });
+    res = await check();
+    expect((res.json() as MoveCheckDto).hosts).toEqual([
+      { host: 'shop.example.com', ipv4: ['203.0.113.9'], ipv6: ['2001:db8::1'], ok: false },
+      { host: 'www.shop.example.com', ipv4: [], ipv6: [], ok: false },
+    ]);
+    expect(queued()).toEqual([]);
+
+    answer({ 'shop.example.com': { a: ['203.0.113.9'] }, 'www.shop.example.com': { a: ['203.0.113.9'] } });
+    res = await check();
+    expect(res.statusCode).toBe(202);
+    const body = res.json() as MoveCheckDto;
+    expect(body.hosts.map((h) => h.ok)).toEqual([true, true]);
+    expect(body.job?.type).toBe('site.moveFinalize');
+    expect(res.headers.location).toBe(`/api/jobs/${body.job!.id}`);
+    expect(queued().map((j) => JSON.parse(j.payload))).toEqual([{ cleanupId: cleanup.id }]);
+
+    // Asked again while that removal waits: refused, not queued twice.
+    res = await check();
+    expect(res.statusCode).toBe(409);
+    expect(queued()).toHaveLength(1);
+  });
+
+  it('removes nothing before the move is a day old, whatever DNS says', async () => {
+    const { cleanup, check, queued } = await moved(HOUR);
+    answer({ 'shop.example.com': { a: ['203.0.113.9'] }, 'www.shop.example.com': { a: ['203.0.113.9'] } });
+    const res = await check();
+    expect(res.statusCode).toBe(200);
+    const body = res.json() as MoveCheckDto;
+    expect(body.hosts.map((h) => h.ok)).toEqual([true, true]);
+    expect([body.dueAt, body.job]).toEqual([cleanup.createdAt + 24 * HOUR, null]);
+    expect(queued()).toEqual([]);
+  });
+
+  it('answers 404 once there is no move to finish', async () => {
+    const { w, app, headers, cleanup } = await moved(25 * HOUR);
+    w.db.update(moveCleanups).set({ status: 'done', finalizedAt: Date.now() }).where(eq(moveCleanups.id, cleanup.id)).run();
+    const res = await app.inject({ method: 'POST', url: '/api/sites/shop/move/check', headers });
+    expect([res.statusCode, res.json().error.message]).toEqual([404, 'No pending move cleanup for this site']);
   });
 });

@@ -252,6 +252,26 @@ export interface SiteDetail extends SiteSummary {
   container: AppDto | null;
 }
 
+/** Where one hostname of a moved site points, as the move's daily check asks DNS. */
+export interface MoveHostCheckDto {
+  host: string;
+  /** Its A records; empty when DNS gave none. */
+  ipv4: string[];
+  /** Its AAAA records. Any at all keep the old copy: the panel cannot check where IPv6 leads. */
+  ipv6: string[];
+  /** Only the new server's address, and no IPv6. */
+  ok: boolean;
+}
+
+/** `POST /api/sites/:slug/move/check`: the move's daily check, run now. */
+export interface MoveCheckDto {
+  hosts: MoveHostCheckDto[];
+  /** A day after the move. The old copy is never removed automatically before then. */
+  dueAt: number;
+  /** The old copy's removal, queued because every hostname passed and the move is a day old. */
+  job: JobDto | null;
+}
+
 /** A container app's environment variable. A secret's value is never sent: `value` is null, `set` says whether it has one. */
 export interface AppEnvDto {
   name: string;

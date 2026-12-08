@@ -258,6 +258,15 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
       },
       {
         method: 'POST',
+        path: '/api/sites/:slug/move/check',
+        summary: "Run the move's daily DNS check now, which queues the parked copy's removal as the daily one would",
+        returns:
+          '{hosts: [{host, ipv4, ipv6, ok}], dueAt, job: JobDto|null}: 202 with the job when every hostname points only at the new server and the move is a day old (dueAt); 404 with no move to finish',
+        job: true,
+        level: 'manage',
+      },
+      {
+        method: 'POST',
         path: '/api/sites/:slug/reconcile',
         summary: 'Re-apply the isolation policy (network, capabilities, limits, mail credential); retries a failed PHP-FPM move',
         job: true,
@@ -2952,7 +2961,7 @@ export const API_DOC_RECIPES: ApiDocRecipe[] = [
     id: 'godmode',
     title: 'Work with WP Godmode on a site',
     intro:
-      "Send a chat a message, wait while it works, answer what it asks and read the reply - what an admin does in the plugin's own screen. The same calls work on a site hosted elsewhere once WP Godmode registers its commands with WPL7 Connect.",
+      "Send a chat a message, wait while it works, answer what it asks and read the reply - what an admin does in the plugin's own screen. The same calls work on a site hosted elsewhere, with WP Godmode 2.0.3 or later.",
     steps: [
       {
         comment: "The plugin's own guide to its commands, for the version on this site: the loop, cards, errors.",

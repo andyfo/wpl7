@@ -21,7 +21,10 @@ describe("a database client's error, without the site's data or the panel's secr
     expect(redactSqlError("ERROR 1292 (22007) at line 3: Truncated incorrect INTEGER value: 'card 4111'")).toBe("ERROR 1292 (22007) at line 3: Truncated incorrect INTEGER value: '…'");
   });
 
-  it('keeps what names things: tables, columns, keys, users, clauses', () => {
+  it('keeps what names things: databases, tables, columns, keys, users, clauses', () => {
+    expect(redactSqlError("ERROR 1007 (HY000) at line 1: Can't create database 'wp_shop_orders'; database exists")).toBe(
+      "ERROR 1007 (HY000) at line 1: Can't create database 'wp_shop_orders'; database exists",
+    );
     expect(redactSqlError("ERROR 1146 (42S02) at line 1: Table 'site.wp_x' doesn't exist")).toBe("ERROR 1146 (42S02) at line 1: Table 'site.wp_x' doesn't exist");
     expect(redactSqlError(failed("INSERT INTO u (k, nope) VALUES ('erin-secret', 1)", "ERROR 1054 (42S22) at line 1: Unknown column 'nope' in 'INSERT INTO'"))).toBe(
       "ERROR 1054 (42S22) at line 1: Unknown column 'nope' in 'INSERT INTO'",

@@ -5,12 +5,15 @@ sidebar:
   order: 15
 sources:
   - panel/web/src/pages/SiteDetail.tsx
+  - panel/web/src/components/MoveCleanupBanner.tsx
   - panel/src/services/sites.ts
   - panel/src/jobs/handlers/move.ts
   - panel/src/jobs/handlers/moveHelpers.ts
   - panel/src/services/housekeeping.ts
   - panel/shared/schemas.ts
 ---
+
+import Since from '~/components/Since.astro';
 
 On a [fleet](/docs/reference/glossary/#fleet), a site can move to another of your servers. The
 panel copies its files and databases, starts it there and switches the traffic over. The old
@@ -54,9 +57,13 @@ A stopped site is started on the target for the check, then stopped again.
 ## Finalize the move
 
 The nightly [housekeeping](/docs/reference/glossary/#housekeeping) removes the old copy once
-the move is a day old and every hostname resolves only to the new server. To remove it sooner,
-choose **Finalize now** in the **Move cleanup pending** banner on the **Overview** tab. Wait
-until DNS points at the new server, because the old one stops forwarding then.
+the move is a day old and every hostname resolves only to the new server. To act sooner, use the
+**Move cleanup pending** banner on the **Overview** tab:
+
+- <Since v="0.6.0" /> **Check now** runs that check at once and lists where each hostname points.
+  It removes the old copy when the nightly run would.
+- **Finalize now** removes the old copy whatever DNS says. Wait until DNS points at the new
+  server, because the old one stops forwarding then.
 
 ## If a move fails
 

@@ -12,7 +12,7 @@ import {
   type PullResponse,
   type PullTransport,
 } from '../../src/services/importPull.js';
-import { FakeSourceSite, fakeTable } from '../importFake.js';
+import { FakeSourceSite, fakeTable, gzipOfZeros } from '../importFake.js';
 
 const TOKEN = 'n3Q8m1X0pR6tYv2Lk9Hs4Wd7Fg5Jc0Bz1Ae8Uq3Ti6O';
 const lookup = async () => [{ address: '203.0.113.80', family: 4 }];
@@ -163,6 +163,129 @@ describe('the pull client', () => {
     );
     await expect(client.ping()).rejects.toThrow(/will not connect to the old site/);
     expect(sent).toBe(false);
+  });
+});
+
+describe('gzip from the old site', () => {
+  const MIB = 1024 * 1024;
+
+  /** A client that has pinged the fake, so bundles and SQL travel gzipped, and ranges too; the snapshot listed. */
+  async function gzipping(fake: FakeSourceSite) {
+    const encodings: string[] = [];
+    fake.onRequest = (action, params) => {
+      if (params.encoding !== undefined) encodings.push(`${action}:${String(params.encoding)}`);
+    };
+    const { client, sleeps } = clientOf(fake.transport, { state: { encoding: 'gzip' } });
+    await client.ping();
+    const snap = await client.snapshot('start');
+    const ids = new Map((await client.files(snap.snapshot_id, 0, 100)).entries.map((e) => [e.p, e.id]));
+    return { client, sleeps, snapshotId: snap.snapshot_id, id: (path: string) => ids.get(path)!, encodings };
+  }
+
+  /** The error a call ends with, and how long it took to come. */
+  async function failure(call: () => Promise<unknown>): Promise<{ err: ImportSourceError; ms: number }> {
+    const started = performance.now();
+    const err = await call().then(
+      () => {
+        throw new Error('the call went through');
+      },
+      (e: unknown) => e,
+    );
+    expect(err).toBeInstanceOf(ImportSourceError);
+    return { err: err as ImportSourceError, ms: performance.now() - started };
+  }
+
+  it('unpacks a range, a bundle and a page of SQL', async () => {
+    const bin = crypto.randomBytes(1000);
+    const fake = new FakeSourceSite({ token: TOKEN, importId: 7, files: { 'a.bin': bin, 'b.txt': 'hello' }, tables: [fakeTable('wpx_options', [[1, 'x']])] });
+    const { client, snapshotId, id, encodings } = await gzipping(fake);
+    // Exactly the length asked for: the cap is that many bytes.
+    expect(await client.range(id('a.bin'), 0, 1000, 'refresh')).toMatchObject({ kind: 'data', data: bin, size: 1000 });
+    expect((await client.bundle(snapshotId, [id('a.bin'), id('b.txt')], 65536)).files).toMatchObject([
+      { id: id('a.bin'), data: bin },
+      { id: id('b.txt'), data: Buffer.from('hello') },
+    ]);
+    expect((await client.sql('wpx_options', '', 65536)).sql).toContain("INSERT INTO `wpx_options` (`id`,`value`) VALUES (1,'x');");
+    expect(encodings).toEqual(['range:gzip', 'bundle:gzip', 'sql:gzip']);
+  });
+
+  it('refuses gzip that unpacks a byte past what the answer may hold: at once, and for good', async () => {
+    const fake = new FakeSourceSite({ token: TOKEN, importId: 7, files: { 'a.bin': crypto.randomBytes(1000) }, tables: [fakeTable('wpx_options', [[1, 'x']])] });
+    const { client, sleeps, snapshotId, id } = await gzipping(fake);
+    const cases = [
+      { action: 'range', bomb: 1000 + 1, call: () => client.range(id('a.bin'), 0, 1000, 'refresh'), message: `Part of file #${id('a.bin')} arrived as gzip that unpacks to more than 1000 B.` },
+      { action: 'bundle', bomb: MIB + 1, call: () => client.bundle(snapshotId, [id('a.bin')], 65536), message: `A file of the bundle (#${id('a.bin')}) arrived as gzip that unpacks to more than 1.0 MiB.` },
+      { action: 'sql', bomb: 64 * MIB + 1, call: () => client.sql('wpx_options', '', 65536), message: 'A page of wpx_options arrived as gzip that unpacks to more than 64.0 MiB.' },
+    ] as const;
+    for (const c of cases) {
+      fake.gzipBombs[c.action] = c.bomb;
+      const asked = fake.count(c.action);
+      const { err } = await failure(c.call);
+      expect(err).toMatchObject({ code: 'mangled', fatal: true, message: c.message });
+      // At once: asked once, with no wait for another try, as a site sends the same again.
+      expect(fake.count(c.action) - asked).toBe(1);
+    }
+    expect(sleeps).toEqual([]);
+  });
+
+  it('stops unpacking at the cap: a gigabyte of zeros in a megabyte of gzip is refused in moments', async () => {
+    const bomb = gzipOfZeros(1024 * MIB).toString('base64');
+    const answers: Record<string, unknown> = {
+      ping: PING,
+      range: { data: bomb, size: 1024 * MIB, mtime: 1_700_000_000, sha256: '0'.repeat(64) },
+      bundle: { files: [{ id: 3, size: 1024 * MIB, mtime: 1_700_000_000, sha256: '0'.repeat(64), data: bomb }], next: null },
+    };
+    const { client } = clientOf(async (req) => plugin(200, answers[req.url.pathname.split('/').pop()!]), { state: { encoding: 'gzip' } });
+    await client.ping();
+    const cases = [
+      { call: () => client.range(3, 0, MIB, 'refresh'), message: 'Part of file #3 arrived as gzip that unpacks to more than 1.0 MiB.' },
+      { call: () => client.bundle('a1b2c3', [3], 65536), message: 'A file of the bundle (#3) arrived as gzip that unpacks to more than 1.0 MiB.' },
+    ];
+    for (const c of cases) {
+      const { err, ms } = await failure(c.call);
+      expect(err).toMatchObject({ code: 'mangled', fatal: true, message: c.message });
+      // Unpacked whole, a gigabyte takes seconds; stopped at the cap, a few milliseconds.
+      expect(ms).toBeLessThan(1000);
+    }
+  });
+
+  it('never unpacks past 64 MiB, whatever length the site’s own limits had the panel ask for', async () => {
+    const bomb = gzipOfZeros(64 * MIB + 1).toString('base64');
+    const { client } = clientOf(async () => plugin(200, { data: bomb, size: 128 * MIB, mtime: 1_700_000_000, sha256: '0'.repeat(64) }), { state: { encoding: 'gzip' } });
+    // NaN: what an import asks for when the site's ping has no number for max_bytes, and what zlib takes for no limit.
+    for (const length of [128 * MIB, Number.NaN]) {
+      const { err } = await failure(() => client.range(3, 0, length, 'refresh'));
+      expect(err).toMatchObject({ code: 'mangled', fatal: true, message: 'Part of file #3 arrived as gzip that unpacks to more than 64.0 MiB.' });
+    }
+  });
+
+  it('refuses a bundle that answers for more files than were asked for, before unpacking any', async () => {
+    // Not gzip at all: unpacked first, the first entry would fail on that instead.
+    const files = Array.from({ length: 4 }, (_, i) => ({ id: i + 1, size: 1, mtime: 1_700_000_000, sha256: '0'.repeat(64), data: Buffer.from('not gzip').toString('base64') }));
+    const { client } = clientOf(async (req) => (req.url.pathname.endsWith('/ping') ? plugin(200, PING) : plugin(200, { files, next: null })));
+    await client.ping();
+    const { err } = await failure(() => client.bundle('a1b2c3', [1, 2, 3], 65536));
+    expect(err).toMatchObject({ code: 'mangled', fatal: true, message: 'The bundle answered for 4 files when 3 were asked for.' });
+  });
+
+  it('refuses a bundle whose files unpack past 64 MiB in all, each within its own 1 MiB', async () => {
+    const mib = gzipOfZeros(MIB).toString('base64');
+    const sum = crypto.createHash('sha256').update(Buffer.alloc(MIB)).digest('hex');
+    const ids = Array.from({ length: 65 }, (_, i) => i + 1);
+    const files = ids.map((id) => ({ id, size: MIB, mtime: 1_700_000_000, sha256: sum, data: mib }));
+    const { client } = clientOf(async (req) => (req.url.pathname.endsWith('/ping') ? plugin(200, PING) : plugin(200, { files, next: null })));
+    await client.ping();
+    const { err } = await failure(() => client.bundle('a1b2c3', ids, 65536));
+    expect(err).toMatchObject({ code: 'mangled', fatal: true, message: 'The files of the bundle unpack to more than 64.0 MiB in all.' });
+  });
+
+  it('refuses gzip that does not unpack, for good', async () => {
+    const { client } = clientOf(async (req) =>
+      req.url.pathname.endsWith('/ping') ? plugin(200, PING) : plugin(200, { gz: Buffer.from('not gzip at all').toString('base64'), next: null, rows: 1, skipped: [] }),
+    );
+    await client.ping();
+    const { err } = await failure(() => client.sql('wpx_options', '', 65536));
+    expect(err).toMatchObject({ code: 'mangled', fatal: true, message: 'A page of wpx_options arrived as gzip that does not unpack (incorrect header check).' });
   });
 });
 
