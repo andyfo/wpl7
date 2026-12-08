@@ -8,6 +8,7 @@ sources:
   - panel/web/src/pages/sitesView.ts
   - panel/web/src/components/sites/SiteSection.tsx
   - panel/web/src/pages/SiteDetail.tsx
+  - panel/web/src/components/MoveCleanupBanner.tsx
   - panel/web/src/components/SiteCreation.tsx
   - panel/web/src/lib/siteHealth.ts
   - panel/src/lib/httpProbe.ts
@@ -104,9 +105,9 @@ The page's header shows the site's title, its badges and its address. The tabs:
 | **Settings** | PHP version, domains, [caching](/docs/sites/caching/), container limits and deleting the site. See [Site settings](/docs/sites/settings/). |
 
 On a fleet, **Overview** also offers **Change server**. Banners appear there when the site's
-outgoing mail is suspended, with **Resume mail**, and after a move, with **Finalize now**. One also
-appears when the site [could not move to PHP-FPM](/docs/panel/updating/#if-a-site-cannot-move), with
-**Retry**.
+outgoing mail is suspended, with **Resume mail**, and after a move, with **Check now** and
+**Finalize now**. One also appears when the site
+[could not move to PHP-FPM](/docs/panel/updating/#if-a-site-cannot-move), with **Retry**.
 
 A site hosted elsewhere has four of these tabs: **Overview**, **Backups**, **WordPress** and
 **Settings**. See [Sites hosted elsewhere](/docs/sites/external/). A PHP site has every tab above

@@ -33,8 +33,10 @@ import { jobToDto, seesCommands, viewerOf } from '../lib/dto.js';
 import { requireAccess } from '../plugins/auth.js';
 import { checkSiteUrl, clearSiteCaches, siteContainerStack } from '../services/siteCaches.js';
 import type { AppDeps } from './deps.js';
+import type { MoveCheckDto } from '../../shared/types.js';
 import { isPhpSite, phpNoPageCache } from '../lib/siteKind.js';
 import { resolveTargetServer } from '../services/sites.js';
+import { checkMove } from '../services/housekeeping.js';
 import { audit } from '../lib/audit.js';
 
 /**
@@ -356,5 +358,29 @@ export function registerSiteRoutes(app: FastifyInstance, deps: AppDeps): void {
       { serverId: cleanup.sourceServerId },
     );
     return reply.status(202).header('location', `/api/jobs/${job.id}`).send({ job: jobToDto(job, viewerOf(req)) });
+  });
+
+  // The daily check of a moved site, now: where each hostname points, and the old copy's removal,
+  // queued when the daily check would queue it.
+  r.post('/api/sites/:slug/move/check', { schema: { params: slugParams } }, async (req, reply) => {
+    const site = deps.sites.bySlug(req.params.slug);
+    const cleanup = deps.db
+      .select()
+      .from(moveCleanups)
+      .where(and(eq(moveCleanups.siteId, site.id), eq(moveCleanups.status, 'pending')))
+      .get();
+    if (!cleanup) throw notFound('No pending move cleanup for this site');
+    const check = await checkMove(cleanup);
+    const job = check.ready
+      ? deps.worker.enqueue(
+          'site.moveFinalize',
+          { cleanupId: cleanup.id },
+          { id: site.id, slug: site.slug, serverId: cleanup.sourceServerId },
+          { serverId: cleanup.sourceServerId },
+        )
+      : null;
+    const body: MoveCheckDto = { hosts: check.hosts, dueAt: check.dueAt, job: job && jobToDto(job, viewerOf(req)) };
+    if (!job) return reply.send(body);
+    return reply.status(202).header('location', `/api/jobs/${job.id}`).send(body);
   });
 }
