@@ -131,8 +131,12 @@ function offsiteCopy(
  * A site that lived on a server that is gone now: its row and its backup's row point there, the
  * server does not answer, and nothing of it is left anywhere but the backup's offsite copy.
  */
-async function siteOnLostServer(w: TestWorld, target: FakeServerPorts) {
+async function siteOnLostServer(w: TestWorld, target: FakeServerPorts, extras: string[] = []) {
   const site = await makeSite(w);
+  for (const name of extras) {
+    w.db.insert(siteDatabases).values({ siteId: site.id, name, createdAt: Date.now() }).run();
+    w.dbAdmin.databases.add(name);
+  }
   const backup = await w.core.backup.create(site, 'scheduled', {});
   const remote = fs.mkdtempSync(path.join(w.config.srvRoot, 'remote-'));
   fs.cpSync(backup.path, remote, { recursive: true });
@@ -145,7 +149,7 @@ async function siteOnLostServer(w: TestWorld, target: FakeServerPorts) {
   // Nothing of it on server 1, which only stood in for the lost server while it was made.
   fs.rmSync(sitePaths(w.config, site.slug).root, { recursive: true, force: true });
   fs.rmSync(backup.path, { recursive: true, force: true });
-  w.dbAdmin.databases.delete(site.dbName);
+  for (const name of [site.dbName, ...extras]) w.dbAdmin.databases.delete(name);
   w.docker.containers.delete(site.containerName);
   return { site: w.db.select().from(sites).where(eq(sites.id, site.id)).get()!, backup, destinationId, lost, exec };
 }
@@ -164,6 +168,20 @@ async function alsoOnLostServer(w: TestWorld, target: FakeServerPorts, lostId: n
   w.dbAdmin.databases.delete(site.dbName);
   w.docker.containers.delete(site.containerName);
   return { site: w.db.select().from(sites).where(eq(sites.id, site.id)).get()!, backup };
+}
+
+/** A deleted site whose last backup holds another database of it, bakery_crm: row, databases, container and folder gone. */
+async function deletedWithExtra(w: TestWorld) {
+  const site = await makeSite(w);
+  w.db.insert(siteDatabases).values({ siteId: site.id, name: 'bakery_crm', createdAt: Date.now() }).run();
+  w.dbAdmin.databases.add('bakery_crm');
+  const backup = await w.core.backup.create(site, 'final', {});
+  w.db.delete(sites).where(eq(sites.id, site.id)).run();
+  for (const name of [site.dbName, 'bakery_crm']) w.dbAdmin.databases.delete(name);
+  w.dbAdmin.users.delete(site.dbUser);
+  w.docker.containers.delete(site.containerName);
+  fs.rmSync(sitePaths(w.config, site.slug).root, { recursive: true, force: true });
+  return { site, backup };
 }
 
 /** A recovery of `lead` that brings `follower` back with it, queued as Recover sites queues one (services/recovery.ts). */
@@ -810,6 +828,70 @@ describe('recovery', () => {
     expect(w.dbAdmin.databases.has('bakery_crm')).toBe(false);
     expect((await runJob(w, (await queueDeletedSiteRestore(w.core, backup.id, 1)).id)).status).toBe('succeeded');
     expect(w.dbAdmin.databases.has('bakery_crm')).toBe(true);
+  });
+
+  it('drops with the rest a database it made part-way, whose create failed and was not undone, so the next restore works', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const { site, backup } = await deletedWithExtra(w);
+    // Made, then the connection goes before its grant, and its own drop with it.
+    const create = w.dbAdmin.createExtraDb.bind(w.dbAdmin);
+    let partly = true;
+    w.dbAdmin.createExtraDb = async (name: string, user: string) => {
+      if (name !== 'bakery_crm' || !partly) return create(name, user);
+      partly = false;
+      w.dbAdmin.databases.add(name);
+      throw new Error('Lost connection to MySQL server during query');
+    };
+
+    const first = await runJob(w, (await queueDeletedSiteRestore(w.core, backup.id, 1)).id);
+    expect(first).toMatchObject({ status: 'failed', error: 'Lost connection to MySQL server during query' });
+    expect(await logOf(w, first.id)).toContain(`Nothing of "${site.slug}" is left on "local"; its backups are as they were.`);
+    expect(w.dbAdmin.databases.has('bakery_crm')).toBe(false);
+    expect((await runJob(w, (await queueDeletedSiteRestore(w.core, backup.id, 1)).id)).status).toBe('succeeded');
+  });
+
+  it("never makes a database it did not make the site's own: one that took the name meanwhile stays someone else's", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const { site, backup } = await deletedWithExtra(w);
+    // Another database takes the name as the restore gets to it...
+    const create = w.dbAdmin.createExtraDb.bind(w.dbAdmin);
+    w.dbAdmin.createExtraDb = async (name: string, user: string) => {
+      if (name !== 'bakery_crm') return create(name, user);
+      w.dbAdmin.databases.add(name);
+      throw new Error("Can't create database 'bakery_crm'; database exists");
+    };
+    // ...and the undoing does not finish, so the site stays, to be deleted.
+    const dropSite = w.dbAdmin.dropSiteDb.bind(w.dbAdmin);
+    let stuck = true;
+    w.dbAdmin.dropSiteDb = async (dbName: string, dbUser: string) => {
+      if (stuck && w.dbAdmin.databases.has(dbName)) throw new Error('Lock wait timeout exceeded');
+      return dropSite(dbName, dbUser);
+    };
+
+    const done = await runJob(w, (await queueDeletedSiteRestore(w.core, backup.id, 1)).id);
+    expect(done.status).toBe('failed');
+    expect(done.error).toContain(`Undoing it did not finish: drop database ${site.dbName} on "local".`);
+    expect(w.db.select().from(sites).where(eq(sites.slug, site.slug)).get()!.status).toBe('error');
+    expect(w.db.select().from(siteDatabases).where(eq(siteDatabases.name, 'bakery_crm')).get()).toBeUndefined();
+    // Deleting the site leaves it alone.
+    stuck = false;
+    expect((await runJob(w, w.deps.sites.delete(site.slug, false).id)).status).toBe('succeeded');
+    expect(w.dbAdmin.databases.has('bakery_crm')).toBe(true);
+  });
+
+  it("takes the names of a backup's other databases all at once: one taken by another site meanwhile leaves none behind", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const s2 = w.addSshServer('s2', { real: true, publicIp: '203.0.113.20' });
+    const { site, backup } = await siteOnLostServer(w, s2, ['bakery_crm', 'bakery_shop']);
+    // Gone from the site since its backup: the recovery brings them back as its own.
+    w.db.delete(siteDatabases).where(eq(siteDatabases.siteId, site.id)).run();
+    // The second name goes to another site as the recovery takes them.
+    const reserve = w.core.databases.reserve.bind(w.core.databases);
+    w.core.databases.reserve = (siteId: number, name: string, by: string | null) => (name === 'bakery_shop' ? null : reserve(siteId, name, by));
+
+    const done = await runJob(w, (await queueSiteRecovery(w.core, site, { backupId: backup.id, targetServerId: s2.id })).id);
+    expect(done.error).toBe("The backup's database bakery_shop is another site's now. Nothing was changed.");
+    expect(w.core.databases.extraNames(site.id)).toEqual([]);
   });
 
   it('can be canceled until the sites are cut over, and says what that does; after, a cancel is refused, saying why', async () => {

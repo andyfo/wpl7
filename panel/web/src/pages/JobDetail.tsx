@@ -79,6 +79,8 @@ export function JobDetail() {
   const onCancel = job.cancelNote ?? 'It stops at the next safe step; what it already did is not rolled back.';
   const closed = job.cancelClosed ?? null;
   const readOnly = meta.data?.maintenance ? 'The panel is read-only while it updates' : undefined;
+  // A confirmation left open while the job passes the point where it could stop, or ends, says why it does nothing now.
+  const notNow = readOnly ?? closed ?? (job.status === 'queued' || job.status === 'running' ? undefined : 'It has ended.');
   const firstError = firstErrorSeq(logs);
   const info = jobInfo(job.type);
   const scheduleName = (sid: number) => (schedules.data ?? []).find((s) => s.id === sid)?.name ?? null;
@@ -253,8 +255,8 @@ export function JobDetail() {
           title={`Cancel “${jobLabel(job.type)}”`}
           submitLabel={together.length === 0 ? 'Cancel the job' : together.length === 1 ? 'Cancel both' : 'Cancel them all'}
           danger
-          disabled={!!readOnly}
-          disabledReason={readOnly}
+          disabled={!!notNow}
+          disabledReason={notNow}
           onClose={() => setConfirmCancel(false)}
           onSubmit={cancel}
         >
@@ -264,7 +266,7 @@ export function JobDetail() {
             </p>
           )}
           <p className="text-neutral-700">
-            {job.status === 'running' ? `It is running. ${onCancel}` : 'None of them has started.'}
+            {notNow ?? (job.status === 'running' ? `It is running. ${onCancel}` : 'None of them has started.')}
           </p>
         </ActionDialog>
       )}

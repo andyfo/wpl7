@@ -45,6 +45,9 @@ export interface ProtectionHold {
   release: (() => void) | null;
 }
 
+/** MariaDB's answer to a database made under a name that is taken (1007), as the panel's and the CLI's errors carry it. */
+const NAME_TAKEN = /Can't create database '[^']*'; database exists/;
+
 /**
  * Bring a site up on a server it does not exist on yet, from staged files and a dump: files in
  * place, database, network, mail login, container, start - and a probe when asked. Every step
@@ -75,6 +78,12 @@ export async function restoreSiteOnServer(
     probe: { host: string; timeoutMs: number; message: string } | null;
     /** A container app's: the image its container is made from on the target. */
     appImage?: string;
+    /**
+     * Gets the name of each other database it made on the target, or may have made, when its create
+     * failed part-way: the ones whose drop it arms, as against a name found taken there, which is
+     * someone else's.
+     */
+    madeExtras?: Set<string>;
   },
 ): Promise<void> {
   const app = isContainerApp(site);
@@ -131,12 +140,22 @@ export async function restoreSiteOnServer(
   }
   for (const extra of source.kind === 'archive' ? (source.extraDbs ?? []) : []) {
     ctx.info(`Creating and importing database ${extra.name} on the target…`);
-    // Armed after the create, unlike the rest: createExtraDb undoes its own half-way failure, and
-    // a create that failed because the name is taken there must not drop what it found.
-    await target.dbAdmin.createExtraDb(extra.name, site.dbUser);
-    ctx.pushCompensation(`drop database ${extra.name} on "${target.name}"`, async () => {
-      await target.dbAdmin.dropDb(extra.name);
-    });
+    // Armed once the create is past the name, unlike the rest: a create that failed because the name
+    // is taken there must not drop what it found. One that failed later may have made the database
+    // and not dropped it again, its connection gone: that is dropped with the rest, or said to be left.
+    const armDrop = () => {
+      opts.madeExtras?.add(extra.name);
+      ctx.pushCompensation(`drop database ${extra.name} on "${target.name}"`, async () => {
+        await target.dbAdmin.dropDb(extra.name);
+      });
+    };
+    try {
+      await target.dbAdmin.createExtraDb(extra.name, site.dbUser);
+    } catch (err) {
+      if (!NAME_TAKEN.test(err instanceof Error ? err.message : String(err))) armDrop();
+      throw err;
+    }
+    armDrop();
     await target.dbAdmin.importFrom(extra.sqlGz, extra.name);
   }
   ctx.checkCanceled();

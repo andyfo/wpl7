@@ -633,19 +633,26 @@ async function stageRecovery(
     if (hasDatabase(site)) await target.dbAdmin.dropSiteDb(site.dbName, site.dbUser);
   }
 
-  // Databases the backup holds that the site no longer lists come back as the site's.
-  const reserved: { id: number; name: string }[] = [];
-  for (const name of inBackup.filter((n) => !extrasBefore.includes(n))) {
-    const id = s.databases.reserve(site.id, name, null);
-    if (id === null) throw new Error(`The backup's database ${name} is another site's now. Nothing was changed.`);
-    reserved.push({ id, name });
-  }
+  // Databases the backup holds that the site no longer lists come back as the site's: every name taken
+  // in the panel at once, or none, so that one taken by another site meanwhile leaves no other behind.
+  const reserved = s.db.transaction(() =>
+    inBackup
+      .filter((n) => !extrasBefore.includes(n))
+      .map((name) => {
+        const id = s.databases.reserve(site.id, name, null);
+        if (id === null) throw new Error(`The backup's database ${name} is another site's now. Nothing was changed.`);
+        return { id, name };
+      }),
+  );
+  // Those this recovery made, or may have made, on the target (restoreSiteOnServer).
+  const madeExtras = new Set<string>();
   if (reserved.length > 0) {
     ctx.pushCompensation('forget the databases reserved for the recovery', async () => {
-      // A deleted site made again stays when its undoing does not finish (recoverSites): a database of
-      // it still on the target stays its own, so that deleting the site removes it too.
-      const left = prepared ? new Set((await target.dbAdmin.inventory()).map((row) => row.name)) : new Set<string>();
-      const forgotten = reserved.filter((r) => !left.has(r.name)).map((r) => r.id);
+      // A deleted site made again stays when its undoing does not finish (recoverSites): a database it
+      // made that is still on the target stays its own, so that deleting the site removes it too. One
+      // of that name that it did not make is someone else's, and never becomes the site's.
+      const there = prepared && madeExtras.size > 0 ? new Set((await target.dbAdmin.inventory()).map((row) => row.name)) : new Set<string>();
+      const forgotten = reserved.filter((r) => !(madeExtras.has(r.name) && there.has(r.name))).map((r) => r.id);
       if (forgotten.length > 0) s.db.delete(siteDatabases).where(inArray(siteDatabases.id, forgotten)).run();
     });
   }
@@ -668,6 +675,7 @@ async function stageRecovery(
       routing: true,
       requireWpConfig: site.app === 'wordpress',
       protection,
+      madeExtras,
       // A deleted site made again has no other copy for a rollback to leave in place, and the
       // same backup would fail the same way again: it stays, to be repaired, and is checked once
       // it is in (finishRecovery). A PHP site's own config still names its database user's old password.
