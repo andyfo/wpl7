@@ -648,12 +648,16 @@ async function stageRecovery(
   const madeExtras = new Set<string>();
   if (reserved.length > 0) {
     ctx.pushCompensation('forget the databases reserved for the recovery', async () => {
+      // Names it did not make go first, before anything here can fail: what is under them on the
+      // target is someone else's, and never becomes the site's.
+      const unmade = reserved.filter((r) => !madeExtras.has(r.name)).map((r) => r.id);
+      if (unmade.length > 0) s.db.delete(siteDatabases).where(inArray(siteDatabases.id, unmade)).run();
       // A deleted site made again stays when its undoing does not finish (recoverSites): a database it
-      // made that is still on the target stays its own, so that deleting the site removes it too. One
-      // of that name that it did not make is someone else's, and never becomes the site's.
-      const there = prepared && madeExtras.size > 0 ? new Set((await target.dbAdmin.inventory()).map((row) => row.name)) : new Set<string>();
-      const forgotten = reserved.filter((r) => !(madeExtras.has(r.name) && there.has(r.name))).map((r) => r.id);
-      if (forgotten.length > 0) s.db.delete(siteDatabases).where(inArray(siteDatabases.id, forgotten)).run();
+      // made that is still on the target stays its own, so that deleting the site removes it too.
+      const made = reserved.filter((r) => madeExtras.has(r.name));
+      const there = prepared && made.length > 0 ? new Set((await target.dbAdmin.inventory()).map((row) => row.name)) : new Set<string>();
+      const gone = made.filter((r) => !there.has(r.name)).map((r) => r.id);
+      if (gone.length > 0) s.db.delete(siteDatabases).where(inArray(siteDatabases.id, gone)).run();
     });
   }
 

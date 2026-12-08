@@ -12,6 +12,7 @@ import { jobConflict } from '../../src/lib/errors.js';
 import { alertStates } from '../../src/db/schema.js';
 import { JobContext } from '../../src/jobs/context.js';
 import { getRegistry } from '../../src/jobs/registry.js';
+import { ExtraDbLeftError } from '../../src/services/dbAdmin.js';
 import { panelSnapshot } from '../../src/jobs/handlers/offsite.js';
 import { seed } from '../../src/db/seed.js';
 import { createTestDb, makeTestConfig } from '../helpers.js';
@@ -170,14 +171,16 @@ async function alsoOnLostServer(w: TestWorld, target: FakeServerPorts, lostId: n
   return { site: w.db.select().from(sites).where(eq(sites.id, site.id)).get()!, backup };
 }
 
-/** A deleted site whose last backup holds another database of it, bakery_crm: row, databases, container and folder gone. */
-async function deletedWithExtra(w: TestWorld) {
+/** A deleted site whose last backup holds other databases of it, bakery_crm by default: row, databases, container and folder gone. */
+async function deletedWithExtra(w: TestWorld, extras = ['bakery_crm']) {
   const site = await makeSite(w);
-  w.db.insert(siteDatabases).values({ siteId: site.id, name: 'bakery_crm', createdAt: Date.now() }).run();
-  w.dbAdmin.databases.add('bakery_crm');
+  for (const name of extras) {
+    w.db.insert(siteDatabases).values({ siteId: site.id, name, createdAt: Date.now() }).run();
+    w.dbAdmin.databases.add(name);
+  }
   const backup = await w.core.backup.create(site, 'final', {});
   w.db.delete(sites).where(eq(sites.id, site.id)).run();
-  for (const name of [site.dbName, 'bakery_crm']) w.dbAdmin.databases.delete(name);
+  for (const name of [site.dbName, ...extras]) w.dbAdmin.databases.delete(name);
   w.dbAdmin.users.delete(site.dbUser);
   w.docker.containers.delete(site.containerName);
   fs.rmSync(sitePaths(w.config, site.slug).root, { recursive: true, force: true });
@@ -833,14 +836,14 @@ describe('recovery', () => {
   it('drops with the rest a database it made part-way, whose create failed and was not undone, so the next restore works', async () => {
     const w = await makeWorld({ exec: hostExec });
     const { site, backup } = await deletedWithExtra(w);
-    // Made, then the connection goes before its grant, and its own drop with it.
+    // Made, then the connection goes before its grant, and its own drop with it: the adapter says so.
     const create = w.dbAdmin.createExtraDb.bind(w.dbAdmin);
     let partly = true;
     w.dbAdmin.createExtraDb = async (name: string, user: string) => {
       if (name !== 'bakery_crm' || !partly) return create(name, user);
       partly = false;
       w.dbAdmin.databases.add(name);
-      throw new Error('Lost connection to MySQL server during query');
+      throw new ExtraDbLeftError(name, new Error('Lost connection to MySQL server during query'));
     };
 
     const first = await runJob(w, (await queueDeletedSiteRestore(w.core, backup.id, 1)).id);
@@ -853,12 +856,12 @@ describe('recovery', () => {
   it("never makes a database it did not make the site's own: one that took the name meanwhile stays someone else's", async () => {
     const w = await makeWorld({ exec: hostExec });
     const { site, backup } = await deletedWithExtra(w);
-    // Another database takes the name as the restore gets to it...
+    // Another database takes the name as the restore gets to it, on a server that answers in German...
     const create = w.dbAdmin.createExtraDb.bind(w.dbAdmin);
     w.dbAdmin.createExtraDb = async (name: string, user: string) => {
       if (name !== 'bakery_crm') return create(name, user);
       w.dbAdmin.databases.add(name);
-      throw new Error("Can't create database 'bakery_crm'; database exists");
+      throw new Error("Kann Datenbank 'bakery_crm' nicht erzeugen. Datenbank existiert");
     };
     // ...and the undoing does not finish, so the site stays, to be deleted.
     const dropSite = w.dbAdmin.dropSiteDb.bind(w.dbAdmin);
@@ -872,11 +875,42 @@ describe('recovery', () => {
     expect(done.status).toBe('failed');
     expect(done.error).toContain(`Undoing it did not finish: drop database ${site.dbName} on "local".`);
     expect(w.db.select().from(sites).where(eq(sites.slug, site.slug)).get()!.status).toBe('error');
+    expect(w.dbAdmin.databases.has('bakery_crm')).toBe(true);
     expect(w.db.select().from(siteDatabases).where(eq(siteDatabases.name, 'bakery_crm')).get()).toBeUndefined();
     // Deleting the site leaves it alone.
     stuck = false;
     expect((await runJob(w, w.deps.sites.delete(site.slug, false).id)).status).toBe('succeeded');
     expect(w.dbAdmin.databases.has('bakery_crm')).toBe(true);
+  });
+
+  it("lets a name it did not make go even when its undoing can't read the server's databases", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const { site, backup } = await deletedWithExtra(w, ['bakery_crm', 'bakery_shop']);
+    // The first is made; another database takes the second name as the restore gets to it...
+    const create = w.dbAdmin.createExtraDb.bind(w.dbAdmin);
+    let taken = false;
+    w.dbAdmin.createExtraDb = async (name: string, user: string) => {
+      if (name !== 'bakery_shop') return create(name, user);
+      taken = true;
+      w.dbAdmin.databases.add(name);
+      throw new Error("Can't create database 'bakery_shop'; database exists");
+    };
+    // ...and the list of the server's databases can't be read while it is undone.
+    const inventory = w.dbAdmin.inventory.bind(w.dbAdmin);
+    let blind = true;
+    w.dbAdmin.inventory = async () => {
+      if (taken && blind) throw new Error('Too many connections');
+      return inventory();
+    };
+
+    const done = await runJob(w, (await queueDeletedSiteRestore(w.core, backup.id, 1)).id);
+    expect(done.status).toBe('failed');
+    expect(done.error).toContain('Undoing it did not finish: forget the databases reserved for the recovery.');
+    expect(w.db.select().from(siteDatabases).where(eq(siteDatabases.name, 'bakery_shop')).get()).toBeUndefined();
+    // As the error says: deleting the site removes what is its own, and leaves the other database alone.
+    blind = false;
+    expect((await runJob(w, w.deps.sites.delete(site.slug, false).id)).status).toBe('succeeded');
+    expect(w.dbAdmin.databases.has('bakery_shop')).toBe(true);
   });
 
   it("takes the names of a backup's other databases all at once: one taken by another site meanwhile leaves none behind", async () => {

@@ -13,6 +13,7 @@ import { ensureSiteNetwork, removeSiteNetwork } from '../../services/siteNetwork
 import { ensureSiteMountSources, probeOptsFor, probeSite, startSiteContainer, syncRelayAuth } from './shared.js';
 import { hasDatabase, isContainerApp } from '../../lib/siteKind.js';
 import { rmOn } from './moveHelpers.js';
+import { ExtraDbLeftError } from '../../services/dbAdmin.js';
 
 /**
  * Where a site that does not exist on a server yet comes from:
@@ -45,9 +46,6 @@ export interface ProtectionHold {
   release: (() => void) | null;
 }
 
-/** MariaDB's answer to a database made under a name that is taken (1007), as the panel's and the CLI's errors carry it. */
-const NAME_TAKEN = /Can't create database '[^']*'; database exists/;
-
 /**
  * Bring a site up on a server it does not exist on yet, from staged files and a dump: files in
  * place, database, network, mail login, container, start - and a probe when asked. Every step
@@ -79,9 +77,9 @@ export async function restoreSiteOnServer(
     /** A container app's: the image its container is made from on the target. */
     appImage?: string;
     /**
-     * Gets the name of each other database it made on the target, or may have made, when its create
-     * failed part-way: the ones whose drop it arms, as against a name found taken there, which is
-     * someone else's.
+     * Gets the name of each other database it made on the target, also one it made and could not
+     * drop again when the rest of its create failed: the ones whose drop it arms. A name found taken
+     * there is someone else's, and never among them.
      */
     madeExtras?: Set<string>;
   },
@@ -140,9 +138,9 @@ export async function restoreSiteOnServer(
   }
   for (const extra of source.kind === 'archive' ? (source.extraDbs ?? []) : []) {
     ctx.info(`Creating and importing database ${extra.name} on the target…`);
-    // Armed once the create is past the name, unlike the rest: a create that failed because the name
-    // is taken there must not drop what it found. One that failed later may have made the database
-    // and not dropped it again, its connection gone: that is dropped with the rest, or said to be left.
+    // Armed after the create, unlike the rest: a create that failed - the name taken there, say - must
+    // not drop what it found. One that made the database and could not drop it again says so
+    // (ExtraDbLeftError): that is dropped with the rest, or said to be left.
     const armDrop = () => {
       opts.madeExtras?.add(extra.name);
       ctx.pushCompensation(`drop database ${extra.name} on "${target.name}"`, async () => {
@@ -152,7 +150,7 @@ export async function restoreSiteOnServer(
     try {
       await target.dbAdmin.createExtraDb(extra.name, site.dbUser);
     } catch (err) {
-      if (!NAME_TAKEN.test(err instanceof Error ? err.message : String(err))) armDrop();
+      if (err instanceof ExtraDbLeftError) armDrop();
       throw err;
     }
     armDrop();
