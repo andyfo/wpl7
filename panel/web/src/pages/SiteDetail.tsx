@@ -43,6 +43,7 @@ import {
 import { shutOut } from '../../../shared/servers';
 import { BackupSettingsSummary, SiteBackupSettings } from '../components/backups/SiteBackupSettings';
 import { WpAdminLoginButton } from '../components/WpAdminLoginButton';
+import { MoveCleanupBanner } from '../components/MoveCleanupBanner';
 import { SiteLimitsCard } from '../components/SiteLimits';
 import { ClearCacheButton, SiteCachingCard } from '../components/SiteCaching';
 import { ExternalOverview } from '../components/external/ExternalOverview';
@@ -258,7 +259,6 @@ function OverviewTab({ slug }: { slug: string }) {
   const history = useSiteHistory(slug);
   const meta = useMeta();
   const run = useRunJob([['site', slug]]);
-  const finalize = useRunJob([['site', slug]]);
   const qc = useQueryClient();
   const [mailBusy, setMailBusy] = useState(false);
   const [mailError, setMailError] = useState<unknown>(null);
@@ -375,37 +375,7 @@ function OverviewTab({ slug }: { slug: string }) {
           </p>
         </div>
       )}
-      {cleanup && !cleanup.handoverPending && (
-        <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
-          <div className="font-medium">Move cleanup pending</div>
-          <p className="mt-1">
-            A frozen copy from the last move is still on <b>{cleanup.sourceServerName}</b>
-            {cleanup.hostsPending.length > 0 ? (
-              <>
-                {' '}— removed once {cleanup.hostsPending.join(', ')} point
-                {cleanup.hostsPending.length === 1 ? 's' : ''} at <code>{cleanup.targetIp}</code> (checked daily).
-              </>
-            ) : (
-              <> — finalize to remove it.</>
-            )}
-          </p>
-          <div className="mt-2 flex items-center gap-3">
-            <Button
-              small
-              busy={finalize.active}
-              onClick={() => finalize.mutate({ path: `/api/sites/${slug}/move/finalize` })}
-            >
-              Finalize now
-            </Button>
-            <span className="text-xs">since {timeAgo(cleanup.since)}</span>
-          </div>
-          {finalize.error && (
-            <div className="mt-2">
-              <ErrorNote error={finalize.error} />
-            </div>
-          )}
-        </div>
-      )}
+      {cleanup && !cleanup.handoverPending && <MoveCleanupBanner slug={slug} cleanup={cleanup} />}
       {s.importSource?.connected && s.importSource.status === 'done' && <ImportedBanner slug={slug} source={s.importSource} />}
       {s.webRootMissing && (
         <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">

@@ -278,6 +278,15 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
       },
       {
         method: 'POST',
+        path: '/api/sites/:slug/move/check',
+        summary: "Run the move's daily DNS check now, which queues the parked copy's removal as the daily one would",
+        returns:
+          '{hosts: [{host, ipv4, ipv6, ok}], dueAt, job: JobDto|null}: 202 with the job when every hostname points only at the new server and the move is a day old (dueAt); 404 with no move to finish',
+        job: true,
+        level: 'manage',
+      },
+      {
+        method: 'POST',
         path: '/api/sites/:slug/reconcile',
         summary: 'Re-apply the isolation policy (network, capabilities, limits, mail credential); retries a failed PHP-FPM move',
         job: true,

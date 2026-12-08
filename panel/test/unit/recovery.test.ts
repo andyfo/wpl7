@@ -7,7 +7,7 @@ import { addContainerApp, addPhpSite, fakeExecOk, FakeDnsProvider, makeApp, make
 import { sitePaths } from '../../src/services/siteSpec.js';
 import { hostExec, type ExecPort } from '../../src/lib/exec.js';
 import { externalWorld } from '../connectWorld.js';
-import { autoFinalizeMoves } from '../../src/services/housekeeping.js';
+import { autoFinalizeMoves, checkMove } from '../../src/services/housekeeping.js';
 import { jobConflict } from '../../src/lib/errors.js';
 import { alertStates } from '../../src/db/schema.js';
 import { JobContext } from '../../src/jobs/context.js';
@@ -275,10 +275,11 @@ describe('recovery', () => {
     const recovered = await queueSiteRecovery(w.core, site, { backupId: backup.id, targetServerId: s2.id });
     expect((await runJob(w, recovered.id)).status).toBe('succeeded');
 
-    // Too early for the nightly finalize: the old copy is not even stopped.
+    // Too early for the nightly finalize, and for Check now: the old copy is not even stopped.
     w.db.update(moveCleanups).set({ createdAt: Date.now() - 48 * 3600_000 }).run();
     const resolvers = { resolve4: async () => ['203.0.113.20'], resolve6: async () => [] as string[] };
     expect(await autoFinalizeMoves(w.core, w.worker, w.core.log, resolvers)).toBe(0);
+    expect((await checkMove(w.db.select().from(moveCleanups).get()!, resolvers)).ready).toBe(false);
 
     exec.down = false;
     w.servers.markReachable(lost.id);
@@ -293,6 +294,7 @@ describe('recovery', () => {
     expect(cleanup.handedOverAt).not.toBeNull();
 
     // The day counts from the handover, not from the recovery two days ago.
+    expect(await checkMove(cleanup, resolvers)).toMatchObject({ ready: false, dueAt: cleanup.handedOverAt! + 24 * 3600_000 });
     expect(await autoFinalizeMoves(w.core, w.worker, w.core.log, resolvers)).toBe(0);
     w.db.update(moveCleanups).set({ handedOverAt: Date.now() - 25 * 3600_000 }).run();
     expect(await autoFinalizeMoves(w.core, w.worker, w.core.log, resolvers)).toBe(1);
@@ -1725,7 +1727,7 @@ describe('around a recovery', () => {
     });
   });
 
-  it('refuses Finalize now and a change of server while the old server has not answered, and says what ends the wait', async () => {
+  it('refuses Finalize now, Check now and a change of server while the old server has not answered, and says what ends the wait', async () => {
     const w = await makeWorld({ exec: hostExec });
     const s2 = w.addSshServer('s2', { real: true, publicIp: '203.0.113.20' });
     const { site, backup } = await siteOnLostServer(w, s2);
@@ -1739,9 +1741,12 @@ describe('around a recovery', () => {
       const detail = await app.inject({ method: 'GET', url: `/api/sites/${site.slug}`, headers });
       expect(detail.json().pendingMoveCleanup).toMatchObject({ sourceServerName: 'lost', handoverPending: true });
       const ends = 'It is stopped once "lost" answers again, and removed a day later, or with Finalize now from then on. If "lost" is gone for good, remove it on its page instead.';
-      const res = await app.inject({ method: 'POST', url: `/api/sites/${site.slug}/move/finalize`, headers });
-      expect(res.statusCode).toBe(409);
-      expect(res.json().error.message).toBe(`The site's old copy on "lost" is not stopped yet: "lost" has not answered since the site left it. ${ends}`);
+      for (const action of ['finalize', 'check']) {
+        const res = await app.inject({ method: 'POST', url: `/api/sites/${site.slug}/move/${action}`, headers });
+        expect(res.statusCode, action).toBe(409);
+        expect(res.json().error.message).toBe(`The site's old copy on "lost" is not stopped yet: "lost" has not answered since the site left it. ${ends}`);
+      }
+      expect(w.db.select().from(jobs).where(eq(jobs.type, 'site.moveFinalize')).all()).toEqual([]);
       const move = await app.inject({ method: 'POST', url: `/api/sites/${site.slug}/move`, headers, payload: { targetServerId: 1 } });
       expect(move.statusCode).toBe(409);
       expect(move.json().error.message).toBe(`The site can change server once its old copy on "lost" is removed. ${ends}`);

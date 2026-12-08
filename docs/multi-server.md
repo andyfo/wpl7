@@ -171,7 +171,9 @@ A moved site leaves a **pending cleanup** on the source: the forwarding config a
 nightly housekeeping job (04:00) finalizes it automatically once every hostname resolves *only* to the
 target IP (no old address in the answer, no AAAA records — those the panel cannot verify) *and* the
 move is at least 24 h old; or do it immediately from the banner on the site page /
-`POST /api/sites/:slug/move/finalize`. Deleting a site finalizes any pending cleanup first; if that
+`POST /api/sites/:slug/move/finalize`. The banner's **Check now** (`POST /api/sites/:slug/move/check`)
+runs the same check at once, shows where each hostname points, and queues the finalize when the nightly
+job would. Deleting a site finalizes any pending cleanup first; if that
 fails the site is kept (marked `error`, name reserved) so a later site re-using the name can never
 inherit a stale cleanup. Finalize also refuses to touch anything a site that now lives on the source
 server owns.

@@ -1,7 +1,7 @@
 // @docs backups/delete-old, backups/offsite, security/privacy, servers/resources, sites/move
 import dns from 'node:dns/promises';
 import { and, eq, inArray, lt, sql } from 'drizzle-orm';
-import { batches, jobs, moveCleanups, serverStats, sessions, siteStats } from '../db/schema.js';
+import { batches, jobs, moveCleanups, serverStats, sessions, siteStats, type MoveCleanupRow } from '../db/schema.js';
 import type { JobWorker } from '../jobs/worker.js';
 import { ApiActivityService } from './apiActivity.js';
 import { countsForBackup } from './backupPolicy.js';
@@ -9,6 +9,7 @@ import { cleanDocker } from './dockerCleanup.js';
 import { pruneOAuth } from './oauth.js';
 import { queueDueHandovers } from '../jobs/handlers/recover.js';
 import type { CoreServices } from './index.js';
+import type { MoveHostCheckDto } from '../../shared/types.js';
 
 /**
  * The nightly pruning run, as the `system.housekeeping` job (queued at 04:00 by the
@@ -256,6 +257,50 @@ export async function runHousekeeping(
 }
 
 /**
+ * When a move's old copy may go: a day after the cutover, as resolvers can hand out the old address
+ * until then. For a recovered site, a day after its old server answered again and stopped that copy
+ * (jobs/handlers/recover.ts handover): until then it may still have been serving.
+ */
+export function moveCleanupDueAt(cleanup: MoveCleanupRow): number {
+  return (cleanup.handedOverAt ?? cleanup.createdAt) + 24 * 3600_000;
+}
+
+/** What the daily check of a moved site found. */
+export interface MoveCheck {
+  hosts: MoveHostCheckDto[];
+  dueAt: number;
+  /** Every hostname passed, and the move is a day old: the old copy can go. */
+  ready: boolean;
+}
+
+/**
+ * The daily check of one moved site, which "Check now" on its page runs too. It asks the machine's
+ * resolver, as a visitor's would be asked, not the zone's own nameservers: what matters is what
+ * visitors are handed.
+ */
+export async function checkMove(cleanup: MoveCleanupRow, resolvers: HousekeepingResolvers = {}): Promise<MoveCheck> {
+  const resolve4 = resolvers.resolve4 ?? ((h: string) => dns.resolve4(h));
+  const resolve6 = resolvers.resolve6 ?? ((h: string) => dns.resolve6(h));
+  const hosts = await Promise.all(
+    (JSON.parse(cleanup.verifyHosts) as string[]).map(async (host): Promise<MoveHostCheckDto> => {
+      const [ipv4, ipv6] = await Promise.all([
+        resolve4(host).catch(() => [] as string[]),
+        resolve6(host).catch(() => [] as string[]),
+      ]);
+      // "Includes the target" was not enough: an answer that still lists the old address
+      // as well keeps sending some clients to the copy about to be destroyed. And a host
+      // with AAAA records is served over IPv6 by whatever they point at, which the panel
+      // cannot verify (servers are registered by IPv4 only) - leave it to "Finalize now".
+      const ok = ipv4.length > 0 && ipv4.every((ip) => ip === cleanup.targetIp) && ipv6.length === 0;
+      return { host, ipv4, ipv6, ok };
+    }),
+  );
+  const dueAt = moveCleanupDueAt(cleanup);
+  // A recovered site's old copy that is not stopped yet never goes this way (the handover first).
+  return { hosts, dueAt, ready: cleanup.handover !== 'pending' && Date.now() >= dueAt && hosts.every((h) => h.ok) };
+}
+
+/**
  * Tear down the parked source copy of moved sites once every hostname resolves ONLY to
  * the target IP and the move is at least 24h old (resolver caches) - or, for a recovered
  * site, 24h since its old server answered again and handed over. Returns how many
@@ -267,16 +312,13 @@ export async function autoFinalizeMoves(
   log: HousekeepingLog,
   resolvers: HousekeepingResolvers = {},
 ): Promise<number> {
-  const resolve4 = resolvers.resolve4 ?? ((h: string) => dns.resolve4(h));
-  const resolve6 = resolvers.resolve6 ?? ((h: string) => dns.resolve6(h));
   const pending = s.db.select().from(moveCleanups).where(eq(moveCleanups.status, 'pending')).all();
-  const minAge = Date.now() - 24 * 3600_000;
   let queued = 0;
   for (const cleanup of pending) {
     // A recovered site's old server has not answered since: its copy there is not even stopped
-    // yet (jobs/handlers/recover.ts). Once it is, the day counts from then, not from the recovery.
+    // yet (jobs/handlers/recover.ts). Once it is, the day counts from then (moveCleanupDueAt).
     if (cleanup.handover === 'pending') continue;
-    if ((cleanup.handedOverAt ?? cleanup.createdAt) > minAge) continue;
+    if (Date.now() < moveCleanupDueAt(cleanup)) continue;
     // move_cleanups deliberately has no FK on source_server_id. Registering a job for a
     // server row that is gone would just fail every night, so say so once per run and
     // leave the record for a human.
@@ -288,21 +330,7 @@ export async function autoFinalizeMoves(
       );
       continue;
     }
-    const hosts = JSON.parse(cleanup.verifyHosts) as string[];
-    let allPointAtTarget = true;
-    for (const host of hosts) {
-      const a = await resolve4(host).catch(() => [] as string[]);
-      // "Includes the target" was not enough: an answer that still lists the old address
-      // as well keeps sending some clients to the copy about to be destroyed. And a host
-      // with AAAA records is served over IPv6 by whatever they point at, which the panel
-      // cannot verify (servers are registered by IPv4 only) - leave it to "Finalize move".
-      const aaaa = await resolve6(host).catch(() => [] as string[]);
-      if (a.length === 0 || a.some((ip) => ip !== cleanup.targetIp) || aaaa.length > 0) {
-        allPointAtTarget = false;
-        break;
-      }
-    }
-    if (!allPointAtTarget) continue;
+    if (!(await checkMove(cleanup, resolvers)).ready) continue;
     try {
       worker.enqueue(
         'site.moveFinalize',

@@ -34,9 +34,11 @@ import { jobToDto, seesCommands, viewerOf } from '../lib/dto.js';
 import { requireAccess } from '../plugins/auth.js';
 import { checkSiteUrl, clearSiteCaches, siteContainerStack } from '../services/siteCaches.js';
 import type { AppDeps } from './deps.js';
+import type { MoveCheckDto } from '../../shared/types.js';
 import { isPhpSite, phpNoPageCache } from '../lib/siteKind.js';
 import { oldCopyWaits, resolveTargetServer } from '../services/sites.js';
 import { queueSiteRecovery, siteRecoveryReport } from '../services/recovery.js';
+import { checkMove } from '../services/housekeeping.js';
 import { audit } from '../lib/audit.js';
 
 /**
@@ -343,20 +345,29 @@ export function registerSiteRoutes(app: FastifyInstance, deps: AppDeps): void {
   });
 
   // Tear down the source copy of a moved site once its DNS points at the new server.
-  r.post('/api/sites/:slug/move/finalize', { schema: { params: slugParams } }, async (req, reply) => {
-    const site = deps.sites.bySlug(req.params.slug);
+  /**
+   * The site's pending move cleanup that Finalize now and Check now act on. A recovered site's old
+   * server has to answer first: its copy there is stopped then (jobs/handlers/recover.ts), and the
+   * day before it goes counts from that.
+   */
+  const handedOver = (siteId: number) => {
     const pending = deps.db
       .select()
       .from(moveCleanups)
-      .where(and(eq(moveCleanups.siteId, site.id), eq(moveCleanups.status, 'pending')))
+      .where(and(eq(moveCleanups.siteId, siteId), eq(moveCleanups.status, 'pending')))
       .all();
     if (pending.length === 0) throw notFound('No pending move cleanup for this site');
-    // A recovered site's old server has to answer first: its copy there is stopped then (recover.ts).
     const cleanup = pending.find((c) => c.handover === 'done');
     if (!cleanup) {
       const name = deps.servers.rowById(pending[0]!.sourceServerId)?.name ?? `server #${pending[0]!.sourceServerId}`;
       throw conflict(`The site's old copy on "${name}" is not stopped yet: "${name}" has not answered since the site left it. ${oldCopyWaits(name)}`);
     }
+    return cleanup;
+  };
+
+  r.post('/api/sites/:slug/move/finalize', { schema: { params: slugParams } }, async (req, reply) => {
+    const site = deps.sites.bySlug(req.params.slug);
+    const cleanup = handedOver(site.id);
     const job = deps.worker.enqueue(
       'site.moveFinalize',
       { cleanupId: cleanup.id },
@@ -377,5 +388,24 @@ export function registerSiteRoutes(app: FastifyInstance, deps: AppDeps): void {
     const job = await queueSiteRecovery(deps, site, req.body);
     audit(req, 'site', site.slug, 'recover', { ...req.body });
     return reply.status(202).header('location', `/api/jobs/${job.id}`).send({ job: jobToDto(job, viewerOf(req)) });
+  });
+
+  // The daily check of a moved site, now: where each hostname points, and the old copy's removal,
+  // queued when the daily check would queue it.
+  r.post('/api/sites/:slug/move/check', { schema: { params: slugParams } }, async (req, reply) => {
+    const site = deps.sites.bySlug(req.params.slug);
+    const cleanup = handedOver(site.id);
+    const check = await checkMove(cleanup);
+    const job = check.ready
+      ? deps.worker.enqueue(
+          'site.moveFinalize',
+          { cleanupId: cleanup.id },
+          { id: site.id, slug: site.slug, serverId: cleanup.sourceServerId },
+          { serverId: cleanup.sourceServerId },
+        )
+      : null;
+    const body: MoveCheckDto = { hosts: check.hosts, dueAt: check.dueAt, job: job && jobToDto(job, viewerOf(req)) };
+    if (!job) return reply.send(body);
+    return reply.status(202).header('location', `/api/jobs/${job.id}`).send(body);
   });
 }
