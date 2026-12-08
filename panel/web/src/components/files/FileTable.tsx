@@ -37,6 +37,7 @@ export function FileTable({
   onUp,
   menuFor,
   emptyText,
+  showOwner = true,
 }: {
   entries: SiteFileEntryDto[];
   /** The folder above, or null at the site folder. */
@@ -48,6 +49,8 @@ export function FileTable({
   onUp: () => void;
   menuFor: (e: SiteFileEntryDto) => MenuItem[];
   emptyText: string;
+  /** Off for a site hosted elsewhere, whose files' owners mean nothing here. */
+  showOwner?: boolean;
 }) {
   const [sort, setSort] = useState<{ key: SortKey; desc: boolean }>({ key: 'name', desc: false });
   const [showAll, setShowAll] = useState(false);
@@ -122,7 +125,7 @@ export function FileTable({
             {header('size', 'Size', 'pt-3 text-right')}
             {header('mtime', 'Modified', 'pt-3 pl-6')}
             <th className="pb-2 pt-3 font-medium uppercase">Permissions</th>
-            <th className="pb-2 pt-3 font-medium uppercase">Owner</th>
+            {showOwner && <th className="pb-2 pt-3 font-medium uppercase">Owner</th>}
             <th className="w-10 pb-2 pt-3" />
           </tr>
         </thead>
@@ -130,7 +133,7 @@ export function FileTable({
           {parent !== null && (
             <tr className="border-t border-neutral-100">
               <td />
-              <td colSpan={6} className="py-1.5">
+              <td colSpan={showOwner ? 6 : 5} className="py-1.5">
                 <button type="button" onClick={onUp} className="flex items-center gap-2 text-neutral-600 hover:underline">
                   <Icon name="up" size={15} /> ..
                 </button>
@@ -201,9 +204,11 @@ export function FileTable({
                 <td className="whitespace-nowrap py-1.5 font-mono text-xs text-neutral-600" title={permissionString(e.mode)}>
                   {e.type === 'link' ? '' : e.mode}
                 </td>
-                <td className={`whitespace-nowrap py-1.5 text-xs ${e.uid === 33 ? 'text-neutral-600' : 'text-amber-700'}`}>
-                  {ownerName(e.uid)}
-                </td>
+                {showOwner && (
+                  <td className={`whitespace-nowrap py-1.5 text-xs ${e.uid === 33 ? 'text-neutral-600' : 'text-amber-700'}`}>
+                    {ownerName(e.uid)}
+                  </td>
+                )}
                 <td className="py-1 text-right">{e.nameOk && <RowMenu label={`Actions for ${e.name}`} items={menuFor(e)} />}</td>
               </tr>
             );

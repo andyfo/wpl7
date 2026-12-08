@@ -83,8 +83,8 @@ const SITE_TABS = [
   { id: 'settings', label: 'Settings' },
 ];
 
-/** A site hosted elsewhere has no container, files or traffic log here: what WPL7 Connect reaches. */
-const EXTERNAL_TABS = SITE_TABS.filter((t) => ['overview', 'backups', 'wordpress', 'settings'].includes(t.id));
+/** A site hosted elsewhere has no container, FTP logins or traffic log here: what WPL7 Connect reaches. */
+const EXTERNAL_TABS = SITE_TABS.filter((t) => ['overview', 'backups', 'wordpress', 'files', 'database', 'settings'].includes(t.id));
 
 /** A PHP site has everything but WordPress. */
 const PHP_TABS = SITE_TABS.filter((t) => t.id !== 'wordpress');

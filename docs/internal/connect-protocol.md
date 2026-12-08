@@ -25,6 +25,8 @@ The differences from the import protocol, in short:
 - The canonical string carries the site's home, and a site whose address changed says so.
 - There is no `maintenance` and no `finish`. There are actions for updates, rollback, plugin and
   theme changes, the REST API, registered commands, login links and disconnecting.
+- From plugin version 1.1.0, actions for the site's files and its database: the panel's Files tab
+  and database browser (section 6, Files and Database).
 - A must-use loader lets the panel reach a site that a plugin or theme update broke.
 
 ## 1. The download
@@ -474,6 +476,271 @@ signed in (`wp_set_auth_cookie`, `wp_login`) and sent to
 `{}` answers `{ "ok": true }`. The plugin then forgets the public key, the connection id and any
 token, and moves to `disconnected`. From then on every request is **401** `unauthorized`.
 
+### Changes and their ops
+
+The panel's client sends a request again when it heard no answer, and by then a change may have
+been made. So every action below that changes something - `fs_mkdir`, `fs_move`, `fs_copy`,
+`fs_delete`, `fs_chmod`, `fs_extract`, `fs_compress`, and `db_query` when it may change the
+database - carries `op`, the panel's id for that one change, `^[a-z0-9]{16,64}$`. The plugin keeps
+the answer to an op for 600 seconds after the change ends (the transient
+`wpl7_connect_did_<op>`), and the same op again gets the same answer, with `X-WPL7-Replayed: 1`,
+without running anything, and writes no second log row. An answer over 256 KiB is not kept whole:
+the op again is **409** `op_done`. An error is not kept: it changed nothing.
+
+The op is marked started before it runs, and the mark is kept for an hour: longer than any change
+runs (a statement's 15 minutes) and the panel's retries after it. A request that PHP stopped
+before it answered (its time or memory limit, a server going down) leaves the mark, and the same op
+again is **409** `op_unknown`: what it did is not known, and running it again could do it twice.
+The panel says so, and runs nothing.
+
+A change still running holds a named lock (MySQL's `GET_LOCK`, on WordPress's own connection, so
+it is let go when the request ends however it ends), and the request that repeats it waits for the
+lock, then finds its answer. Changes to files share one lock per site (per database, table prefix
+and ABSPATH), so the plugin makes one change to the site's files at a time; a database change
+locks only its own op. A lock not had before the request's time is up is **409** `busy`, which the
+panel waits out and asks again. A server that cannot lock leaves the change unlocked.
+
+### Files
+
+From plugin version 1.1.0. The site's files below ABSPATH, as the site's PHP user may reach them.
+
+Paths are relative to ABSPATH, `/`-separated, `''` for ABSPATH itself: no empty, `.` or `..` part,
+no NUL, at most 4096 bytes, and 255 a name. A path is resolved before it is used, and a link on it
+is followed only where it leads inside ABSPATH; one that leads elsewhere is **409** `file` with
+`reason: "outside"`. A link at the end of a path is described, deleted or renamed as itself, and
+read or written through only to a target inside ABSPATH. Names starting with `.wpl7-` are the
+panel's temporary files: nothing makes one through these actions, and walks and searches leave
+them out.
+
+An entry, as `fs_list`, `fs_stat` and the changes answer it:
+
+```json
+{ "name": "wp-config.php", "t": "f", "s": 3482, "m": 1759843200, "md": "640", "u": 1001, "g": 1001, "r": true, "w": true }
+```
+
+`t` is `f` (file), `d` (folder), `l` (link) or `o` (anything else); `s` the size (a link's own);
+`m` the mtime; `md` the permission bits in octal (three digits, four with a special bit); `u` and
+`g` the owner's ids; `r` and `w` whether the site's PHP may read and write it, `w` (and `fs_list`'s
+`writable`) false for everything where WordPress forbids file changes, with `file_mods: false` in
+the listing. A name that is not
+UTF-8 is sent as displayable text with its bytes in base64 beside it (`nb`). A link has `l`, its
+target as `readlink()` gives it, and `lt`, the target's `t`, or null when there is none.
+
+| Action | Params | Answer |
+|---|---|---|
+| `fs_list` | `path`, `limit` (1 to 10000) | `{ path, writable, entries, truncated, file_mods? }`: a folder's entries, names in byte order |
+| `fs_stat` | `path` | `{ entry }` |
+| `fs_read` | `path`, `offset`, `length`, `encoding` | part of a file, as `range` answers (import protocol section 5) |
+| `fs_bundle` | `paths` (1 to 500), `max_bytes`, `encoding` | small files whole, as `bundle` answers; each with `path` and `mode` |
+| `fs_walk` | `path`, `cursor`, `limit` (1 to 5000) | `{ entries, next }`: everything below a folder, depth first, `p` the path below it (`pb` its bytes when not UTF-8) |
+| `fs_search` | `path`, `q`, `mode`, `case`, `regex`, `include`, `cursor`, `max` | `{ matches, truncated, next }` |
+| `fs_upload` | see below | `{ received, written }` |
+| `fs_abort` | `id`, `path` | `{ ok: true }`: what arrived of an upload, taken away |
+| `fs_mkdir` | `op`, `path` | `{ entry }` |
+| `fs_move` | `op`, `from`, `to`, `overwrite` | `{ entry }` |
+| `fs_copy` | `op`, `from`, `to`, `min_free` | `{ entry }` |
+| `fs_delete` | `op`, `paths` (1 to 200), `first` | `{ done, deleted }` |
+| `fs_chmod` | `op`, `path`, `mode` | `{ entry }` |
+| `fs_extract` | `op`, `path`, `to`, `overwrite`, `min_free`, `next`, `archive` | `{ next, entries, files, folders, bytes, skipped, archive }` |
+| `fs_compress` | `op`, `paths`, `to`, `overwrite`, `min_free` | `{ files, folders, bytes, skipped, entry }` |
+
+- `fs_read` checks the file as `range` does: the file the path leads to, opened, must be the one
+  the check found, and unchanged while it is read; otherwise **409** `file` with `reason:
+  "changed"`, and the panel reads it again. Its answer also says which file it read: `X-WPL7-Ino`
+  (and `ino` in JSON). Ranges of one download must share size, mtime and inode: a file replaced by
+  one of the same size is another file, and the panel breaks the download off.
+- `fs_walk` and `fs_search` work until the request's time is up and answer `next`, an opaque
+  cursor to send back, or null when they are done. A search whose time ran out inside a file goes
+  on in that file, from the line it reached, in the next request. A folder found in one request and walked in a
+  later one must still be at its own real path: one swapped for a link is not walked. Links below
+  the folder are listed, never followed. At most 48 levels. The folder itself must be one PHP can
+  list, else the first request is **409** `file` `denied`: walked as an empty folder, it would make
+  an empty download or search that looks complete. A folder below it that cannot be read is left
+  out, as `tar --ignore-failed-read` leaves it.
+- `fs_search`: `mode` `name` matches entries whose name holds `q`; `content` matches lines of
+  regular files that hold `q`, or that the PCRE `q` matches when `regex`, at most 20 a file, on
+  bytes, ASCII case ignored unless `case`. A file with a NUL in its first 8 KiB, or over 32 MiB, is
+  left out, and `include` (at most 20 globs) picks files by name, as grep's `--include` does. A
+  match is `{ p, t }` or `{ p, n, x }`: the path, and the type or the line number and the line (at
+  most 1000 bytes around the match). A pattern that does not compile is **409** `file` with `reason:
+  "bad_pattern"` and the compiler's `message`. `truncated`: more than `max` (at most 1000) matched.
+- `fs_delete`: the first request (`first`, the default) checks every path before anything goes, so
+  a batch with one bad path deletes nothing; it then deletes until its time is up, and answers
+  `done: false` when there is more. The panel asks again with `first: false`, which skips what is
+  gone. Deleting needs the folder an entry is in writable; a link is removed as itself.
+- `fs_copy`: a file or a folder, never over an existing entry, links copied as links. A file or a
+  folder is copied under a temporary name beside `to` (`.wpl7-copy.<hex>`, which walks skip), and
+  takes `to` only once whole, as a new file takes a name (below); a folder claims it with `mkdir`
+  and is renamed over that empty claim. The copy's folders stay 0700 until then and get their own
+  permissions and times last, so a read-only folder of the source stops neither the copy nor its
+  clean-up. Files are copied a megabyte at a time, the time checked before each. A copy that fails
+  takes away what it made, and only that; what does not fit in the time the request has (up to 25
+  seconds where the host lets PHP run that long) is refused: **409** `file` with `reason:
+  "too_large"`. A folder inside it that cannot be read fails the copy (`denied`): an empty folder
+  is no copy. The panel's own temporary entries (`.wpl7-` names) are not copied. A copied file is
+  its owner's alone while it is written, and gets its original's permissions once whole. Where
+  `chmod` is disabled, a file whose copy would come out more open than it is (a 0600 file) fails
+  the copy with `mode` before anything is written, and a folder is made with its original's
+  permissions and its owner's own. A request
+  the host stops outright leaves its temporary entry, which the next copy into that folder takes
+  away before it measures the free space: at any age while it holds the files lock (no change of
+  the panel's can be writing one then), else once it is a day old. Compress sweeps its own the
+  same way. A sweep takes only names exactly as the plugin makes them - `.wpl7-copy.` and 12 hex
+  digits, `.wpl7-zip.` and 12 hex digits and `.part`, `.wpl7-upload-<id>.part` - never another
+  name that starts the same.
+- `fs_move`: a folder is never replaced, and never moved into itself. Without an entry at `to` to
+  replace (`overwrite`), the move takes the name as a new file does (below), a folder by claiming
+  it with `mkdir`, so an entry that appears there meanwhile is never replaced.
+- `fs_chmod`: `mode` is `^[0-7]{3,4}$`; a link is refused (`wrong_type`): chmod would change its
+  target.
+- `fs_extract`, with PHP's zip extension: the rules of the panel's own extraction (Files tab,
+  panel/src/services/siteFilesZip.ts). Every entry is checked before anything is written: one that
+  would land outside `to` refuses the archive (`unsafe_archive`), so do names that cannot all be
+  extracted - a file that another entry needs as its folder, a file named twice (`bad_archive`) -,
+  symlink entries and entries with a `.wpl7-` name in any folder of their path are skipped, nothing
+  existing is replaced without `overwrite`
+  (`exists`, with `conflicts`, at most 50, and `count`), and the declared sizes must fit in the
+  free space. Then it extracts in archive
+  order until its time is up, each file written beside its place and renamed into it, and answers
+  `next`, the entry to go on from, with the archive's `size` and `mtime` in `archive`; the panel
+  sends both back, and a changed archive is **409** `changed`. An entry that inflates past its
+  declared size, or whose folder became a link meanwhile, stops it. `entries` is how many there are.
+  A file replaced keeps its permissions; a new one gets 0644. Each file is its owner's alone while
+  it is written; where `chmod` is disabled and PHP made it more open than it is to be, nothing is
+  written (`mode`).
+  Without `overwrite`, a file takes its name as a new file does (below), so one that appeared since
+  the first request is never replaced (`exists`); the same file already there, from an extraction
+  whose request died, counts as done.
+  A folder entry only makes sure its folder is there; WPL7 Connect's own files are checked by the
+  file entries that would land in them.
+- `fs_compress`, with PHP's zip extension: entries of one folder into a .zip in that folder, under
+  their own names, in one request that runs as long as the host lets PHP run. Links and `.wpl7-`
+  names are left out. Written to a temporary name and renamed into place; without `overwrite` it
+  takes its name as a new file does (below), so a file that appeared meanwhile is not replaced, and
+  an archive it replaces keeps its permissions. It holds at most 100,000 entries, folders counted,
+  as an extraction counts them (`too_large`). A refusal before the archive is written (too little
+  free space) writes nothing: the entries added are dropped.
+- `min_free`: bytes a change must leave free on the disk, where PHP may ask (`disk_free_space`).
+
+A new file - `create` below, extraction and compress without `overwrite`, a copy, a move - takes its
+name by a hard link to its finished temporary file (or to the file moved), which fails rather than
+replace what appeared, and the old name then goes. For a link, and where there is no hard link (a
+file system without them, or `link` in `disable_functions`), it takes the name by creating an empty
+file there exclusively (`fopen` with `x`), which the rename then replaces.
+
+PHP 8 cannot call a function the host disabled at all: it is an error, whatever `@` says. So the
+Files actions call `link`, `symlink`, `readlink`, `chmod`, `touch`, `disk_free_space`,
+`set_time_limit` and `ignore_user_abort` only where they exist. Without `readlink` a link is listed
+without its target, and cannot be copied. Without `chmod`, `fs_chmod` is `denied`, and a file put
+in place keeps the permissions PHP gives it - unless it replaces a regular file those would make
+more open (a 0600 file readable by all): that is **409** `file` with `reason: "mode"`, and nothing
+is replaced. An extraction checks that for every file it would replace before it writes anything
+(`mode`, with `conflicts` and `count`).
+
+`fs_upload` writes a file, whole or in pieces: `{ id, path, offset, size, data, mode, if_sha256?,
+sha256?, lint?, min_free? }`. `id` is the panel's for one file, `^[A-Za-z0-9_-]{16,64}$`; `data` this
+piece's bytes in base64; `size` the whole file's (at most 2 GiB). Pieces are appended, in order, to
+`.wpl7-upload-<id>.part` beside the target (in the folder a link at the path leads to). Offset 0
+checks the target, sweeps away parts a day old and this upload's own from an earlier start, checks
+the free space, and starts the part afresh. The part is 0600 while it arrives; where `chmod` is
+disabled and PHP made it more open than the file it becomes, nothing is written (`mode`). Any
+other offset must be what the part holds, else **409** `file` with `reason: "offset"` and
+`received`, to go on from. The piece that makes it `size` bytes checks it - `sha256` of the whole
+when given (`digest`), and PHP's own parser (`token_get_all` with `TOKEN_PARSE`) on a `.php` file
+with `lint: "php"`, up to 2 MiB (`syntax`, with `message` and `line`) - and renames it into place, as
+`mode` allows: `create` (nothing there; the name is taken as a new file's is, and whatever took it
+since the check is `exists`, never replaced), `replace` (a regular file there,
+the one `if_sha256` hashes to when given; otherwise `changed`, with `missing: true` when there is
+none) or `any`. The new file takes the replaced one's permissions, 0644 for a new one. It answers
+`{ received, written: { entry, sha256 } }`, `written` null before then. The answer to the last piece
+is kept for 600 seconds (`wpl7_connect_up_<id>`): the same piece again gets it again. Pieces are not
+ops: their offsets make them safe to send again.
+
+Every change is refused where WordPress may not change files (`DISALLOW_FILE_MODS`, or the
+`file_mod_allowed` filter for the context `wpl7_connect`): **409** `file` with `reason:
+"file_mods"`. Reading stays. Nothing changes WPL7 Connect's own folder or the must-use loader: a
+change at either, inside the folder, or - for a delete, a move, or what replaces an entry - at a
+folder they are in, is **409** `file` with `reason: "protected"`. After any change, PHP's opcode
+cache is told about the PHP files changed or gone (`opcache_invalidate`).
+
+A refusal is **409** `{ "error": { "code": "file", "reason": "<reason>", "path": "<the path it is
+about>", ... } }`. Reasons: `not_found`, `wrong_type`, `denied`, `exists`, `changed`, `too_large`,
+`short` (the bytes did not land; nothing changed), `offset`, `no_space`, `into_itself`,
+`bad_pattern`, `syntax`, `bad_archive`, `unsafe_archive`, `digest`, `outside`, `protected`,
+`file_mods`, `upload_gone` (the part of an upload is gone), `no_zip` (PHP has no zip extension).
+
+### Database
+
+From plugin version 1.1.0. The database WordPress uses (`DB_NAME`), on a connection of its own:
+opened as `wpdb::db_connect()` opens WordPress's (`DB_HOST`, `DB_USER`, `DB_PASSWORD`,
+`MYSQL_CLIENT_FLAGS`), with `CLIENT_FOUND_ROWS` (a statement counts the rows it found, not the ones
+it changed), utf8mb4, LOAD DATA LOCAL off, and `NO_BACKSLASH_ESCAPES` taken out of its `sql_mode`.
+WordPress's own connection is never used: a statement's `USE` or `SET` must not follow WordPress
+through the rest of the request. Where `$wpdb` is not mysqli (a database drop-in), there is no
+database here.
+
+`db_info`: `{}` answers `{ "name": "wp", "server": "MariaDB 10.6.20", "prefix": "wp_", "charset":
+"utf8mb4", "collation": "utf8mb4_unicode_520_ci", "problem": null }`; `problem` says why the
+database cannot be reached, and `server` is then null.
+
+`db_query`: `{ database, statements, op?, max_rows?, max_bytes?, max_cell?, time_s?, lock_wait_s?,
+transaction? }`. `database` is the one the panel means, as `db_info` named it: when the connection
+is on another one (`wp-config.php` changed since), nothing runs, and it is **409** `database`. The
+statements (1 to 1000) run in order on one connection, and the batch stops at the first that fails.
+The panel writes them with their values in, escaped as `mysqli_real_escape_string` escapes them on
+such a connection; that is why the connection has no `NO_BACKSLASH_ESCAPES`. With `transaction`,
+they run in one, rolled back when one fails; where the ROLLBACK could not undo everything (warning
+1196: a table without transactions, such as MyISAM, keeps what the statements before did), the
+answer says `"rolled_back": false`. That is the server's word for the whole transaction, a
+table a trigger changed included: the panel judges a delete of several rows by the engine of its
+own table (`information_schema.TABLES.ENGINE`), and by the warning only where it could not read
+that. `time_s` (1 to 900, default 30) limits each statement:
+MariaDB's `max_statement_time`, MySQL's `max_execution_time` (which bounds SELECT only), set once,
+before the batch, so each statement sees what the one before left (`ROW_COUNT()`, `SHOW
+WARNINGS`), and again after a statement that names either; past the request's own time where the
+host lets PHP run that long, else cut to it. `lock_wait_s` sets `lock_wait_timeout` and
+`innodb_lock_wait_timeout`. A batch that may change something carries `op`; the batch notes the
+thread of its connection with the op's mark, for `db_kill`.
+
+```json
+{ "results": [
+    { "kind": "rows", "columns": [{ "name": "ID", "type": 8, "charset": 63, "flags": 49699, "length": 20 }], "rows": [["1"]], "truncated": false, "ms": 2 },
+    { "kind": "ok", "affected": 1, "insert_id": "0", "info": "", "warnings": 0, "ms": 3 },
+    { "kind": "error", "errno": 1146, "sqlstate": "42S02", "message": "Table 'wp.x' doesn't exist" }
+  ], "ms": 9 }
+```
+
+A statement may give several results (a CALL). One that fails while its rows are read (stopped, or
+past its time: MariaDB sends a SELECT's columns before it runs) has the `error` as its result, not
+the rows read so far. `columns` carry mysqli's field type, character set
+number and flags. Values are text, null, or `{ "x": "<base64>" }` for bytes: a binary column's (a
+string or blob type with character set 63, BIT, GEOMETRY), and text that is not UTF-8. Rows are read
+one at a time and cut at `max_rows` (1 to 5000, default 1000), and where the answer would pass
+`max_bytes` (default `limits.max_bytes`, shared by the batch's results), checked before a row is
+added, by the row's JSON: the result is `truncated`, the rest is stopped on the server (`KILL
+QUERY`, from a second connection), and the batch ends there. A value longer than `max_cell` bytes
+(0, the default: none) comes cut, with its whole length: `{ "c": "<text>", "n": <bytes> }`, or
+`{ "x": "<base64>", "n": <bytes> }`. A result's first row that alone would pass `max_bytes` has its
+values cut until it fits; when nothing of it can, the result has no rows and is `truncated`. A
+connection that cannot be made is **409** `database` with `message`.
+
+`db_kill`: `{ op }` stops the statement the batch of that op runs now (`KILL QUERY` on the thread
+the batch noted, from a connection of its own). `{ "killed": true }` only when the server took the
+`KILL` for a connection that ran a statement (`information_schema.PROCESSLIST`, where a user sees
+its own threads); false when nothing of that op runs (no thread noted yet, the connection idle or
+gone) or the server refused. The panel sends it when a job is canceled, and when the SQL editor's
+run or a structure change passes the panel's own limit, which MySQL's `max_execution_time` does not
+enforce on anything but SELECT; it asks again each second, at most 30 times, until the batch
+answers.
+
+Where the user holds the FILE privilege (as `information_schema.USER_PRIVILEGES` shows it, or when
+that cannot be read), a statement could read and write the database server's own files, past the
+folder the Files actions keep to and past `DISALLOW_FILE_MODS`. There, a statement holding a comment
+the server runs as code (`/*!`, MariaDB's `/*M!`), or `OUTFILE`, `DUMPFILE`, `LOAD_FILE`, `PREPARE`
+or `EXECUTE` anywhere (inside another word too: the version number such a comment starts with
+leaves no word boundary), or starting with `LOAD`, is not run: it is an `error` result with errno 0,
+and the batch ends. The text is read as it is, comments and strings included.
+
 ### Errors
 
 As the import protocol's, plus:
@@ -482,7 +749,12 @@ As the import protocol's, plus:
 |---|---|---|
 | 404 | `not_found` | `update`: `detail` `plugin` or `theme`; `op`: `detail: "op"`; `component`: `detail` `plugin` or `theme`; `help`, `run`: `detail: "command"` |
 | 409 | `home_changed` (+ `home`) | section 3, step 4 |
-| 413 | `too_large` | `run`'s args or stdin |
+| 409 | `busy` | a change's lock not had in time (Changes and their ops) |
+| 409 | `op_done` | an op whose answer was too large to keep |
+| 409 | `op_unknown` | an op that started and never answered (Changes and their ops) |
+| 409 | `file` (+ `reason`, `path`) | Files |
+| 409 | `database` (+ `message`) | Database |
+| 413 | `too_large` | `run`'s args or stdin; `fs_read`'s `length` (+ `max_bytes`) |
 | 422 | `unsupported` | `detail`: `filesystem`, `file_mods`, `source`, `user`, or the parameter |
 
 ## 7. Paths and excludes
@@ -586,13 +858,18 @@ import's section 6):
   are deleted as rows are added.
 
 Every signed action writes one log row, except `ping`, `op`, `files`, `range`, `bundle`, `tables`,
-`sql` and `snapshot` (`snapshot` `start` writes one: "Backup started"). A row names the action and
-what it acted on (`Updated plugin akismet 5.7.2 → 5.8`, `REST GET /wp/v2/posts`,
-`Command: godmode chat send`), never a body, a query string, stdin or a URL. The admin page shows
-the last 20, escaped.
+`sql`, `snapshot` (`snapshot` `start` writes one: "Backup started"), the file actions that only read
+(`fs_list`, `fs_stat`, `fs_read`, `fs_bundle`, `fs_walk`, `fs_search`), `fs_abort` and `db_info`.
+`fs_upload` writes one once the file is in place, `fs_delete` and `fs_extract` once done,
+`db_query` for a batch with an `op`, and `db_kill` when it stopped something. A `busy` answer, an
+upload piece at the wrong offset, and an answer replayed for an op, write none. A row names the action and what it acted on (`Updated plugin akismet 5.7.2 → 5.8`,
+`REST GET /wp/v2/posts`, `Command: godmode chat send`, `Wrote wp-content/themes/x/style.css`,
+`Ran SQL: 2 statements`), never a body, a file's content, SQL, a query string, stdin or a URL. The
+admin page shows the last 20, escaped.
 
 Options are named `wpl7_connect_*` and never autoloaded. `uninstall.php` drops the three tables,
-deletes the options, the transients and the rollback folder, and removes the loader.
+deletes the options, the transients (the answers kept for ops and uploads among them) and the
+rollback folder, and removes the loader.
 
 | State | Means |
 |---|---|

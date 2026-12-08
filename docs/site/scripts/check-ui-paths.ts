@@ -44,6 +44,8 @@ export const IGNORE = new Set(
     'Settings → Permalinks',
     'WordPress Address (URL)',
     'Site Address (URL)',
+    // WPL7 Connect's own page in wp-admin
+    'Settings → WPL7 Connect',
     // WooCommerce
     'Geolocate',
     'Geolocate (with page caching support)',

@@ -32,13 +32,17 @@ foreach ([
 $wpdb->query("DELETE FROM `{$wpdb->options}` WHERE `option_name` LIKE 'wpl7\\_connect\\_op\\_%'");
 delete_transient('wpl7_connect_auto');
 
-// Messages kept for one user each, for a minute, and login links, for two; with an object cache
-// they expire there on their own.
+// Messages kept for one user each, for a minute, login links, for two, and the answers to the
+// panel's changes, for ten; with an object cache they expire there on their own.
 $wpdb->query(
     "DELETE FROM `{$wpdb->options}` WHERE `option_name` LIKE '\\_transient\\_wpl7\\_connect\\_flash\\_%'
     OR `option_name` LIKE '\\_transient\\_timeout\\_wpl7\\_connect\\_flash\\_%'
     OR `option_name` LIKE '\\_transient\\_wpl7\\_connect\\_login\\_%'
-    OR `option_name` LIKE '\\_transient\\_timeout\\_wpl7\\_connect\\_login\\_%'"
+    OR `option_name` LIKE '\\_transient\\_timeout\\_wpl7\\_connect\\_login\\_%'
+    OR `option_name` LIKE '\\_transient\\_wpl7\\_connect\\_did\\_%'
+    OR `option_name` LIKE '\\_transient\\_timeout\\_wpl7\\_connect\\_did\\_%'
+    OR `option_name` LIKE '\\_transient\\_wpl7\\_connect\\_up\\_%'
+    OR `option_name` LIKE '\\_transient\\_timeout\\_wpl7\\_connect\\_up\\_%'"
 );
 
 // The copies updates kept: wp-content/wpl7-rollback. Links are removed as links, never followed.

@@ -6,7 +6,7 @@ import type { SiteFileEntryDto } from '../../../../shared/types';
 import { FILE_LIMITS, joinSiteFilePath, siteFileBase, siteFileParent } from '../../../../shared/siteFilePath';
 import { ApiError } from '../../api/client';
 import { downloadUrl, fileOp, saveFile } from '../../api/files';
-import { useRunJob, useSiteFiles } from '../../api/hooks';
+import { useRunJob, useSite, useSiteFiles } from '../../api/hooks';
 import { imageTypeFor, isKnownBinary, isZip } from '../../lib/fileKinds';
 import { Button, ConfirmDialog, EmptyState, ErrorNote, inputClass, Spinner } from '../ui';
 import { Icon } from '../Icon';
@@ -38,8 +38,9 @@ type Dialog =
 
 /**
  * Web FTP: a site's files, from its WordPress folder down. Everything here happens inside the
- * site's own container as its own user (see services/siteFiles.ts on the panel side), so what
- * the tab can do is exactly what the site's PHP can do.
+ * site's own container as its own user (see services/siteFiles.ts on the panel side), or, on a
+ * site hosted elsewhere, through WPL7 Connect as the site's PHP user (services/connectFiles.ts):
+ * what the tab can do is exactly what the site's PHP can do.
  *
  * The folder and the open file live in the URL (`?tab=files&dir=…&file=…`), so a folder can be
  * linked to, and Back closes the editor or goes up.
@@ -52,6 +53,8 @@ export function FilesTab({ slug }: { slug: string }) {
   const editAsText = params.get('edit') === '1';
   const qc = useQueryClient();
   const listing = useSiteFiles(slug, dir);
+  // Hosted elsewhere: its host decides who owns its files, so there is no owner to show or fix.
+  const external = useSite(slug).data?.kind === 'external';
   // The selection and an open dialog belong to the folder they were made in. Back, Forward
   // and a search result change `dir` without goTo(), and a name picked in one folder must
   // never be acted on in another: `config.php` ticked in a subfolder is not the site's own.
@@ -101,6 +104,10 @@ export function FilesTab({ slug }: { slug: string }) {
   const closeFile = () => navigate({ file: undefined, line: undefined, edit: undefined });
 
   const entries = listing.data?.entries ?? [];
+  // Every file of the site read-only here, and why (WPL7 Connect where wp-config.php sets
+  // DISALLOW_FILE_MODS): nothing offers a change the site would refuse.
+  const locked = listing.data?.lockedReason ?? null;
+  const writable = listing.data?.writable === true;
   const pathOf = (e: SiteFileEntryDto) => joinSiteFilePath(dir, e.name);
   // What is selected in this folder, of what it holds now: a name deleted or renamed since
   // it was ticked is no longer selected.
@@ -158,21 +165,22 @@ export function FilesTab({ slug }: { slug: string }) {
     const path = pathOf(e);
     const folder = isFolderLike(e);
     const items: MenuItem[] = [];
+    const change = locked ? { disabled: true, title: locked } : {};
     if (!folder) items.push({ label: imageTypeFor(e.name) ? 'Preview' : 'Open', onSelect: () => openEntry(e) });
     if (imageTypeFor(e.name) === 'image/svg+xml') items.push({ label: 'Edit as text', onSelect: () => openFile(path, { asText: true }) });
     items.push({ label: folder ? 'Download as .tar.gz' : 'Download', onSelect: () => location.assign(downloadUrl(slug, path)) });
-    if (isZip(e.name)) items.push({ label: 'Extract…', onSelect: () => setDialog({ kind: 'extract', path }) });
+    if (isZip(e.name)) items.push({ label: 'Extract…', onSelect: () => setDialog({ kind: 'extract', path }), ...change });
     items.push(
-      { label: 'Compress to .zip…', onSelect: () => setDialog({ kind: 'compress', paths: [path] }) },
-      { label: 'Rename or move…', onSelect: () => setDialog({ kind: 'move', path }) },
-      { label: 'Duplicate…', onSelect: () => setDialog({ kind: 'copy', path }) },
+      { label: 'Compress to .zip…', onSelect: () => setDialog({ kind: 'compress', paths: [path] }), ...change },
+      { label: 'Rename or move…', onSelect: () => setDialog({ kind: 'move', path }), ...change },
+      { label: 'Duplicate…', onSelect: () => setDialog({ kind: 'copy', path }), ...change },
       {
         label: 'Permissions…',
         onSelect: () => setDialog({ kind: 'chmod', path, entry: e }),
-        disabled: e.type === 'link',
-        title: e.type === 'link' ? 'A link has no permissions of its own' : undefined,
+        disabled: locked !== null || e.type === 'link',
+        title: locked ?? (e.type === 'link' ? 'A link has no permissions of its own' : undefined),
       },
-      { label: 'Delete…', danger: true, onSelect: () => setDialog({ kind: 'delete', paths: [path], folders: e.type === 'dir' }) },
+      { label: 'Delete…', danger: true, onSelect: () => setDialog({ kind: 'delete', paths: [path], folders: e.type === 'dir' }), ...change },
     );
     return items;
   };
@@ -192,7 +200,9 @@ export function FilesTab({ slug }: { slug: string }) {
   const onDrop = (e: DragEvent) => {
     e.preventDefault();
     setDragging(false);
-    if (stopped) return;
+    if (stopped || !listing.data) return;
+    // As Upload: nothing goes to a folder the site cannot change (the note above the list says why).
+    if (!writable) return setNotice('Nothing was uploaded: this folder is read-only here.');
     // A dropped folder arrives as a "file" too; only the entry API can tell them apart.
     const dropped = [...e.dataTransfer.items].filter((i) => i.kind === 'file');
     const isFolder = dropped.map((i) => i.webkitGetAsEntry?.()?.isDirectory === true);
@@ -235,6 +245,8 @@ export function FilesTab({ slug }: { slug: string }) {
             slug={slug}
             path={file}
             entry={openEntryDto}
+            locked={locked}
+            external={external}
             line={line}
             onClose={closeFile}
             onSaved={refresh}
@@ -251,7 +263,7 @@ export function FilesTab({ slug }: { slug: string }) {
         // Taken even while the site is stopped: a file dropped where nothing takes it is
         // opened by the browser, which leaves the panel.
         e.preventDefault();
-        if (!stopped) setDragging(true);
+        if (!stopped && writable) setDragging(true);
       }}
       onDragLeave={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
@@ -285,13 +297,13 @@ export function FilesTab({ slug }: { slug: string }) {
               <Button small variant={searching ? 'primary' : 'secondary'} onClick={() => setSearching((v) => !v)}>
                 <Icon name="search" size={14} /> Search
               </Button>
-              <Button small variant="secondary" onClick={() => fileInput.current?.click()} disabled={!listing.data?.writable}>
+              <Button small variant="secondary" onClick={() => fileInput.current?.click()} disabled={!writable}>
                 <Icon name="upload" size={14} /> Upload
               </Button>
-              <Button small variant="secondary" onClick={() => setDialog({ kind: 'new-file' })} disabled={!listing.data?.writable}>
+              <Button small variant="secondary" onClick={() => setDialog({ kind: 'new-file' })} disabled={!writable}>
                 New file
               </Button>
-              <Button small variant="secondary" onClick={() => setDialog({ kind: 'new-folder' })} disabled={!listing.data?.writable}>
+              <Button small variant="secondary" onClick={() => setDialog({ kind: 'new-folder' })} disabled={!writable}>
                 New folder
               </Button>
               <button
@@ -305,7 +317,7 @@ export function FilesTab({ slug }: { slug: string }) {
               </button>
               <FolderMenu
                 onDownload={() => location.assign(downloadUrl(slug, dir))}
-                onFixOwnership={() => setDialog({ kind: 'fix-ownership' })}
+                onFixOwnership={external ? null : () => setDialog({ kind: 'fix-ownership' })}
               />
             </div>
             <input
@@ -332,10 +344,13 @@ export function FilesTab({ slug }: { slug: string }) {
           <UploadPanel uploads={uploads} />
           {notice && <div className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">{notice}</div>}
           <ErrorNote error={actionError} />
-          {listing.data && !listing.data.writable && (
+          {listing.data && !writable && (
             <p className="text-xs text-amber-700">
-              The site's user (www-data) cannot change this folder, so nothing can be added or renamed here. "Fix ownership"
-              in the ⋯ menu hands it back to the site.
+              {locked
+                ? `${locked}.`
+                : external
+                  ? "The site's PHP cannot change this folder, so nothing can be added or renamed here."
+                  : 'The site\'s user (www-data) cannot change this folder, so nothing can be added or renamed here. "Fix ownership" in the ⋯ menu hands it back to the site.'}
             </p>
           )}
 
@@ -353,7 +368,8 @@ export function FilesTab({ slug }: { slug: string }) {
                   <Button
                     small
                     variant="secondary"
-                    disabled={tooManyToCompress}
+                    disabled={tooManyToCompress || locked !== null}
+                    title={locked ?? undefined}
                     onClick={() => setDialog({ kind: 'compress', paths: selectedPaths })}
                   >
                     Compress
@@ -361,6 +377,8 @@ export function FilesTab({ slug }: { slug: string }) {
                   <Button
                     small
                     variant="danger"
+                    disabled={locked !== null}
+                    title={locked ?? undefined}
                     onClick={() =>
                       setDialog({
                         kind: 'delete',
@@ -388,7 +406,7 @@ export function FilesTab({ slug }: { slug: string }) {
                   </span>
                 )
               )}
-              <span className="ml-auto text-xs text-neutral-400">Drop files here to upload them to this folder</span>
+              {writable && <span className="ml-auto text-xs text-neutral-400">Drop files here to upload them to this folder</span>}
             </div>
             {listing.isPending ? (
               <div className="flex justify-center py-10">
@@ -415,6 +433,7 @@ export function FilesTab({ slug }: { slug: string }) {
                 onUp={() => goTo(siteFileParent(dir))}
                 menuFor={menuFor}
                 emptyText={filter ? 'Nothing here matches the filter.' : 'This folder is empty.'}
+                showOwner={!external}
               />
             )}
           </div>
@@ -579,7 +598,7 @@ function Breadcrumbs({ slug, dir, onGo }: { slug: string; dir: string; onGo: (pa
   );
 }
 
-function FolderMenu({ onDownload, onFixOwnership }: { onDownload: () => void; onFixOwnership: () => void }) {
+function FolderMenu({ onDownload, onFixOwnership }: { onDownload: () => void; onFixOwnership: (() => void) | null }) {
   const [open, setOpen] = useState(false);
   return (
     <div className="relative" onBlur={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setOpen(false)}>
@@ -597,7 +616,7 @@ function FolderMenu({ onDownload, onFixOwnership }: { onDownload: () => void; on
         <div role="menu" className="absolute right-0 z-30 mt-1 min-w-52 rounded-lg border border-neutral-200 bg-surface py-1 shadow-lg">
           {[
             { label: 'Download this folder (.tar.gz)', onSelect: onDownload },
-            { label: 'Fix ownership…', onSelect: onFixOwnership },
+            ...(onFixOwnership ? [{ label: 'Fix ownership…', onSelect: onFixOwnership }] : []),
           ].map((item) => (
             <button
               key={item.label}

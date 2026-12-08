@@ -34,7 +34,7 @@ if (!function_exists('sodium_crypto_sign_verify_detached')) {
 }
 
 $includes = dirname(__DIR__) . '/wpl7-connect/includes/';
-foreach (['plugin', 'server', 'manifest', 'sql', 'info', 'inventory', 'updates', 'rest', 'commands', 'login', 'loader', 'selfupdate'] as $name) {
+foreach (['plugin', 'server', 'manifest', 'sql', 'info', 'inventory', 'updates', 'rest', 'commands', 'login', 'loader', 'selfupdate', 'ops', 'files', 'zip', 'db'] as $name) {
     require $includes . 'class-wpl7-connect-' . $name . '.php';
 }
 
@@ -443,7 +443,326 @@ foreach (['ping', 'op', 'files', 'range', 'bundle', 'tables', 'sql'] as $action)
 same(WPL7_Connect_Server::summary('snapshot', ['op' => 'continue'], [], true), null, 'log: no row for snapshot continue');
 $long = WPL7_Connect_Server::summary('rollback', ['op' => 'a', 'items' => array_fill(0, 40, ['kind' => 'plugin', 'slug' => str_repeat('é', 60)])], [], true);
 same(is_string($long) && preg_match('//u', $long) === 1 && preg_match_all('/./su', $long) <= 255, true, 'log: at most 255 characters, cut on a character');
-same(count(array_diff(WPL7_Connect_Server::ACTIONS, WPL7_Connect_Server::UNLOGGED, ['snapshot'])), 12, 'log: every other action writes a row');
+same(count(array_diff(WPL7_Connect_Server::ACTIONS, WPL7_Connect_Server::UNLOGGED, ['snapshot'])), 22, 'log: every other action writes a row');
+
+// The panel's changes to files and the database: by the path or the count, never the content or the SQL.
+foreach ([
+    'a file written' => [['fs_upload', ['path' => 'wp-content/x.php', 'data' => 'PD9waHA='], ['received' => 5, 'written' => ['sha256' => 'a']], true], 'Wrote wp-content/x.php'],
+    'a refused write' => [['fs_upload', ['path' => 'wp-config.php'], ['error' => ['code' => 'file']], false], 'Could not write wp-config.php'],
+    'a folder made' => [['fs_mkdir', ['op' => 'a', 'path' => 'wp-content/new'], ['entry' => []], true], 'Created folder wp-content/new'],
+    'a move' => [['fs_move', ['from' => 'a.txt', 'to' => 'b.txt'], ['entry' => []], true], 'Moved a.txt to b.txt'],
+    'a delete, done' => [['fs_delete', ['paths' => ['a', 'b', 'c']], ['done' => true], true], 'Deleted a and 2 more'],
+    'permissions' => [['fs_chmod', ['path' => '', 'mode' => '755'], ['entry' => []], true], 'Changed the permissions of / to 755'],
+    'an extraction, done' => [['fs_extract', ['path' => 'a.zip'], ['next' => null], true], 'Extracted a.zip'],
+    'an archive' => [['fs_compress', ['to' => 'w/a.zip'], ['files' => 1], true], 'Compressed into w/a.zip'],
+    'SQL that changes' => [['db_query', ['op' => 'a', 'statements' => ['SELECT 1', "UPDATE t SET p = 'secret'"]], ['results' => []], true], 'Ran SQL: 2 statements'],
+] as $what => $case) {
+    same(call_user_func_array(['WPL7_Connect_Server', 'summary'], $case[0]), $case[1], "log: $what");
+}
+foreach ([
+    'an upload piece' => ['fs_upload', ['path' => 'a'], ['received' => 5, 'written' => null], true],
+    'a delete going on' => ['fs_delete', ['paths' => ['a']], ['done' => false], true],
+    'an extraction going on' => ['fs_extract', ['path' => 'a.zip'], ['next' => 40], true],
+    'SQL that only reads' => ['db_query', ['statements' => ['SELECT 1']], ['results' => []], true],
+] as $what => $case) {
+    same(call_user_func_array(['WPL7_Connect_Server', 'summary'], $case), null, "log: no row for $what");
+}
+
+// Paths the panel names, and what a walk carries between requests.
+foreach (['' => true, 'wp-content' => true, 'wp-content/a b.txt' => true, 'a\\b' => true, '/etc' => false, 'a/' => false, 'a//b' => false,
+    'a/./b' => false, '..' => false, 'a/../b' => false, "a\0b" => false, str_repeat('n', 256) => false] as $rel => $ok) {
+    same(WPL7_Connect_Files::rel_ok((string) $rel), $ok, 'files: path ' . json_encode((string) $rel));
+}
+same(WPL7_Connect_Files::rel_ok(str_repeat('a/', 2048) . 'b'), false, 'files: a path over 4096 bytes');
+same(WPL7_Connect_Files::rel_ok(7), false, 'files: a path that is not text');
+same([WPL7_Connect_Files::parent_of('a/b/c'), WPL7_Connect_Files::name_of('a/b/c'), WPL7_Connect_Files::parent_of('c')], ['a/b', 'c', ''], 'files: parent and name');
+same([WPL7_Connect_Files::mode_text(0100644), WPL7_Connect_Files::mode_text(042775), WPL7_Connect_Files::mode_text(0100000)], ['644', '2775', '000'], 'files: modes');
+same([WPL7_Connect_Files::reserved('.wpl7-upload-x.part'), WPL7_Connect_Files::reserved('wpl7-x')], [true, false], 'files: reserved names');
+$cursor = WPL7_Connect_Files::encode_cursor([['wp-content', 3], ['wp-content/uploads', 0]]);
+same(WPL7_Connect_Files::decode_cursor($cursor, 'wp-content'), [['wp-content', 3], ['wp-content/uploads', 0]], 'files: a cursor comes back as it went');
+same(WPL7_Connect_Files::decode_cursor($cursor, 'wp-includes'), null, 'files: a cursor of another folder is refused');
+same(WPL7_Connect_Files::decode_cursor(json_encode([[base64_encode('wp-content'), 1], [base64_encode('wp-admin/x'), 0]]), 'wp-content'), null, 'files: a cursor whose folders are not nested is refused');
+same(WPL7_Connect_Files::decode_cursor(json_encode([[base64_encode('wp-content/..'), 1]]), 'wp-content/..'), null, 'files: a cursor with .. is refused');
+same(WPL7_Connect_Files::decode_cursor(json_encode([[base64_encode(''), -1]]), ''), null, 'files: a cursor with a negative place is refused');
+same(WPL7_Connect_Files::decode_resume($cursor), null, 'files: a walk cursor goes on in no file');
+$cut = WPL7_Connect_Files::encode_cursor([['wp-content', 3]], ['wp-content/big.log', 81920, 2048, 3]);
+same(WPL7_Connect_Files::decode_cursor($cut, 'wp-content'), [['wp-content', 3]], 'files: a search cut inside a file keeps its folders');
+same(WPL7_Connect_Files::decode_resume($cut), ['wp-content/big.log', 81920, 2048, 3], 'files: and where to go on in the file');
+same(WPL7_Connect_Files::decode_resume(json_encode(['s' => [], 'r' => [base64_encode('../x'), 0, 0, 0]])), null, 'files: a resume with .. is refused');
+same(WPL7_Connect_Files::decode_resume(json_encode(['s' => [], 'r' => [base64_encode('a'), -1, 0, 0]])), null, 'files: a resume before the start is refused');
+same(WPL7_Connect_Server::summary('db_kill', ['op' => 'a'], ['killed' => true], true), 'Stopped a running SQL statement', 'log: a statement stopped');
+same(WPL7_Connect_Server::summary('db_kill', ['op' => 'a'], ['killed' => false], true), null, 'log: nothing stopped, no row');
+same(WPL7_Connect_Files::search_regex('a~b', true, false), '~a\\~b~i', 'files: a pattern keeps its tildes');
+same(WPL7_Connect_Files::search_regex('x', false, true), null, 'files: plain text is no pattern');
+$line = str_repeat('a', 2000) . 'NEEDLE' . str_repeat('b', 2000);
+$snip = WPL7_Connect_Files::snippet($line, 2000);
+same(strlen($snip) < 1100 && strpos($snip, 'NEEDLE') !== false && strpos($snip, '…') === 0, true, 'files: a long line is cut around its match');
+same(WPL7_Connect_Files::included('style.css', ['*.php', '*.css']), true, 'files: include globs pick by name');
+same(WPL7_Connect_Files::included('style.css', ['*.php']), false, 'files: and leave out the rest');
+
+// A new file never replaces one: with a hard link, and where link() is disabled (PHP 8 cannot call
+// it at all then), by an empty file made exclusively and replaced by the rename. A move goes the
+// same way, a link as itself, and a folder by claiming the name with mkdir.
+$private = function ($class, $method) {
+    $m = new ReflectionMethod($class, $method);
+    $m->setAccessible(true);
+    return function () use ($m) {
+        $args = func_get_args();
+        return $m->invokeArgs(null, $args);
+    };
+};
+$scratch = sys_get_temp_dir() . '/wpl7-connect-run-' . bin2hex(random_bytes(6));
+mkdir($scratch, 0700);
+file_put_contents("$scratch/tmp1", 'new');
+same([WPL7_Connect_Files::publish_new("$scratch/tmp1", "$scratch/a.txt"), file_get_contents("$scratch/a.txt"), file_exists("$scratch/tmp1")], [true, 'new', false], 'files: a new file takes a free name');
+file_put_contents("$scratch/tmp2", 'other');
+same([WPL7_Connect_Files::publish_new("$scratch/tmp2", "$scratch/a.txt"), file_get_contents("$scratch/a.txt"), file_exists("$scratch/tmp2")], ['exists', 'new', true], 'files: and never one that is taken');
+symlink('a.txt', "$scratch/ln");
+same([WPL7_Connect_Files::publish_new("$scratch/ln", "$scratch/moved-ln"), readlink("$scratch/moved-ln"), is_link("$scratch/ln")], [true, 'a.txt', false], 'files: a link moves as itself');
+mkdir("$scratch/fold/in", 0755, true);
+same([WPL7_Connect_Files::publish_dir("$scratch/fold", "$scratch/fold2"), is_dir("$scratch/fold2/in"), file_exists("$scratch/fold")], [true, true, false], 'files: a folder takes a free name');
+mkdir("$scratch/fold3");
+mkdir("$scratch/taken");
+same([WPL7_Connect_Files::publish_dir("$scratch/fold3", "$scratch/taken"), is_dir("$scratch/fold3")], ['exists', true], 'files: and never one that is taken, an empty folder too');
+file_put_contents("$scratch/secret", 's');
+chmod("$scratch/secret", 0600);
+same([WPL7_Connect_Files::mode_for("$scratch/secret"), WPL7_Connect_Files::mode_for("$scratch/none"), WPL7_Connect_Files::mode_for("$scratch/moved-ln")], [0600, 0644, 0644], 'files: a file put in place keeps the permissions of the one it replaces');
+symlink('nowhere', "$scratch/ln2");
+$child = '$s = $argv[1]; define("ABSPATH", $s . "/"); foreach (["plugin", "info", "files"] as $n) { require $argv[2] . "class-wpl7-connect-" . $n . ".php"; }'
+    . ' file_put_contents("$s/t3", "x"); file_put_contents("$s/t4", "y"); file_put_contents("$s/held.txt", "kept"); $r = WPL7_Connect_Files::record("$s/ln2", "ln2");'
+    . ' echo json_encode([function_exists("link"), function_exists("readlink"), WPL7_Connect_Files::publish_new("$s/t3", "$s/b.txt"), file_get_contents("$s/b.txt"),'
+    . ' WPL7_Connect_Files::publish_new("$s/t4", "$s/held.txt"), file_get_contents("$s/held.txt"), $r["t"], $r["l"]]);';
+$out = shell_exec(escapeshellarg(PHP_BINARY) . ' -d disable_functions=link,readlink -r ' . escapeshellarg($child) . ' ' . escapeshellarg($scratch) . ' ' . escapeshellarg($includes) . ' 2>&1');
+same(json_decode((string) $out, true), [false, false, true, 'x', 'exists', 'kept', 'l', ''], 'files: without link() and readlink(), a new file takes only a free name, and a link is listed without its target');
+
+// A copy takes each name as it makes it, its folders 0700 until it is whole; one that fails takes
+// away what it made, and only that, a read-only folder of the source's too.
+$copy_method = new ReflectionMethod('WPL7_Connect_Files', 'copy_tree');
+$copy_method->setAccessible(true);
+$copy_tree = function ($src, $dst, &$made, &$dirs, $deadline = null) use ($copy_method) {
+    return $copy_method->invokeArgs(null, [$src, $dst, $deadline === null ? microtime(true) + 30 : $deadline, &$made, &$dirs]);
+};
+$unmake = $private('WPL7_Connect_Files', 'unmake');
+$mode = function ($abs) {
+    clearstatcache();
+    return fileperms($abs) & 0777;
+};
+mkdir("$scratch/src/sub", 0755, true);
+file_put_contents("$scratch/src/one.txt", '1');
+file_put_contents("$scratch/src/sub/two.txt", '22');
+chmod("$scratch/src/sub", 0555);
+$made = [];
+$dirs = [];
+same([$copy_tree("$scratch/src", "$scratch/dst", $made, $dirs), count($made), file_get_contents("$scratch/dst/sub/two.txt"), $mode("$scratch/dst/sub"), $dirs[1][1]], [true, 4, '22', 0700, 0555], 'files: a folder copies whole, its folders 0700 until it is done');
+chmod("$scratch/src/sub", 0755);
+mkdir("$scratch/theirs");
+file_put_contents("$scratch/theirs/keep.txt", 'theirs');
+$made = [];
+$dirs = [];
+$got = $copy_tree("$scratch/src", "$scratch/theirs", $made, $dirs);
+$unmake($made);
+same([$got, $made, file_get_contents("$scratch/theirs/keep.txt")], ['exists', [], 'theirs'], 'files: a name taken meanwhile is left as it is');
+mkdir("$scratch/mine");
+file_put_contents("$scratch/mine/a.txt", 'a');
+file_put_contents("$scratch/mine/late.txt", 'someone else');
+$unmake([["$scratch/mine", 'd'], ["$scratch/mine/a.txt", 'f']]);
+same([file_exists("$scratch/mine/a.txt"), file_get_contents("$scratch/mine/late.txt")], [false, 'someone else'], 'files: and what others put in a folder it made stays');
+if (function_exists('posix_geteuid') && posix_geteuid() !== 0) {
+    mkdir("$scratch/src2/locked", 0755, true);
+    file_put_contents("$scratch/src2/first.txt", 'f');
+    chmod("$scratch/src2/locked", 0);
+    $made = [];
+    $dirs = [];
+    $got = $copy_tree("$scratch/src2", "$scratch/dst2", $made, $dirs);
+    $unmake($made);
+    chmod("$scratch/src2/locked", 0755);
+    same([$got, file_exists("$scratch/dst2")], ['denied', false], 'files: a copy that cannot read a folder takes away what it made');
+    mkdir("$scratch/src3/a-ro", 0755, true);
+    file_put_contents("$scratch/src3/a-ro/f.txt", 'f');
+    chmod("$scratch/src3/a-ro", 0555);
+    file_put_contents("$scratch/src3/b.txt", 'b');
+    chmod("$scratch/src3/b.txt", 0);
+    $made = [];
+    $dirs = [];
+    $got = $copy_tree("$scratch/src3", "$scratch/dst3", $made, $dirs);
+    $unmake($made);
+    chmod("$scratch/src3/a-ro", 0755);
+    chmod("$scratch/src3/b.txt", 0644);
+    same([$got, file_exists("$scratch/dst3")], ['denied', false], 'files: and so does one with a read-only folder copied before the file it cannot read');
+}
+$made = [];
+$dirs = [];
+same([$copy_tree("$scratch/src", "$scratch/dst4", $made, $dirs, microtime(true) - 1), $made], ['time', []], 'files: a copy past its time makes nothing more');
+file_put_contents("$scratch/big.bin", str_repeat('x', 3 * 1048576));
+$copy_bytes = $private('WPL7_Connect_Files', 'copy_bytes');
+$in = fopen("$scratch/big.bin", 'rb');
+$out = fopen("$scratch/big-copy.bin", 'xb');
+$late = $copy_bytes($in, $out, microtime(true) - 1);
+$whole = $copy_bytes($in, $out, microtime(true) + 30);
+fclose($in);
+fclose($out);
+same([$late, $whole], ['time', 3 * 1048576], 'files: a large file is copied a megabyte at a time, its time checked between');
+// A copy leaves the panel's temporary entries out, as walks and compress do.
+mkdir("$scratch/src5");
+file_put_contents("$scratch/src5/keep.txt", 'k');
+file_put_contents("$scratch/src5/.wpl7-upload-abcdefghijklmnop.part", 'p');
+$made = [];
+$dirs = [];
+same([$copy_tree("$scratch/src5", "$scratch/dst5", $made, $dirs), array_values(array_diff(scandir("$scratch/dst5"), ['.', '..']))], [true, ['keep.txt']], 'files: a copy leaves temporary entries out');
+// An archive's entries under a temporary name, in any folder of the path, are skipped: a later
+// change would take such a folder for one of its own. Where PHP has its zip extension.
+if (class_exists('ZipArchive')) {
+    $zip = new ZipArchive();
+    $zip->open("$scratch/r.zip", ZipArchive::CREATE);
+    $zip->addFromString('ok.txt', 'ok');
+    $zip->addFromString('.wpl7-copy.abcdef/evil.php', 'x');
+    $zip->addFromString('a/.wpl7-upload-abcdefghijklmnop.part/b.txt', 'x');
+    $zip->close();
+    $zip = new ZipArchive();
+    $zip->open("$scratch/r.zip");
+    $plan = WPL7_Connect_Zip::plan($zip);
+    $zip->close();
+    same([array_map(function ($i) { return $i[1]; }, $plan['plan']), $plan['skipped']], [['ok.txt'], 2], 'zip: entries under a temporary name anywhere in their path are skipped');
+}
+// In a PHP that cannot chmod: a file is never replaced by one more open than it was, and a walk
+// of a folder PHP cannot list is refused rather than empty.
+mkdir("$scratch/site/open", 0755, true);
+mkdir("$scratch/site/locked/inner", 0755, true);
+file_put_contents("$scratch/site/open/a.txt", 'a');
+// Their modes said, not left to the caller's umask.
+chmod("$scratch/site/open", 0755);
+chmod("$scratch/site/open/a.txt", 0644);
+file_put_contents("$scratch/site/secret", 's');
+chmod("$scratch/site/secret", 0600);
+chmod("$scratch/site/locked", 0);
+mkdir("$scratch/site/zx", 0755);
+chmod("$scratch/site/zx", 0755);
+$child_file = sys_get_temp_dir() . '/wpl7-connect-child-' . bin2hex(random_bytes(6)) . '.php';
+file_put_contents($child_file, '<?php
+// What PHP gives a new file is what these checks are about: the usual umask, whatever the caller has.
+umask(022);
+define("ABSPATH", $argv[1] . "/");
+define("WPL7_CONNECT_VERSION", "0.0.0-dev");
+define("WPL7_CONNECT_FILE", $argv[1] . "/plugin/wpl7-connect.php");
+define("WPMU_PLUGIN_DIR", $argv[1] . "/mu-plugins");
+function untrailingslashit($v) { return rtrim($v, "/\\\\"); }
+function get_transient($k) { return false; }
+function set_transient($k, $v, $t) { return true; }
+foreach (["plugin", "server", "manifest", "info", "ops", "loader", "files", "zip"] as $n) { require $argv[2] . "class-wpl7-connect-" . $n . ".php"; }
+$out = [function_exists("chmod")];
+try { WPL7_Connect_Files::walk_action(["path" => "locked"], microtime(true) + 5); $out[] = "walked"; } catch (WPL7_Connect_Error $e) { $out[] = $e->fields["reason"]; }
+$w = WPL7_Connect_Files::walk_action(["path" => "open"], microtime(true) + 5);
+$out[] = count($w["entries"]);
+file_put_contents($argv[1] . "/tmp", "x");
+$out[] = WPL7_Connect_Files::take_mode($argv[1] . "/tmp", $argv[1] . "/secret");
+$out[] = WPL7_Connect_Files::take_mode($argv[1] . "/tmp", $argv[1] . "/new.txt");
+$out[] = WPL7_Connect_Files::new_file_mode($argv[1]) === (fileperms($argv[1] . "/tmp") & 0777);
+$ct = new ReflectionMethod("WPL7_Connect_Files", "copy_tree");
+$ct->setAccessible(true);
+$um = new ReflectionMethod("WPL7_Connect_Files", "unmake");
+$um->setAccessible(true);
+$made = [];
+$dirs = [];
+$out[] = $ct->invokeArgs(null, [$argv[1] . "/secret", $argv[1] . "/secret-copy", microtime(true) + 5, &$made, &$dirs]);
+$um->invoke(null, $made);
+$out[] = file_exists($argv[1] . "/secret-copy");
+$made = [];
+$dirs = [];
+$out[] = $ct->invokeArgs(null, [$argv[1] . "/open", $argv[1] . "/open-copy", microtime(true) + 5, &$made, &$dirs]);
+clearstatcache();
+$out[] = (fileperms($argv[1] . "/open-copy") & 0777) === (fileperms($argv[1] . "/open") & 0777);
+// An upload over the 0600 file: nothing written to a part PHP makes more open. A new file goes as ever.
+$up = new ReflectionMethod("WPL7_Connect_Files", "upload");
+$up->setAccessible(true);
+try { $up->invoke(null, ["id" => str_repeat("a", 16), "path" => "secret", "offset" => 0, "size" => 2, "data" => base64_encode("ab"), "mode" => "replace"]); $out[] = "written"; } catch (WPL7_Connect_Error $e) { $out[] = $e->fields["reason"]; }
+$out[] = [file_exists($argv[1] . "/.wpl7-upload-" . str_repeat("a", 16) . ".part"), file_get_contents($argv[1] . "/secret")];
+$done = $up->invoke(null, ["id" => str_repeat("b", 16), "path" => "new2.txt", "offset" => 0, "size" => 2, "data" => base64_encode("ok"), "mode" => "create"]);
+$out[] = [$done["received"], file_get_contents($argv[1] . "/new2.txt")];
+// An extraction where PHP makes new files more open than they are to be (umask 000): nothing written.
+if (class_exists("ZipArchive")) {
+    umask(0);
+    $z = new ZipArchive();
+    $z->open($argv[1] . "/z.zip", ZipArchive::CREATE);
+    $z->addFromString("n.txt", "n");
+    $z->close();
+    try { WPL7_Connect_Zip::extract(["path" => "z.zip", "to" => "zx"], microtime(true) + 5); $out[] = "extracted"; } catch (WPL7_Connect_Error $e) { $out[] = $e->fields["reason"]; }
+    $out[] = array_values(array_diff(scandir($argv[1] . "/zx"), [".", ".."]));
+} else {
+    $out[] = "mode";
+    $out[] = [];
+}
+echo json_encode($out);
+');
+$out = shell_exec(escapeshellarg(PHP_BINARY) . ' -d disable_functions=chmod ' . escapeshellarg($child_file) . ' ' . escapeshellarg("$scratch/site") . ' ' . escapeshellarg($includes) . ' 2>&1');
+@unlink($child_file);
+chmod("$scratch/site/locked", 0755);
+$root_runs = function_exists('posix_geteuid') && posix_geteuid() === 0;
+same(json_decode((string) $out, true), [false, $root_runs ? 'walked' : 'denied', 1, false, true, true, 'mode', false, true, true, 'mode', [false, 's'], [2, 'ok'], 'mode', []], 'files: without chmod(), no file comes out more open than the one it replaces or copies, nor is its new content written where more can read it (an upload, an extraction); a folder PHP cannot list is not walked as an empty one');
+// Sweeps take only the names the plugin makes, a day old: nothing that merely starts like one.
+mkdir("$scratch/sw/.wpl7-copy.0123456789ab", 0755, true);
+mkdir("$scratch/sw/.wpl7-copy.notes");
+file_put_contents("$scratch/sw/.wpl7-copy.notes/keep.txt", 'k');
+file_put_contents("$scratch/sw/.wpl7-upload-abcdefghijklmnop.part", 'p');
+file_put_contents("$scratch/sw/.wpl7-upload-notes.part", 'n');
+foreach (['.wpl7-copy.0123456789ab', '.wpl7-copy.notes', '.wpl7-upload-abcdefghijklmnop.part', '.wpl7-upload-notes.part'] as $n) {
+    touch("$scratch/sw/$n", time() - 2 * 86400);
+}
+$GLOBALS['wpdb'] = (object) ['prefix' => 'wp_'];
+$private('WPL7_Connect_Files', 'sweep_copies')("$scratch/sw", microtime(true) + 5);
+$private('WPL7_Connect_Files', 'sweep_parts')("$scratch/sw");
+unset($GLOBALS['wpdb']);
+same(array_values(array_diff(scandir("$scratch/sw"), ['.', '..'])), ['.wpl7-copy.notes', '.wpl7-upload-notes.part'], 'files: sweeps take only the names the plugin makes');
+shell_exec('rm -rf ' . escapeshellarg($scratch));
+
+// An archive's own names must fit together before anything is extracted; an archive holds no more
+// entries, folders counted, than an extraction takes.
+same(WPL7_Connect_Zip::clashes([[0, 'one', false, 1], [1, 'one/two', false, 1]]), ['one (a file, and a folder of other entries)'], 'zip: a file another entry needs as its folder');
+same(WPL7_Connect_Zip::clashes([[0, 'x/y', false, 1], [1, 'x/y', true, 0]]), ['x/y (a file, and a folder of other entries)'], 'zip: a file that is also a folder entry');
+same(WPL7_Connect_Zip::clashes([[0, 'a/b', false, 1], [1, 'a/b', false, 1]]), ['a/b (twice in the archive)'], 'zip: a file named twice');
+same(WPL7_Connect_Zip::clashes([[0, 'a', true, 0], [1, 'a', true, 0], [2, 'a/b', false, 1], [3, 'c', false, 1], [4, '7', false, 1]]), [], 'zip: folders may repeat, and names that fit pass');
+$one_more = $private('WPL7_Connect_Zip', 'one_more');
+$room = function ($stats) use ($one_more) {
+    try {
+        $one_more($stats);
+        return 'room';
+    } catch (WPL7_Connect_Error $e) {
+        return $e->fields['reason'];
+    }
+};
+same([$room(['files' => 99998, 'folders' => 1]), $room(['files' => 99999, 'folders' => 1]), $room(['files' => 0, 'folders' => 100000])], ['room', 'too_large', 'too_large'], 'zip: compress counts folders toward the entries an extraction takes');
+
+// Rows within the answer's bytes, as their JSON measures: a first row cut until it fits, or none.
+$fit = $private('WPL7_Connect_Db', 'fit');
+$wide = [str_repeat("\x01", 300000), str_repeat('é', 100000), 'short'];
+$fitted = $fit($wide, [false, false, false], 0, 262144, true);
+same(is_array($fitted) && $fitted[1] <= 262144 && strlen(json_encode($fitted[0], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)) + 1 === $fitted[1], true, 'db: a wide first row is cut to fit the answer, as its JSON measures');
+same(is_array($fitted) ? $fitted[0][2] : null, 'short', 'db: its short values whole');
+same($fit($wide, [false, false, false], 0, 262144, false), null, 'db: a later row that does not fit ends the result');
+same($fit(['a', 'b'], [false, false], 0, 0, true), null, 'db: no room left, no first row either');
+same($fit(['a', 'b'], [false, false], 0, 40, true), [['a', 'b'], 10], 'db: a row that fits comes whole');
+same($fit([str_repeat('x', 5000)], [true], 0, 1000, true)[0][0]['n'], 5000, 'db: a cut value says its whole length');
+
+// Statements that could reach the database server's files, refused where the user holds FILE.
+foreach ([
+    "SELECT * FROM wp_users INTO OUTFILE '/var/www/html/x.php'" => true,
+    "SELECT 1 INTO/**/dumpfile '/tmp/x'" => true,
+    "SELECT LOAD_FILE('/etc/passwd')" => true,
+    "/*!50000 SELECT 1 INTO OUTFILE '/tmp/x' */" => true,
+    "LOAD DATA INFILE '/etc/passwd' INTO TABLE t" => true,
+    "  /* first */ -- and\n  load xml infile 'x' into table t" => true,
+    "PREPARE s FROM @q" => true,
+    "EXECUTE IMMEDIATE CONCAT('SELECT LOAD', '_FILE(1)')" => true,
+    "SELECT option_value FROM wp_options WHERE option_name = 'data_load'" => false,
+    "UPDATE wp_posts SET post_content = 'We load the data' WHERE ID = 1" => false,
+    "SELECT 1 INTO @x" => false,
+    "SELECT '<?php' INTO/*!50000OUTFILE*/'/var/www/x.php'" => true,
+    "SELECT /*!50000LOAD_FILE*/('/etc/passwd')" => true,
+    "/*!LOAD DATA INFILE '/etc/passwd' INTO TABLE t */" => true,
+    "/*M!100000PREPARE*/ s FROM @q" => true,
+    "SELECT 1 /*!40101 , 2 */" => true,
+] as $sql => $touches) {
+    same(WPL7_Connect_Db::touches_files(str_replace('\\n', "\n", $sql)), $touches, 'db: files reached by ' . json_encode($sql));
+}
 
 // -- Small helpers ----------------------------------------------------------------------------
 

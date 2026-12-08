@@ -126,7 +126,7 @@ const IDLE_MS = 30_000;
 /** The longest one relay may live: a session is one request, and a request is never this long. */
 const RELAY_MAX_MS = 15 * 60_000;
 /** The most characters one row read carries, its long values together (DB_LIMITS.fullValueBytes each). */
-const ROW_CHARS = 8 * 1024 * 1024;
+export const ROW_CHARS = 8 * 1024 * 1024;
 
 const TEXT_TYPES = new Set(['char', 'varchar', 'tinytext', 'text', 'mediumtext', 'longtext', 'enum', 'set', 'json']);
 const NUMBER_TYPES = new Set([
@@ -168,9 +168,28 @@ function codePoints(s: string): number {
   return n;
 }
 
+/**
+ * A value a site hosted elsewhere sent cut short (WPL7 Connect's `max_cell`, or its byte budget):
+ * what came, and the whole value's length in bytes. Shown as cut, so nobody edits it as if whole.
+ */
+export class CutValue {
+  constructor(
+    readonly value: string | Buffer,
+    readonly length: number,
+  ) {}
+
+  toString(): string {
+    return Buffer.isBuffer(this.value) ? this.value.toString('utf8') : this.value;
+  }
+}
+
 /** A value as mysql2 hands it over (default type cast: text, numbers, Buffers, parsed JSON), as a cell. */
 export function toCell(value: unknown, maxChars: number = DB_LIMITS.cellChars): DbCell {
   if (value === null || value === undefined) return null;
+  if (value instanceof CutValue) {
+    if (Buffer.isBuffer(value.value)) return { binary: value.length, hex: value.value.subarray(0, 32).toString('hex') };
+    return { cut: value.value.slice(0, maxChars), length: Math.max(value.length, codePoints(value.value)) };
+  }
   if (Buffer.isBuffer(value)) return { binary: value.length, hex: value.subarray(0, 32).toString('hex') };
   const text = typeof value === 'string' ? value : typeof value === 'object' ? JSON.stringify(value) : String(value);
   return text.length > maxChars ? { cut: text.slice(0, maxChars), length: text.length } : text;
@@ -188,28 +207,31 @@ const FIELD_NAMES: Record<number, string> = {
 };
 const BINARY_CHARSET = 63;
 
-function fieldKind(f: FieldPacket): DbValueKind {
-  const type = f.columnType ?? -1;
+/** How a result column shows, from its protocol type and character set (mysqli's are the same numbers). */
+export function fieldKindOf(type: number, characterSet: number | undefined): DbValueKind {
   if (FIELD_NUMBER.has(type)) return 'number';
   if (FIELD_DATE.has(type)) return 'date';
   if (type === 245) return 'json';
-  if (type === 16 || type === 255 || (FIELD_STRINGS.has(type) && f.characterSet === BINARY_CHARSET)) return 'binary';
+  if (type === 16 || type === 255 || (FIELD_STRINGS.has(type) && characterSet === BINARY_CHARSET)) return 'binary';
   if (FIELD_STRINGS.has(type)) return 'text';
   return 'other';
 }
 
-function fieldType(f: FieldPacket): string {
-  const name = FIELD_NAMES[f.columnType ?? -1] ?? 'value';
-  if (f.characterSet !== BINARY_CHARSET) return name;
+export function fieldTypeOf(type: number, characterSet: number | undefined): string {
+  const name = FIELD_NAMES[type] ?? 'value';
+  if (characterSet !== BINARY_CHARSET) return name;
   return name === 'varchar' ? 'varbinary' : name === 'char' ? 'binary' : name.replace('text', 'blob');
 }
 
-interface Column extends DbColumnDto {
+const fieldKind = (f: FieldPacket): DbValueKind => fieldKindOf(f.columnType ?? -1, f.characterSet);
+const fieldType = (f: FieldPacket): string => fieldTypeOf(f.columnType ?? -1, f.characterSet);
+
+export interface Column extends DbColumnDto {
   /** CHARACTER_MAXIMUM_LENGTH: characters for text, bytes for binary; null for the rest. */
   maxLength: number | null;
 }
 
-interface TableMeta {
+export interface TableMeta {
   table: string;
   type: 'table' | 'view';
   columns: Column[];
@@ -217,6 +239,8 @@ interface TableMeta {
   key: string[] | null;
   rows: number | null;
   foreignKeys: DbForeignKeyDto[];
+  /** The table's storage engine (InnoDB, MyISAM, …); null for a view, or where it was not read. */
+  engine?: string | null;
 }
 
 /** mysql2 errors carry MariaDB's code and message; a dropped connection is `fatal`. */
@@ -720,6 +744,25 @@ function write(conn: mysql.Connection, sql: string, values: SqlValue[]): Promise
 }
 
 /**
+ * The five queries that describe a table: its type and row estimate, its columns, its indexes, its
+ * foreign keys and its column checks. Each takes the table's name once, as its one value.
+ */
+export const TABLE_META_SQL = [
+  `SELECT TABLE_NAME, TABLE_TYPE, TABLE_ROWS, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
+  `SELECT COLUMN_NAME, COLUMN_TYPE, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY, EXTRA, COLUMN_COMMENT, CHARACTER_MAXIMUM_LENGTH, CHARACTER_SET_NAME, COLLATION_NAME
+  FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION`,
+  `SELECT INDEX_NAME, NON_UNIQUE, COLUMN_NAME, INDEX_TYPE, SUB_PART
+  FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? ORDER BY INDEX_NAME = 'PRIMARY' DESC, INDEX_NAME, SEQ_IN_INDEX`,
+  `SELECT k.CONSTRAINT_NAME, k.COLUMN_NAME, k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME, r.DELETE_RULE, r.UPDATE_RULE
+  FROM information_schema.KEY_COLUMN_USAGE k
+  JOIN information_schema.REFERENTIAL_CONSTRAINTS r ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.TABLE_NAME = k.TABLE_NAME
+  WHERE k.TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME = ? AND k.REFERENCED_TABLE_NAME IS NOT NULL
+  ORDER BY k.CONSTRAINT_NAME, k.ORDINAL_POSITION`,
+  `SELECT CONSTRAINT_NAME, CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS
+  WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = ? AND LEVEL = 'Column'`,
+];
+
+/**
  * The table's columns, indexes, key and row estimate, in one round trip. Unknown to the site's user
  * (absent, or another database's) is a 404: information_schema shows a user nothing else.
  */
@@ -727,26 +770,23 @@ async function tableMeta(conn: mysql.Connection, table: string): Promise<TableMe
   const sets = await new Promise<unknown[][][]>((resolve, reject) => {
     conn.query(
       {
-        sql: `SELECT TABLE_NAME, TABLE_TYPE, TABLE_ROWS FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?;
-SELECT COLUMN_NAME, COLUMN_TYPE, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COLUMN_KEY, EXTRA, COLUMN_COMMENT, CHARACTER_MAXIMUM_LENGTH, CHARACTER_SET_NAME, COLLATION_NAME
-  FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION;
-SELECT INDEX_NAME, NON_UNIQUE, COLUMN_NAME, INDEX_TYPE, SUB_PART
-  FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? ORDER BY INDEX_NAME = 'PRIMARY' DESC, INDEX_NAME, SEQ_IN_INDEX;
-SELECT k.CONSTRAINT_NAME, k.COLUMN_NAME, k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME, r.DELETE_RULE, r.UPDATE_RULE
-  FROM information_schema.KEY_COLUMN_USAGE k
-  JOIN information_schema.REFERENTIAL_CONSTRAINTS r ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.TABLE_NAME = k.TABLE_NAME
-  WHERE k.TABLE_SCHEMA = DATABASE() AND k.TABLE_NAME = ? AND k.REFERENCED_TABLE_NAME IS NOT NULL
-  ORDER BY k.CONSTRAINT_NAME, k.ORDINAL_POSITION;
-SELECT CONSTRAINT_NAME, CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS
-  WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = ? AND LEVEL = 'Column'`,
-        values: [table, table, table, table, table],
+        sql: TABLE_META_SQL.join(';\n'),
+        values: TABLE_META_SQL.map(() => table),
         rowsAsArray: true,
       },
       (err, rows) => (err ? reject(err) : resolve(rows as unknown as unknown[][][])),
     );
   });
+  return parseTableMeta(table, sets);
+}
+
+/** What an index part on an expression rather than a column is called in its columns. */
+export const FUNCTIONAL_PART = '(expression)';
+
+/** TABLE_META_SQL's five result sets, as rows of arrays, made into the table's description. */
+export function parseTableMeta(table: string, sets: unknown[][][]): TableMeta {
   const [tableRows = [], columnRows = [], indexRows = [], foreignKeyRows = [], checkRows = []] = sets;
-  const found = tableRows[0] as [string, string, number | string | null] | undefined;
+  const found = tableRows[0] as [string, string, number | string | null, string | null | undefined] | undefined;
   if (!found) throw notFound(`There is no table "${table}" in this database`);
   const view = found[1] === 'VIEW';
   const columns: Column[] = (
@@ -769,9 +809,10 @@ SELECT CONSTRAINT_NAME, CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS
   );
   for (const [name, clause] of checkRows as [string, string][]) columnCheck(columns, name, clause);
   const byName = new Map<string, DbIndexDto>();
-  for (const [name, nonUnique, column, type, subPart] of indexRows as [string, number | string, string, string, number | string | null][]) {
+  for (const [name, nonUnique, column, type, subPart] of indexRows as [string, number | string, string | null, string, number | string | null][]) {
     const index: DbIndexDto = byName.get(name) ?? { name, unique: Number(nonUnique) === 0, columns: [], lengths: [], type };
-    index.columns.push(column);
+    // MySQL 8 lists a functional key part (an index on LOWER(title)) without a column.
+    index.columns.push(column ?? FUNCTIONAL_PART);
     index.lengths.push(subPart === null ? null : Number(subPart));
     byName.set(name, index);
   }
@@ -784,9 +825,12 @@ SELECT CONSTRAINT_NAME, CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS
     keysByName.set(name!, fk);
   }
   const nullable = new Set(columns.filter((c) => c.nullable).map((c) => c.name));
+  const named = new Set(columns.map((c) => c.name));
+  // A row's key is columns it has: never an index on an expression.
   const keyIndex = view
     ? undefined
-    : (indexes.find((i) => i.name === 'PRIMARY') ?? indexes.find((i) => i.unique && i.columns.every((c) => !nullable.has(c))));
+    : (indexes.find((i) => i.name === 'PRIMARY' && i.columns.every((c) => named.has(c))) ??
+      indexes.find((i) => i.unique && i.columns.every((c) => named.has(c) && !nullable.has(c))));
   return {
     table: found[0],
     type: view ? 'view' : 'table',
@@ -795,6 +839,7 @@ SELECT CONSTRAINT_NAME, CHECK_CLAUSE FROM information_schema.CHECK_CONSTRAINTS
     key: keyIndex ? keyIndex.columns : null,
     rows: view || found[2] === null ? null : Number(found[2]),
     foreignKeys: [...keysByName.values()],
+    engine: typeof found[3] === 'string' ? found[3] : null,
   };
 }
 
@@ -816,7 +861,7 @@ function columnCheck(columns: Column[], name: string, clause: string): void {
   owner.check = owner.check ? `${owner.check} AND ${clause}` : clause;
 }
 
-function publicColumn(c: Column): DbColumnDto {
+export function publicColumn(c: Column): DbColumnDto {
   const { maxLength, ...rest } = c;
   void maxLength;
   return rest;
@@ -831,14 +876,14 @@ function endQuietly(conn: mysql.Connection): void {
   }
 }
 
-function requireKey(meta: TableMeta): string[] {
+export function requireKey(meta: TableMeta): string[] {
   if (meta.type === 'view') throw badRequest('A view is read only here: change its tables instead');
   if (!meta.key) throw badRequest('This table has no primary key, so its rows are read only here: use SQL to change them');
   return meta.key;
 }
 
 /** The values a write may set: only columns the table has, never one holding binary data, which text would garble. */
-function writable(meta: TableMeta, values: DbValues): [string, string | null][] {
+export function writable(meta: TableMeta, values: DbValues): [string, string | null][] {
   if (meta.type === 'view') throw badRequest('A view is read only here: change its tables instead');
   const byName = new Map(meta.columns.map((c) => [c.name, c]));
   return Object.entries(values).map(([name, value]) => {
@@ -855,7 +900,7 @@ function writable(meta: TableMeta, values: DbValues): [string, string | null][] 
  * comes cut at the server - `LEFT()` and its length beside it - so a page of fifty posts does not
  * carry fifty whole posts; a binary one comes as its first bytes and its length.
  */
-function pickColumns(columns: Column[], maxChars: number, maxBytes: number) {
+export function pickColumns(columns: Column[], maxChars: number, maxBytes: number) {
   const parts: string[] = [];
   const readers: ((row: unknown[], at: number) => { cell: DbCell; width: number })[] = [];
   for (const c of columns) {
@@ -877,7 +922,8 @@ function pickColumns(columns: Column[], maxChars: number, maxBytes: number) {
       readers.push((row, at) => {
         const bytes = row[at];
         if (bytes === null || bytes === undefined) return { cell: null, width: 2 };
-        const b = Buffer.isBuffer(bytes) ? bytes : Buffer.from(String(bytes), 'binary');
+        const raw = bytes instanceof CutValue ? bytes.value : bytes;
+        const b = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw), 'binary');
         return { cell: { binary: Number(row[at + 1]), hex: b.subarray(0, maxBytes).toString('hex') }, width: 2 };
       });
     } else {
@@ -906,7 +952,7 @@ function pickColumns(columns: Column[], maxChars: number, maxBytes: number) {
  * `SELECT *` from a big table costs a thousand rows, not the table. A statement may return more
  * than one result (a CALL); each is kept.
  */
-const stoppedAfter = (seconds: number) => `Stopped after ${seconds} seconds (the longest a statement may run here)`;
+export const stoppedAfter = (seconds: number) => `Stopped after ${seconds} seconds (the longest a statement may run here)`;
 
 function runStatement(
   conn: mysql.Connection,

@@ -35,6 +35,7 @@ export function DatabaseTab({ slug }: { slug: string }) {
   if (info.isError && !info.data) return <ErrorNote error={info.error} />;
   if (!info.data) return <Spinner />;
   const d = info.data;
+  if (d.external) return <ExternalDatabase slug={slug} info={d} />;
   // Not being PHP does not make it WordPress: a container app is neither.
   const app = site.data?.app;
   const wordpress = app === 'wordpress';
@@ -47,7 +48,6 @@ export function DatabaseTab({ slug }: { slug: string }) {
   const own = { ...d, name: d.name, user: d.user };
   const asked = params.get('db');
   const db = d.databases.some((x) => x.name === asked) ? asked! : own.name;
-  const view = params.get('view') === 'sql' ? 'sql' : 'tables';
 
   const navigate = (next: Record<string, string | undefined>) =>
     setParams((p) => {
@@ -84,38 +84,16 @@ export function DatabaseTab({ slug }: { slug: string }) {
         />
       </div>
 
-      <Card
+      <BrowseCard
+        slug={slug}
+        db={db}
         title={d.databases.length > 1 ? `Browse ${db}` : 'Browse'}
-        action={
-          <Segmented
-            small
-            label="View"
-            options={[
-              { id: 'tables', label: 'Tables' },
-              { id: 'sql', label: 'SQL' },
-            ]}
-            value={view}
-            onChange={(v) => navigate({ view: v === 'sql' ? 'sql' : undefined })}
-          />
-        }
-      >
-        {unavailable ? (
-          <p className="text-sm text-neutral-500">{unavailable}; its databases open once it is done.</p>
-        ) : view === 'sql' ? (
-          <Suspense fallback={<Spinner />}>
-            <SqlFor slug={slug} db={db} user={own.user} initial={params.get('sql')} sample={wordpress} />
-          </Suspense>
-        ) : (
-          <TablesView
-            key={db}
-            slug={slug}
-            db={db}
-            table={params.get('table')}
-            onTable={(table) => navigate({ table: table ?? undefined })}
-            onOpenSql={(sql) => navigate({ view: 'sql', sql })}
-          />
-        )}
-      </Card>
+        user={own.user}
+        sample={wordpress}
+        unavailable={unavailable}
+        params={params}
+        navigate={navigate}
+      />
 
       {dialog?.kind === 'add' && <AddDatabaseDialog slug={slug} onClose={() => setDialog(null)} />}
       {dialog?.kind === 'import' && <ImportDialog slug={slug} db={dialog.db} onClose={() => setDialog(null)} />}
@@ -149,6 +127,113 @@ export function DatabaseTab({ slug }: { slug: string }) {
           confirmLabel="Change password"
           onConfirm={() => run.mutate({ path: `/api/sites/${slug}/database-password`, action: 'password' })}
           onClose={() => setDialog(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+/** Tables or SQL, for one database; which, and the table open, live in the URL. */
+function BrowseCard({
+  slug,
+  db,
+  title,
+  user,
+  sample,
+  unavailable,
+  params,
+  navigate,
+}: {
+  slug: string;
+  db: string;
+  title: string;
+  user: string;
+  sample: boolean;
+  unavailable: string | null;
+  params: URLSearchParams;
+  navigate: (next: Record<string, string | undefined>) => void;
+}) {
+  const view = params.get('view') === 'sql' ? 'sql' : 'tables';
+  return (
+    <Card
+      title={title}
+      action={
+        <Segmented
+          small
+          label="View"
+          options={[
+            { id: 'tables', label: 'Tables' },
+            { id: 'sql', label: 'SQL' },
+          ]}
+          value={view}
+          onChange={(v) => navigate({ view: v === 'sql' ? 'sql' : undefined })}
+        />
+      }
+    >
+      {unavailable ? (
+        <p className="text-sm text-neutral-500">{unavailable}; its databases open once it is done.</p>
+      ) : view === 'sql' ? (
+        <Suspense fallback={<Spinner />}>
+          <SqlFor slug={slug} db={db} user={user} initial={params.get('sql')} sample={sample} />
+        </Suspense>
+      ) : (
+        <TablesView
+          key={db}
+          slug={slug}
+          db={db}
+          table={params.get('table')}
+          onTable={(table) => navigate({ table: table ?? undefined })}
+          onOpenSql={(sql) => navigate({ view: 'sql', sql })}
+        />
+      )}
+    </Card>
+  );
+}
+
+/**
+ * A site hosted elsewhere: the one database WordPress uses there, browsed through WPL7 Connect as
+ * the site's own database user. Its name, login and size are its host's, so there is nothing here
+ * to add, export, import or re-key.
+ */
+function ExternalDatabase({ slug, info }: { slug: string; info: SiteDatabaseDto }) {
+  const [params, setParams] = useSearchParams();
+  const navigate = (next: Record<string, string | undefined>) =>
+    setParams((p) => {
+      const out = new URLSearchParams(p);
+      out.set('tab', 'database');
+      for (const [k, v] of Object.entries(next)) {
+        if (v === undefined || v === '') out.delete(k);
+        else out.set(k, v);
+      }
+      return out;
+    });
+  const problem = info.external?.problem ?? (info.name ? null : 'The site did not say which database it uses.');
+  return (
+    <div className="space-y-6">
+      <Card title="Database">
+        <dl className="space-y-2 text-sm">
+          <Fact label="Database">
+            <code>{info.name ?? '—'}</code>
+          </Fact>
+          {info.external?.server && <Fact label="Server">{info.external.server}</Fact>}
+          <Fact label="Table prefix">
+            <code>{info.tablePrefix}</code>
+          </Fact>
+        </dl>
+        <p className="mt-3 text-xs text-neutral-500">Reached through WPL7 Connect, as the site's own database user.</p>
+      </Card>
+      {problem || !info.name ? (
+        <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-800">{problem}</p>
+      ) : (
+        <BrowseCard
+          slug={slug}
+          db={info.name}
+          title="Browse"
+          user="the site's database user"
+          sample
+          unavailable={null}
+          params={params}
+          navigate={navigate}
         />
       )}
     </div>

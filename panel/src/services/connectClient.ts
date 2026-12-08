@@ -1,6 +1,17 @@
 // @docs integrations/connect-commands, sites/external
 import crypto from 'node:crypto';
-import { PluginClient, PluginSourceError, sha256, type PingAnswer, type PluginClientOptions, type PluginProtocol, type Transport } from './pluginClient.js';
+import zlib from 'node:zlib';
+import {
+  PluginClient,
+  PluginSourceError,
+  sha256,
+  type Answer,
+  type CallOptions,
+  type PingAnswer,
+  type PluginClientOptions,
+  type PluginProtocol,
+  type Transport,
+} from './pluginClient.js';
 
 /**
  * The panel's side of the Connect protocol (docs/internal/connect-protocol.md): every request to
@@ -37,7 +48,7 @@ export function connectProtocol(connectionId: number, home: string, privateKeyPe
     marker: 'x-wpl7-connect',
     queryVar: 'wpl7-connect',
     version: 1,
-    budgeted: ['snapshot', 'files', 'bundle', 'sql'],
+    budgeted: ['snapshot', 'files', 'bundle', 'sql', 'fs_bundle', 'fs_walk', 'fs_search', 'fs_delete', 'fs_extract'],
     sign(action, timestamp, nonce, body) {
       const canonical = connectCanonical(connectionId, home, action, timestamp, nonce, body);
       const signature = `ed25519=${crypto.sign(null, Buffer.from(canonical, 'utf8'), key).toString('base64url')}`;
@@ -160,6 +171,93 @@ export function connectGlobalFlags(args: readonly string[]): { args: string[]; u
   }
   return { args: out, user };
 }
+
+/**
+ * A file or database action the site refused (409 `file` or `database`, section 6, Files and
+ * Database): `reason` says why, in the protocol's words, with the path it is about and what else
+ * goes with it. The caller words it for its user.
+ */
+export class ConnectRefusal extends Error {
+  constructor(
+    readonly code: string,
+    readonly reason: string,
+    readonly fields: Record<string, unknown>,
+  ) {
+    super(typeof fields.message === 'string' ? fields.message : `${code}: ${reason}`);
+    this.name = 'ConnectRefusal';
+  }
+
+  get path(): string | null {
+    return typeof this.fields.path === 'string' ? this.fields.path : null;
+  }
+}
+
+/** One entry as `fs_list`, `fs_stat` and `fs_walk` give it (section 6, Files). */
+export interface FsRecord {
+  name?: string;
+  nb?: string;
+  p?: string;
+  pb?: string;
+  t: 'f' | 'd' | 'l' | 'o';
+  s: number;
+  m: number;
+  md: string;
+  u: number;
+  g: number;
+  r: boolean;
+  w: boolean;
+  l?: string;
+  lt?: 'f' | 'd' | 'l' | 'o' | null;
+}
+
+export type FsBundleFile =
+  | { path: string; size: number; mtime: number; mode: string; sha256: string; data: Buffer }
+  | { path: string; error: string; size?: number };
+
+/**
+ * A cell of `db_query`, as the plugin sends it: text, null, `{x: base64}` for bytes, and a value
+ * over the batch's `max_cell` cut, with its whole length in bytes: `{c, n}` text, `{x, n}` bytes.
+ */
+export type DbQueryCell = string | null | { x: string; n?: number } | { c: string; n: number };
+export type DbQueryResult =
+  | { kind: 'rows'; columns: { name: string; type: number; charset: number; flags: number; length: number }[]; rows: DbQueryCell[][]; truncated: boolean; ms: number }
+  | { kind: 'ok'; affected: number; insert_id: string; info: string; warnings: number; ms: number }
+  | { kind: 'error'; errno: number; sqlstate: string; message: string };
+
+export interface DbInfo {
+  name: string | null;
+  server: string | null;
+  prefix: string;
+  charset: string;
+  collation: string;
+  problem: string | null;
+}
+
+/** The largest file a bundle carries (section 6, fs_bundle). */
+const BUNDLE_FILE_BYTES = 1024 * 1024;
+
+/** A result of `db_query` in the shape the protocol gives it, cells and all. */
+function dbResultOk(r: unknown): r is DbQueryResult {
+  if (!r || typeof r !== 'object') return false;
+  const x = r as Record<string, unknown>;
+  if (x.kind === 'ok') return typeof x.affected === 'number';
+  if (x.kind === 'error') return typeof x.message === 'string' && typeof x.errno === 'number';
+  if (x.kind !== 'rows' || !Array.isArray(x.columns) || !Array.isArray(x.rows)) return false;
+  const cellOk = (c: unknown) => {
+    if (c === null || typeof c === 'string') return true;
+    if (!c || typeof c !== 'object') return false;
+    const cell = c as { x?: unknown; c?: unknown; n?: unknown };
+    if (cell.n !== undefined && (typeof cell.n !== 'number' || !Number.isSafeInteger(cell.n) || cell.n < 0)) return false;
+    return typeof cell.x === 'string' || (typeof cell.c === 'string' && typeof cell.n === 'number');
+  };
+  return (
+    x.columns.every((c) => !!c && typeof c === 'object' && typeof (c as { name?: unknown }).name === 'string') &&
+    x.rows.every((row) => Array.isArray(row) && row.every(cellOk))
+  );
+}
+
+/** An op id: the panel's name for one change, which the site runs once (section 6, Changes). */
+export const newOp = (): string => crypto.randomBytes(16).toString('hex');
 
 /** A registered command nobody registered: the 404 of `help` and `run`. */
 export class UnknownCommandError extends Error {
@@ -306,6 +404,197 @@ export class ConnectClient extends PluginClient {
   /** The transport that worked last, for the connection's record. */
   get transportUsed(): Transport | null {
     return this.state.transport;
+  }
+
+  // ------------------------------------------------------------------ files and the database
+
+  /**
+   * A file or database action. Its refusals (409 `file`, `database`, `op_done`) come back as a
+   * ConnectRefusal; `busy` is waited out, as the client waits out a busy snapshot.
+   */
+  private async act<T>(action: string, params: Record<string, unknown>, opts: CallOptions = {}): Promise<{ json: T; answer: Answer }> {
+    const answer = await this.call(action, params, { ...opts, pass: [409, ...(opts.pass ?? [])] });
+    if (answer.status === 409) {
+      const error = (answer.json?.error ?? {}) as Record<string, unknown>;
+      const code = typeof error.code === 'string' ? error.code : 'conflict';
+      const reason = typeof error.reason === 'string' ? error.reason : code;
+      throw new ConnectRefusal(code, reason, error);
+    }
+    return { json: answer.json as T, answer };
+  }
+
+  fsList(path: string, limit: number): Promise<{ path: string; writable: boolean; entries: FsRecord[]; truncated: boolean; file_mods?: boolean }> {
+    return this.act<{ path: string; writable: boolean; entries: FsRecord[]; truncated: boolean; file_mods?: boolean }>('fs_list', { path, limit }).then(
+      (a) => a.json,
+    );
+  }
+
+  fsStat(path: string): Promise<FsRecord> {
+    return this.act<{ entry: FsRecord }>('fs_stat', { path }).then((a) => a.json.entry);
+  }
+
+  /** Part of one file, as `range` gives part of a snapshot's, through the encoding that works. */
+  async fsRead(path: string, offset: number, length: number): Promise<{ data: Buffer; size: number; mtime: number; ino: number | null; wholeSha256: string | null }> {
+    for (;;) {
+      const encoding = this.state.encoding;
+      const { answer } = await this.act<unknown>('fs_read', { path, offset, length, encoding }, { binary: encoding === 'raw' });
+      const read = this.decodeRange(answer, encoding, length);
+      if (read) return read;
+    }
+  }
+
+  /** Several small files whole (section 6, Files); `next` is the first path not answered for. */
+  async fsBundle(paths: string[], maxBytes: number): Promise<{ files: FsBundleFile[]; next: number | null }> {
+    const encoding = this.gzipOk ? 'gzip' : 'base64';
+    const { json } = await this.act<{ files?: Record<string, unknown>[]; next?: number | null }>('fs_bundle', { paths, max_bytes: maxBytes, encoding });
+    if (!json || !Array.isArray(json.files)) throw new PluginSourceError('The site sent no files back.', false, 'mangled');
+    const next = json.next === null || json.next === undefined ? null : Number(json.next);
+    // The first path not answered for: past the first, and before the end, or the reading goes nowhere.
+    if (next !== null && (!Number.isSafeInteger(next) || next < 1 || next >= paths.length)) {
+      throw new PluginSourceError('The site lost its place in the files it was sending.', false, 'mangled');
+    }
+    const files: FsBundleFile[] = [];
+    for (const f of json.files) {
+      if (!f || typeof f !== 'object') continue;
+      const path = String(f.path ?? '');
+      if (typeof f.error === 'string') {
+        files.push({ path, error: f.error, ...(typeof f.size === 'number' ? { size: f.size } : {}) });
+        continue;
+      }
+      const raw = Buffer.from(String(f.data ?? ''), 'base64');
+      // A file of a bundle is at most 1 MiB: nothing it carries may inflate past that.
+      let data: Buffer;
+      try {
+        data = encoding === 'gzip' ? zlib.gunzipSync(raw, { maxOutputLength: BUNDLE_FILE_BYTES + 1 }) : raw;
+      } catch {
+        throw new PluginSourceError(`A file arrived altered (${path}).`, false, 'mangled');
+      }
+      const sum = String(f.sha256 ?? '');
+      if (data.length > BUNDLE_FILE_BYTES || sha256(data) !== sum) throw new PluginSourceError(`A file arrived altered (${path}).`, false, 'mangled');
+      files.push({ path, size: data.length, mtime: Number(f.mtime) || 0, mode: String(f.mode ?? '644'), sha256: sum, data });
+    }
+    return { files, next };
+  }
+
+  async fsWalk(path: string, cursor: string | null, limit: number): Promise<{ entries: FsRecord[]; next: string | null }> {
+    const { json } = await this.act<{ entries?: unknown; next?: unknown }>('fs_walk', { path, cursor, limit });
+    if (!json || !Array.isArray(json.entries) || (json.next !== null && typeof json.next !== 'string')) {
+      throw new PluginSourceError('The site sent a walk the panel cannot read.', false, 'mangled');
+    }
+    return { entries: json.entries.filter((e): e is FsRecord => !!e && typeof e === 'object'), next: json.next as string | null };
+  }
+
+  async fsSearch(params: {
+    path: string;
+    q: string;
+    mode: 'name' | 'content';
+    case: boolean;
+    regex: boolean;
+    include: string[];
+    cursor: string | null;
+    max: number;
+  }): Promise<{ matches: { p: string; t?: FsRecord['t']; n?: number; x?: string }[]; truncated: boolean; next: string | null }> {
+    const { json } = await this.act<{ matches?: unknown; truncated?: unknown; next?: unknown }>('fs_search', params);
+    if (!json || !Array.isArray(json.matches) || (json.next !== null && typeof json.next !== 'string')) {
+      throw new PluginSourceError('The site sent search results the panel cannot read.', false, 'mangled');
+    }
+    return {
+      matches: json.matches.filter((m): m is { p: string } => !!m && typeof m === 'object' && typeof (m as { p?: unknown }).p === 'string'),
+      truncated: json.truncated === true,
+      next: json.next as string | null,
+    };
+  }
+
+  /** One piece of an upload (section 6, fs_upload): safe to send again, by its offset. */
+  fsUpload(params: {
+    id: string;
+    path: string;
+    offset: number;
+    size: number;
+    data: Buffer;
+    mode: 'create' | 'replace' | 'any';
+    ifSha256?: string;
+    sha256?: string;
+    lint?: 'php';
+    minFree: number;
+  }): Promise<{ received: number; written: { entry: FsRecord; sha256: string } | null }> {
+    const { data, ifSha256, sha256: whole, minFree, ...rest } = params;
+    return this.act<{ received: number; written: { entry: FsRecord; sha256: string } | null }>(
+      'fs_upload',
+      {
+        ...rest,
+        data: data.toString('base64'),
+        min_free: minFree,
+        ...(ifSha256 ? { if_sha256: ifSha256 } : {}),
+        ...(whole ? { sha256: whole } : {}),
+      },
+      { timeoutMs: 120_000 },
+    ).then((a) => a.json);
+  }
+
+  async fsAbort(id: string, path: string): Promise<void> {
+    await this.act('fs_abort', { id, path }, { attempts: 2 });
+  }
+
+  /**
+   * A change to files, run once on the site whatever the retries (section 6, Changes). The answer
+   * may be one kept from the first try, its own lost on the way.
+   */
+  fsChange<T>(action: 'fs_mkdir' | 'fs_move' | 'fs_copy' | 'fs_delete' | 'fs_chmod' | 'fs_extract' | 'fs_compress', params: Record<string, unknown>, opts: CallOptions = {}): Promise<T> {
+    return this.act<T>(action, { op: newOp(), ...params }, { timeoutMs: 120_000, ...opts }).then((a) => a.json);
+  }
+
+  dbInfo(): Promise<DbInfo> {
+    return this.act<DbInfo>('db_info', {}, { attempts: 2, timeoutMs: 30_000 }).then((a) => a.json);
+  }
+
+  /**
+   * Statements in order, on one connection of the site's (section 6, db_query), to `database`: the
+   * site runs none of them when its connection is on another one by now. `change`: they may change
+   * something, so they carry an op and run once whatever the retries.
+   */
+  dbQuery(
+    statements: string[],
+    opts: {
+      database: string;
+      change?: boolean;
+      /** The op to run it under, when the caller needs to name it (to stop it with dbKill); a new one otherwise. */
+      op?: string;
+      maxRows?: number;
+      maxBytes?: number;
+      maxCell?: number;
+      timeS?: number;
+      lockWaitS?: number;
+      transaction?: boolean;
+    },
+  ): Promise<{ results: DbQueryResult[]; ms: number; rolledBack: boolean }> {
+    const timeS = opts.timeS ?? 30;
+    return this.act<{ results: DbQueryResult[]; ms: number; rolled_back?: unknown }>(
+      'db_query',
+      {
+        database: opts.database,
+        statements,
+        ...(opts.change || opts.op ? { op: opts.op ?? newOp() } : {}),
+        ...(opts.maxRows !== undefined ? { max_rows: opts.maxRows } : {}),
+        ...(opts.maxBytes !== undefined ? { max_bytes: opts.maxBytes } : {}),
+        ...(opts.maxCell !== undefined ? { max_cell: opts.maxCell } : {}),
+        time_s: timeS,
+        ...(opts.lockWaitS ? { lock_wait_s: opts.lockWaitS } : {}),
+        ...(opts.transaction ? { transaction: true } : {}),
+      },
+      { timeoutMs: (timeS + 60) * 1000, ...(opts.change ? {} : { attempts: 3 }) },
+    ).then((a) => {
+      const results = a.json?.results;
+      if (!Array.isArray(results) || !results.every(dbResultOk)) throw new PluginSourceError('The site sent database results the panel cannot read.', false, 'mangled');
+      // False when a failed transaction's ROLLBACK could not undo everything: a table without transactions.
+      return { results, ms: Number(a.json?.ms ?? 0), rolledBack: a.json?.rolled_back !== false };
+    });
+  }
+
+  /** Stops the statement the batch of `op` runs now on the site (section 6, db_kill). */
+  async dbKill(op: string): Promise<boolean> {
+    const { json } = await this.act<{ killed?: unknown }>('db_kill', { op }, { attempts: 3, timeoutMs: 20_000 });
+    return json?.killed === true;
   }
 }
 

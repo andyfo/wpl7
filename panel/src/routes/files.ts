@@ -33,7 +33,9 @@ import { actorOf, audit as auditLog } from '../lib/audit.js';
 import { jobToDto, viewerOf } from '../lib/dto.js';
 import { mcpOrigin, panelUrl } from '../lib/panelUrl.js';
 import type { SiteRow } from '../db/schema.js';
-import type { SiteFilesService } from '../services/siteFiles.js';
+import { HostedFiles, type FilesBackend } from '../services/filesBackend.js';
+import { ConnectFiles } from '../services/connectFiles.js';
+import { isExternal } from '../lib/siteKind.js';
 import { clearAfterChange } from '../services/siteCaches.js';
 import { UPLOAD_TOKEN_HEADER, type UploadLinkAnswer, type UploadLinkMaker } from '../services/uploadLinks.js';
 import type { AppDeps } from './deps.js';
@@ -42,8 +44,10 @@ import { mcpAvailable } from './mcp.js';
 /**
  * Web FTP: browse, read, write, upload and download a site's files.
  *
- * The routes only decide WHETHER something may happen; how it happens - always inside the
- * site's own container, as www-data - is services/siteFiles.ts, and why is written there.
+ * The routes only decide WHETHER something may happen; how it happens is a FilesBackend's
+ * (services/filesBackend.ts): inside the site's own container, as www-data, for a site the panel
+ * hosts (services/siteFiles.ts), or through WPL7 Connect for one hosted elsewhere
+ * (services/connectFiles.ts). Why each works the way it does is written there.
  */
 
 const slugParams = z.object({ slug: siteSlugParam });
@@ -81,25 +85,32 @@ async function registerRoutes(app: FastifyInstance, deps: AppDeps): Promise<void
 
   /** The site, unless it is being created or deleted: then there are no files to work on. */
   const siteOf = (slug: string): SiteRow => {
-    const site = deps.sites.bySlug(slug, { app: 'siteImage' });
+    const site = deps.sites.bySlug(slug, { app: 'siteImage', kinds: 'any' });
     if (site.status === 'provisioning' || site.status === 'deleting') {
       throw conflict(`Site "${site.slug}" is ${site.status}; its files are not available`);
     }
     return site;
   };
 
-  /** Where the files are worked on: the site's container, which has to be running. */
-  const containerOf = async (site: SiteRow): Promise<{ container: string; files: SiteFilesService }> => {
+  /**
+   * Where the files are worked on: the site's container, which has to be running, or - for a site
+   * hosted elsewhere - WPL7 Connect on it, which has to be connected.
+   */
+  const filesOf = async (site: SiteRow): Promise<{ files: FilesBackend }> => {
+    if (isExternal(site)) {
+      if (site.status !== 'connected') throw conflict(`"${site.slug}" is disconnected. Reconnect it from its Settings tab.`);
+      return { files: new ConnectFiles(deps.connections, site) };
+    }
     const server = deps.servers.handleFor(site.serverId);
     const state = await server.docker.containerState(site.containerName);
     if (state !== 'running') throw conflict(`Site container is ${state}; start the site to work on its files`);
-    return { container: site.containerName, files: server.siteFiles };
+    return { files: new HostedFiles(server.siteFiles, site.containerName) };
   };
 
   /** Reading waits for nothing, and nothing waits for it. */
   const reading = async (slug: string) => {
     const site = siteOf(slug);
-    return { site, ...(await containerOf(site)) };
+    return { site, ...(await filesOf(site)) };
   };
 
   /**
@@ -117,7 +128,7 @@ async function registerRoutes(app: FastifyInstance, deps: AppDeps): Promise<void
    */
   const changing = async <T>(
     site: SiteRow,
-    work: (at: { container: string; files: SiteFilesService }) => Promise<T>,
+    work: (at: { files: FilesBackend }) => Promise<T>,
     /** Whether what came of it can change what visitors see: its caches are then emptied. */
     changesPages: (result: T) => boolean = () => true,
   ): Promise<T> => {
@@ -126,7 +137,7 @@ async function registerRoutes(app: FastifyInstance, deps: AppDeps): Promise<void
     const release = deps.worker.holdSite(current, FILE_SAFE_JOBS);
     let result: T;
     try {
-      result = await work(await containerOf(current));
+      result = await work(await filesOf(current));
     } finally {
       release();
     }
@@ -270,17 +281,17 @@ async function registerRoutes(app: FastifyInstance, deps: AppDeps): Promise<void
   // is there to take it from. Otherwise the day-old sweep of the next upload there does.
   deps.uploadLinks.onAbandoned = (link) => {
     void (async () => {
-      const site = deps.sites.bySlug(link.slug, { app: 'siteImage' });
+      const site = deps.sites.bySlug(link.slug, { app: 'siteImage', kinds: 'any' });
       if (site.id !== link.siteId) return;
-      const { container, files } = await containerOf(site);
-      await files.abortUpload(container, link.path, link.id);
+      const { files } = await filesOf(site);
+      await files.abortUpload(link.path, link.id);
     })().catch((err: unknown) => {
       deps.log.warn(`files: could not remove what arrived of an unfinished upload to "${link.path}" on "${link.slug}": ${err instanceof Error ? err.message : err}`);
     });
   };
 
-  const statOrNull = (files: SiteFilesService, container: string, path: string): Promise<SiteFileEntryDto | null> =>
-    files.stat(container, path).catch((err: unknown) => {
+  const statOrNull = (files: FilesBackend, path: string): Promise<SiteFileEntryDto | null> =>
+    files.stat(path).catch((err: unknown) => {
       if (err instanceof AppError && err.statusCode === 404) return null;
       throw err;
     });
@@ -289,8 +300,8 @@ async function registerRoutes(app: FastifyInstance, deps: AppDeps): Promise<void
   // ------------------------------------------------------------------ reading
 
   r.get('/api/sites/:slug/files', { schema: { params: slugParams, querystring: siteFilesQuery } }, async (req) => {
-    const { container, files } = await reading(req.params.slug);
-    return files.list(container, req.query.path);
+    const { files } = await reading(req.params.slug);
+    return files.list(req.query.path);
   });
 
   r.get(
@@ -298,8 +309,8 @@ async function registerRoutes(app: FastifyInstance, deps: AppDeps): Promise<void
     { schema: { params: slugParams, querystring: siteFileQuery }, exposeHeadRoute: false },
     async (req, reply) => {
       refuseForeignReads(req);
-      const { site, container, files } = await reading(req.params.slug);
-      const { bytes, etag } = await files.read(container, req.query.path);
+      const { site, files } = await reading(req.params.slug);
+      const { bytes, etag } = await files.read(req.query.path);
       audit(req, site, 'read', { path: req.query.path, bytes: bytes.length });
       rawHeaders(reply, siteFileBase(req.query.path)).header('etag', `"${etag}"`);
       return reply.send(bytes);
@@ -311,11 +322,11 @@ async function registerRoutes(app: FastifyInstance, deps: AppDeps): Promise<void
     { schema: { params: slugParams, querystring: siteFilesQuery }, exposeHeadRoute: false },
     async (req, reply) => {
       refuseForeignReads(req);
-      const { site, container, files } = await reading(req.params.slug);
+      const { site, files } = await reading(req.params.slug);
       const path = req.query.path;
       const release = files.acquireDownload();
       try {
-        const what = await files.probeDownload(container, path);
+        const what = await files.probeDownload(path);
         // A closed tab destroys the response; the exec hangs up with it (see execToStream).
         const hangUp = new AbortController();
         reply.raw.once('close', () => hangUp.abort());
@@ -323,8 +334,8 @@ async function registerRoutes(app: FastifyInstance, deps: AppDeps): Promise<void
         const name = siteFileBase(path) || site.slug;
         const streaming =
           what.kind === 'file'
-            ? files.streamFile(container, path, what.size, out, hangUp.signal)
-            : files.streamFolder(container, path, name, out, hangUp.signal);
+            ? files.streamFile(path, what.size, out, hangUp.signal)
+            : files.streamFolder(path, name, out, hangUp.signal);
         streaming
           .catch((err: unknown) => {
             req.log.warn(`files: download of "${path}" from site "${site.slug}" stopped: ${err instanceof Error ? err.message : err}`);
@@ -350,8 +361,8 @@ async function registerRoutes(app: FastifyInstance, deps: AppDeps): Promise<void
       config: { rateLimit: { max: 30, timeWindow: 60_000 } },
     },
     async (req) => {
-      const { container, files } = await reading(req.params.slug);
-      return files.search(container, req.query);
+      const { files } = await reading(req.params.slug);
+      return files.search(req.query);
     },
   );
 
@@ -365,8 +376,8 @@ async function registerRoutes(app: FastifyInstance, deps: AppDeps): Promise<void
       const site = siteOf(req.params.slug);
       const { body, release } = await readBody(req, FILE_LIMITS.editBytes);
       try {
-        return await changing(site, async ({ container, files }) => {
-          const written = await files.write(container, req.query.path, body, { ...conditions, lint: req.query.lint });
+        return await changing(site, async ({ files }) => {
+          const written = await files.write(req.query.path, body, { ...conditions, lint: req.query.lint });
           audit(req, site, conditions.createOnly ? 'create' : 'save', { path: req.query.path, bytes: body.length });
           return written;
         });
@@ -391,8 +402,8 @@ async function registerRoutes(app: FastifyInstance, deps: AppDeps): Promise<void
         // Once, when the file is whole: a folder of uploads is many requests.
         return await changing(
           site,
-          async ({ container, files }) => {
-            const { replayed, ...res } = await files.appendChunk(container, { ...req.query, id: req.params.id }, body);
+          async ({ files }) => {
+            const { replayed, ...res } = await files.appendChunk({ ...req.query, id: req.params.id }, body);
             if (res.written && !replayed) audit(req, site, 'upload', { path: req.query.path, bytes: req.query.size });
             return res;
           },
@@ -409,8 +420,8 @@ async function registerRoutes(app: FastifyInstance, deps: AppDeps): Promise<void
     { schema: { params: siteUploadParams, querystring: siteUploadAbortQuery } },
     async (req, reply) => {
       // Not held: it only removes what arrived of an upload, which a job may as well find gone.
-      const { container, files } = await reading(req.params.slug);
-      await files.abortUpload(container, req.query.path, req.params.id);
+      const { files } = await reading(req.params.slug);
+      await files.abortUpload(req.query.path, req.params.id);
       return reply.status(204).send();
     },
   );
@@ -423,14 +434,14 @@ async function registerRoutes(app: FastifyInstance, deps: AppDeps): Promise<void
     async (req, reply) => {
       const { path, size, sha256, overwrite } = req.body;
       const site = siteOf(req.params.slug);
-      const { container, files } = await containerOf(site);
+      const { files } = await filesOf(site);
       // What would refuse the upload at its first byte, said before the file is sent at all.
-      const target = await statOrNull(files, container, path);
+      const target = await statOrNull(files, path);
       if (target && !overwrite) throw conflict(`"${path}" already exists; send overwrite: true to replace it`);
       if (target && kindOf(target) === 'dir') throw conflict(`"${path}" is a folder; a folder is never replaced`);
       const folder = siteFileParent(path);
       if (!target && folder !== '') {
-        const parent = await statOrNull(files, container, folder);
+        const parent = await statOrNull(files, folder);
         if (!parent || kindOf(parent) !== 'dir') throw notFound(`The folder "${folder}" does not exist; create it first`);
       }
       const { token, link } = deps.uploadLinks.create({ siteId: site.id, slug: site.slug, path, size, sha256, overwrite, maker: makerOf(req) });
@@ -501,9 +512,8 @@ async function registerRoutes(app: FastifyInstance, deps: AppDeps): Promise<void
           link.started = true;
           return await changing(
             site,
-            async ({ container, files }) => {
+            async ({ files }) => {
               const { replayed, ...res } = await files.appendChunk(
-                container,
                 {
                   path: link.path,
                   id: link.id,
@@ -536,8 +546,8 @@ async function registerRoutes(app: FastifyInstance, deps: AppDeps): Promise<void
 
   r.post('/api/sites/:slug/files/mkdir', { schema: { params: slugParams, body: siteFileMkdirBody } }, async (req) => {
     const site = siteOf(req.params.slug);
-    return changing(site, async ({ container, files }) => {
-      const entry = await files.mkdir(container, req.body.path);
+    return changing(site, async ({ files }) => {
+      const entry = await files.mkdir(req.body.path);
       audit(req, site, 'mkdir', { path: req.body.path });
       return { entry };
     });
@@ -545,8 +555,8 @@ async function registerRoutes(app: FastifyInstance, deps: AppDeps): Promise<void
 
   r.post('/api/sites/:slug/files/move', { schema: { params: slugParams, body: siteFileMoveBody } }, async (req) => {
     const site = siteOf(req.params.slug);
-    return changing(site, async ({ container, files }) => {
-      const entry = await files.move(container, req.body.from, req.body.to, req.body.overwrite);
+    return changing(site, async ({ files }) => {
+      const entry = await files.move(req.body.from, req.body.to, req.body.overwrite);
       audit(req, site, 'move', { from: req.body.from, to: req.body.to, overwrite: req.body.overwrite });
       return { entry };
     });
@@ -554,8 +564,8 @@ async function registerRoutes(app: FastifyInstance, deps: AppDeps): Promise<void
 
   r.post('/api/sites/:slug/files/copy', { schema: { params: slugParams, body: siteFileCopyBody } }, async (req) => {
     const site = siteOf(req.params.slug);
-    return changing(site, async ({ container, files }) => {
-      const entry = await files.copy(container, req.body.from, req.body.to);
+    return changing(site, async ({ files }) => {
+      const entry = await files.copy(req.body.from, req.body.to);
       audit(req, site, 'copy', { from: req.body.from, to: req.body.to });
       return { entry };
     });
@@ -563,8 +573,8 @@ async function registerRoutes(app: FastifyInstance, deps: AppDeps): Promise<void
 
   r.post('/api/sites/:slug/files/delete', { schema: { params: slugParams, body: siteFileDeleteBody } }, async (req) => {
     const site = siteOf(req.params.slug);
-    return changing(site, async ({ container, files }) => {
-      await files.remove(container, req.body.paths);
+    return changing(site, async ({ files }) => {
+      await files.remove(req.body.paths);
       audit(req, site, 'delete', { paths: req.body.paths });
       return { deleted: req.body.paths.length };
     });
@@ -572,8 +582,8 @@ async function registerRoutes(app: FastifyInstance, deps: AppDeps): Promise<void
 
   r.post('/api/sites/:slug/files/chmod', { schema: { params: slugParams, body: siteFileChmodBody } }, async (req) => {
     const site = siteOf(req.params.slug);
-    return changing(site, async ({ container, files }) => {
-      const entry = await files.chmod(container, req.body.path, req.body.mode);
+    return changing(site, async ({ files }) => {
+      const entry = await files.chmod(req.body.path, req.body.mode);
       audit(req, site, 'chmod', { path: req.body.path, mode: req.body.mode });
       return { entry };
     });
@@ -584,8 +594,8 @@ async function registerRoutes(app: FastifyInstance, deps: AppDeps): Promise<void
     { schema: { params: slugParams, body: siteFileFixOwnershipBody } },
     async (req) => {
       const site = siteOf(req.params.slug);
-      return changing(site, async ({ container, files }) => {
-        await files.fixOwnership(container, req.body.path);
+      return changing(site, async ({ files }) => {
+        await files.fixOwnership(req.body.path);
         audit(req, site, 'fix-ownership', { path: req.body.path });
         return { ok: true };
       });

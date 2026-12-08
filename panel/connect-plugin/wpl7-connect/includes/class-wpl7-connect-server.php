@@ -16,7 +16,9 @@ final class WPL7_Connect_Server
 {
     const REST_NAMESPACE = 'wpl7-connect/v1';
     const ACTIONS = ['ping', 'info', 'snapshot', 'files', 'range', 'bundle', 'tables', 'sql', 'inventory', 'update', 'op',
-        'rollback', 'cleanup', 'component', 'rest', 'commands', 'help', 'run', 'login', 'disconnect'];
+        'rollback', 'cleanup', 'component', 'rest', 'commands', 'help', 'run', 'login', 'disconnect',
+        'fs_list', 'fs_stat', 'fs_read', 'fs_bundle', 'fs_walk', 'fs_search', 'fs_upload', 'fs_abort', 'fs_mkdir', 'fs_move',
+        'fs_copy', 'fs_delete', 'fs_chmod', 'fs_extract', 'fs_compress', 'db_info', 'db_query', 'db_kill'];
     /**
      * Actions that run other plugins' code: a registered command, its help, the list of commands,
      * and a REST request. The query transport answers them once WordPress has loaded, on
@@ -24,8 +26,13 @@ final class WPL7_Connect_Server
      * register their post types there, and some of them their commands.
      */
     const AFTER_LOAD = ['commands', 'help', 'run', 'rest'];
-    /** Actions that write no row to the activity log: the panel's reading and polling. `snapshot` writes one at `start`. */
-    const UNLOGGED = ['ping', 'op', 'files', 'range', 'bundle', 'tables', 'sql'];
+    /**
+     * Actions that write no row to the activity log: the panel's reading and polling. `snapshot`
+     * writes one at `start`; `fs_upload` once the file is in place; `fs_delete` and `fs_extract`
+     * once done; `db_query` for a batch with an `op`, which is one that may change something.
+     */
+    const UNLOGGED = ['ping', 'op', 'files', 'range', 'bundle', 'tables', 'sql', 'fs_list', 'fs_stat', 'fs_read', 'fs_bundle',
+        'fs_walk', 'fs_search', 'fs_abort', 'db_info'];
     /** Seconds a request's timestamp may be off the plugin's clock, either way. */
     const WINDOW = 300;
     /** How long a nonce is remembered: twice the window, so no timestamp it accepts can repeat one. */
@@ -220,6 +227,34 @@ final class WPL7_Connect_Server
             case 'disconnect':
                 WPL7_Connect_Plugin::forget();
                 return self::json(200, ['ok' => true]);
+            case 'fs_list':
+                return self::json(200, WPL7_Connect_Files::list_action($params));
+            case 'fs_stat':
+                return self::json(200, WPL7_Connect_Files::stat_action($params));
+            case 'fs_read':
+                return WPL7_Connect_Files::read_action($params, self::limits());
+            case 'fs_bundle':
+                return self::json(200, WPL7_Connect_Files::bundle_action($params, self::limits(), self::deadline(self::budget($params))));
+            case 'fs_walk':
+                return self::json(200, WPL7_Connect_Files::walk_action($params, self::deadline(self::budget($params))));
+            case 'fs_search':
+                return self::json(200, WPL7_Connect_Files::search_action($params, self::deadline(self::budget($params))));
+            case 'fs_upload':
+            case 'fs_abort':
+            case 'fs_mkdir':
+            case 'fs_move':
+            case 'fs_copy':
+            case 'fs_delete':
+            case 'fs_chmod':
+            case 'fs_extract':
+            case 'fs_compress':
+                return WPL7_Connect_Files::change($action, $params, self::deadline(self::budget($params)));
+            case 'db_info':
+                return self::json(200, WPL7_Connect_Db::info_action());
+            case 'db_query':
+                return WPL7_Connect_Db::query_action($params, self::limits(), self::deadline());
+            case 'db_kill':
+                return self::json(200, WPL7_Connect_Db::kill_action($params));
         }
         throw new WPL7_Connect_Error(404, 'not_found', ['detail' => 'action']);
     }
@@ -466,6 +501,15 @@ final class WPL7_Connect_Server
     private static function log_request($action, $params, $response)
     {
         $data = isset($response['data']) ? $response['data'] : null;
+        // The answer to a change made before, given again: its row is there already.
+        if (isset($response['headers']['X-WPL7-Replayed'])) {
+            return 0;
+        }
+        // Asked again in a moment, or to go on from elsewhere: not a failure of the change itself.
+        $error = is_array($data) && isset($data['error']) && is_array($data['error']) ? $data['error'] : null;
+        if ($error !== null && isset($error['code']) && ($error['code'] === 'busy' || ($error['code'] === 'file' && isset($error['reason']) && $error['reason'] === 'offset'))) {
+            return 0;
+        }
         $ok = $response['status'] >= 200 && $response['status'] < 300 && self::succeeded($action, $data);
         $summary = self::summary($action, $params, $data, $ok);
         return $summary === null ? 0 : self::log($action, $summary, $ok);
@@ -491,6 +535,13 @@ final class WPL7_Connect_Server
                 return isset($data['exit_code']) && $data['exit_code'] === 0;
             case 'rest':
                 return isset($data['status']) && $data['status'] < 400;
+            case 'db_query':
+                foreach (isset($data['results']) && is_array($data['results']) ? $data['results'] : [] as $result) {
+                    if (isset($result['kind']) && $result['kind'] === 'error') {
+                        return false;
+                    }
+                }
+                return true;
         }
         return !isset($data['ok']) || $data['ok'] === true;
     }
@@ -566,10 +617,79 @@ final class WPL7_Connect_Server
             case 'disconnect':
                 $text = 'Disconnected';
                 break;
+            case 'fs_upload':
+            case 'fs_mkdir':
+            case 'fs_move':
+            case 'fs_copy':
+            case 'fs_delete':
+            case 'fs_chmod':
+            case 'fs_extract':
+            case 'fs_compress':
+                $text = self::files_summary($action, $params, $data, $ok);
+                if ($text === null) {
+                    return null;
+                }
+                break;
+            case 'db_kill':
+                if (!(is_array($data) && !empty($data['killed']))) {
+                    return null;
+                }
+                $text = 'Stopped a running SQL statement';
+                break;
+            case 'db_query':
+                if (!isset($params['op'])) {
+                    return null;
+                }
+                $n = isset($params['statements']) && is_array($params['statements']) ? count($params['statements']) : 0;
+                $text = ($ok ? 'Ran SQL: ' : 'SQL failed: ') . $n . ($n === 1 ? ' statement' : ' statements');
+                break;
             default:
                 $text = $action;
         }
         return WPL7_Connect_Plugin::cut(trim(preg_replace('/\s+/', ' ', $text)), 255);
+    }
+
+    /**
+     * A change to the site's files, by the path it was made to: never its content. Null for the
+     * steps that are not a change of their own yet (an upload's pieces, a delete or an extraction
+     * that goes on in the next request).
+     */
+    private static function files_summary($action, $params, $data, $ok)
+    {
+        $path = function ($key) use ($params) {
+            return isset($params[$key]) && is_string($params[$key]) ? self::word($params[$key] === '' ? '/' : $params[$key]) : '';
+        };
+        switch ($action) {
+            case 'fs_upload':
+                if ($ok && !(is_array($data) && isset($data['written']) && is_array($data['written']))) {
+                    return null;
+                }
+                return ($ok ? 'Wrote ' : 'Could not write ') . $path('path');
+            case 'fs_mkdir':
+                return ($ok ? 'Created folder ' : 'Could not create folder ') . $path('path');
+            case 'fs_move':
+                return ($ok ? 'Moved ' : 'Could not move ') . $path('from') . ' to ' . $path('to');
+            case 'fs_copy':
+                return ($ok ? 'Copied ' : 'Could not copy ') . $path('from') . ' to ' . $path('to');
+            case 'fs_delete':
+                if ($ok && !(is_array($data) && !empty($data['done']))) {
+                    return null;
+                }
+                $paths = isset($params['paths']) && is_array($params['paths']) ? array_values($params['paths']) : [];
+                $first = isset($paths[0]) && is_string($paths[0]) ? self::word($paths[0]) : '';
+                $more = count($paths) > 1 ? ' and ' . (count($paths) - 1) . ' more' : '';
+                return ($ok ? 'Deleted ' : 'Could not delete ') . $first . $more;
+            case 'fs_chmod':
+                return ($ok ? 'Changed the permissions of ' : 'Could not change the permissions of ') . $path('path') . ' to ' . $path('mode');
+            case 'fs_extract':
+                if ($ok && !(is_array($data) && array_key_exists('next', $data) && $data['next'] === null)) {
+                    return null;
+                }
+                return ($ok ? 'Extracted ' : 'Could not extract ') . $path('path');
+            case 'fs_compress':
+                return ($ok ? 'Compressed into ' : 'Could not compress into ') . $path('to');
+        }
+        return null;
     }
 
     private static function update_summary($params, $data, $ok)
@@ -704,8 +824,10 @@ final class WPL7_Connect_Server
      */
     public static function long_request($seconds = 0)
     {
-        ignore_user_abort(true);
-        // A host may disable set_time_limit(); on PHP 8 calling it then is a fatal error.
+        // A host may disable either; on PHP 8 calling a disabled function is a fatal error.
+        if (function_exists('ignore_user_abort')) {
+            ignore_user_abort(true);
+        }
         if (function_exists('set_time_limit')) {
             return @set_time_limit($seconds) !== false;
         }
