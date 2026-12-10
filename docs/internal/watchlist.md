@@ -215,8 +215,11 @@ for a reason; remove one once there is nothing left to watch.
   four medium advisories, all for 2.7.6 and earlier, fixed only in 2.8.0 (the `2.7.x` branch has
   not moved since 2026-09-26). By how WPL7 configures the gateway, none reaches it in practice:
   GHSA-c7j5-h2cq-669m (cross-account renames) needs virtual folders, which its logins have none of;
-  GHSA-45rg-f8hj-c522 (symlinks past per-path permissions) needs symlinks, off with `symlink_mode:
-  0`; GHSA-wf98-wwjr-v6ff is Windows and macOS storage only; GHSA-584q-9x7r-xpwp (an SSH connection
+  GHSA-45rg-f8hj-c522 (a link that gets around per-path permissions) finds none to get around:
+  every login has full access to `/`, and its file server holds that one site's files
+  (`ftpConfig.ts`). `symlink_mode: 0` only stops links being made through SFTPGo; links the site's
+  own PHP plants are still followed, by 2.8.0 too. GHSA-wf98-wwjr-v6ff is Windows and macOS storage
+  only; GHSA-584q-9x7r-xpwp (an SSH connection
   with no session outlives a revocation) would, but every login change rotates the site's key and
   makes its file server again, so a late session is refused - read from `ftp.ts`, not tested.
   2.8.0 carries upstream's overwrite fix (ff463115), which still leaves out the old file's mode and
