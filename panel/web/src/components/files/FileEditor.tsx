@@ -57,6 +57,8 @@ export default function FileEditor({
   slug,
   path,
   entry,
+  locked = null,
+  external = false,
   line,
   onClose,
   onSaved,
@@ -65,6 +67,10 @@ export default function FileEditor({
   path: string;
   /** The listing's entry, when the editor was opened from one (for ownership and size). */
   entry: SiteFileEntryDto | null;
+  /** Why every file of the site is read-only here, when one is (FilesTab); null when not. */
+  locked?: string | null;
+  /** A site hosted elsewhere: its host decides who owns its files, so there is no owner to fix. */
+  external?: boolean;
   /** Put the cursor here once loaded (from a content search). */
   line?: number;
   onClose: () => void;
@@ -84,7 +90,7 @@ export default function FileEditor({
   const savedDoc = useRef<Text | null>(null);
   const etagRef = useRef('');
   const wrapCompartment = useRef(new Compartment());
-  const readOnly = entry ? !entry.writable : false;
+  const readOnly = locked !== null || (entry ? !entry.writable : false);
 
   useEffect(() => {
     let alive = true;
@@ -260,10 +266,18 @@ export default function FileEditor({
                 {loaded.bom && <span>UTF-8 with BOM (kept)</span>}
               </>
             )}
-            {readOnly && entry && (
+            {readOnly && (locked || entry) && (
               <span className="text-amber-700">
-                Read-only: owned by {ownerName(entry.uid)}, which the site cannot write. "Fix ownership" in the Files
-                menu hands it back.
+                {locked ? (
+                  `${locked}.`
+                ) : external || !entry ? (
+                  "Read-only: the site's PHP cannot write this file."
+                ) : (
+                  <>
+                    Read-only: owned by {ownerName(entry.uid)}, which the site cannot write. "Fix ownership" in the Files
+                    menu hands it back.
+                  </>
+                )}
               </span>
             )}
           </div>

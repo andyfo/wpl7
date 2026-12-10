@@ -112,6 +112,7 @@ export class DatabasesService {
       serverName: this.servers.rowById(site.serverId)?.name ?? `#${site.serverId}`,
       scannedAt: scan?.scannedAt ?? null,
       scanError: scan?.error ?? null,
+      external: null,
     };
   }
 

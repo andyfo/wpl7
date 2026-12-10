@@ -62,7 +62,12 @@ export const extraDbNameSchema = z
   .refine((n) => !(SYSTEM_DATABASES as readonly string[]).includes(n), 'that name is one of MariaDB’s own');
 
 /** A database a request names: the site's own, or one of its others. Which, the route checks against the site. */
-export const dbParam = z.string().regex(DB_NAME_RE, 'not a database name');
+/**
+ * A database a URL names: one of the site's, checked by name where it is used. Wider than the names
+ * the panel gives (DB_NAME_RE): a site hosted elsewhere keeps the name its host gave it.
+ */
+export const DB_PARAM_RE = /^[^/\\.\u0000-\u001f\u007f]{1,64}$/u;
+export const dbParam = z.string().regex(DB_PARAM_RE, 'not a database name');
 
 export const dbTableParam = z.string().regex(DB_OBJECT_NAME_RE, 'not a table name');
 export const dbColumnName = z.string().regex(DB_COLUMN_NAME_RE, 'not a column name');

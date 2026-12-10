@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
+
+const sha256 = (b: Buffer) => crypto.createHash('sha256').update(b).digest('hex');
 import type { PullRequest, PullResponse } from '../src/services/pluginClient.js';
 import { connectCanonical } from '../src/services/connectClient.js';
 import type { ExternalProbe } from '../src/lib/httpProbe.js';
@@ -75,6 +78,46 @@ export class FakeConnectedSite extends FakeSourceSite {
   offer: { version: string; package: string; expires: number } | null = null;
   /** PHP_VERSION on the site, as its report and every ping say it. */
   php = '8.3.35';
+  /** Permission bits by path; 644 for a file and 755 for a folder otherwise. */
+  modes = new Map<string, string>();
+  /** The largest request body the site's front proxy lets through: a larger one is its 413, without the protocol header. */
+  maxBody = Infinity;
+  /** Actions whose next answer is lost on its way back after the site did the work (a gateway gave up). */
+  loseAnswer = new Map<string, number>();
+  /** Every `db_query` batch, as sent. */
+  dbBatches: { statements: string[]; op: string | null; transaction: boolean; maxRows: number | null; lockWaitS: number | null }[] = [];
+  /** What a batch answers; an `ok` per statement unless a test says otherwise. */
+  dbAnswer: (statements: string[]) => Record<string, unknown>[] = (statements) =>
+    statements.map(() => ({ kind: 'ok', affected: 1, insert_id: '0', info: '', warnings: 0, ms: 1 }));
+  /** Extra entries a walk reports, as a site that misbehaves would: names the panel must not take. */
+  walkExtra: Record<string, unknown>[] = [];
+  /** Requests a delete takes before it says it is done. */
+  deleteRounds = 1;
+  /** What `fs_bundle` answers in place of the files, as a site that misbehaves would. */
+  bundleAnswer: ((paths: string[]) => unknown) | null = null;
+  /** What `fs_list` answers in place of the folder, as a site that misbehaves would. */
+  listAnswer: unknown = null;
+  /** A file's mtime and inode as fs_read answers them; a test changes them between two reads. */
+  stamps = new Map<string, { mtime: number; ino: number }>();
+  /** Paths the site's PHP cannot read: fs_read refuses such a file, fs_list and fs_walk such a folder. */
+  unreadable = new Set<string>();
+  /** False: a failed transaction's ROLLBACK leaves what it changed, as a MyISAM table does (`rolled_back: false`). */
+  dbRollsBack = true;
+  /** `db_query` batches with an op wait here until a `db_kill` names it (or 20 s), then end as interrupted; reads go on. */
+  holdDb = false;
+  /** The database wp-config.php names: a batch for another one runs nothing. */
+  dbName = 'shop_db';
+  /** The ops `db_kill` stopped. */
+  killed: string[] = [];
+  /** What a test makes an op answer instead of running: a site whose PHP died mid-change says `op_unknown`. */
+  opAnswers = new Map<string, PullResponse>();
+  private held = new Map<string, () => void>();
+  /** Every `fs_extract` and `fs_compress`, with its parameters. */
+  archives: { action: string; params: Record<string, unknown> }[] = [];
+  private parts = new Map<string, { path: string; data: Buffer }>();
+  private uploaded = new Map<string, { path: string; offset: number; sha: string; answer: PullResponse }>();
+  private kept = new Map<string, PullResponse>();
+  private deleteCalls = 0;
   readonly extra: FakeReportExtra;
   private ops = new Map<string, { state: 'running' | 'done'; result?: Record<string, unknown>; kind: string; slug: string; previous?: FakePlugin | FakeTheme }>();
 
@@ -95,6 +138,24 @@ export class FakeConnectedSite extends FakeSourceSite {
     );
     this.connection = { id: opts.connectionId, publicKey: opts.publicKey };
     this.currentHome = this.home;
+    // A statement that runs until it is stopped: the batch waits for db_kill, and ends interrupted.
+    const inner = this.transport;
+    this.transport = async (req) => {
+      const action = req.url.pathname.split('/').pop() === 'db_query' || req.url.searchParams.get('wpl7-connect') === 'db_query';
+      const op = action && this.holdDb ? ((JSON.parse(req.body.toString('utf8') || '{}') as { op?: string }).op ?? '') : '';
+      if (op !== '') {
+        let stop = () => undefined as void;
+        const stopped = new Promise<void>((resolve) => {
+          stop = resolve;
+        });
+        this.held.set(op, stop);
+        await Promise.race([stopped, new Promise((r) => setTimeout(r, 20_000))]);
+        this.held.delete(op);
+        this.requests.push('db_query');
+        return this.json(200, { results: [{ kind: 'error', errno: 1317, sqlstate: '70100', message: 'Query execution was interrupted' }], ms: 5 });
+      }
+      return inner(req);
+    };
     this.extra = { admins: opts.admins, fs_method: opts.fs_method, file_mods: opts.file_mods, loader: opts.loader };
     this.plugins.set('akismet', { title: 'Akismet Anti-spam', version: '5.7.2', status: 'active', update: '5.8', file: 'akismet/akismet.php' });
     this.plugins.set('hello', { title: 'Hello Dolly', version: '1.7.2', status: 'inactive', file: 'hello.php' });
@@ -154,6 +215,7 @@ export class FakeConnectedSite extends FakeSourceSite {
 
   /** A broken update answers 500 before the plugin is reached, unless the loader skips what broke it. */
   protected override beforeSignature(action: string, req: PullRequest, via: 'rest' | 'query'): PullResponse | null {
+    if (req.body.length > this.maxBody) return { status: 413, headers: { 'content-type': 'text/html' }, body: Buffer.from('<h1>413 Request Entity Too Large</h1>') };
     const timeouts = this.gatewayTimeouts.get(action) ?? 0;
     if (timeouts > 0) {
       this.gatewayTimeouts.set(action, timeouts - 1);
@@ -277,8 +339,330 @@ export class FakeConnectedSite extends FakeSourceSite {
         this.connection = null;
         return this.json(200, { ok: true });
       default:
+        if (action.startsWith('fs_') || action.startsWith('db_')) return this.lost(action, this.filesAndDb(action, p));
         return super.answer(action, p, now, via);
     }
+  }
+
+  /** The answer, or - when a test says so - the work done and its answer lost on the way. */
+  private lost(action: string, res: PullResponse): PullResponse {
+    const n = this.loseAnswer.get(action) ?? 0;
+    if (n > 0) {
+      this.loseAnswer.set(action, n - 1);
+      return { status: 504, headers: { 'content-type': 'text/html' }, body: Buffer.from('<h1>Gateway Timeout</h1>') };
+    }
+    return res;
+  }
+
+  // ------------------------------------------------------------------ files and the database (1.1.0)
+
+  private fsRefuse(reason: string, path: string | undefined, extra: Record<string, unknown> = {}): PullResponse {
+    return this.error(409, 'file', { reason, ...(path !== undefined ? { path } : {}), ...extra });
+  }
+
+  /** What is at a path: f, d or l, or null; folders are those named 'dir' and those files are in. */
+  private kindAt(path: string): 'f' | 'd' | 'l' | null {
+    if (path === '') return 'd';
+    const f = this.opts.files[path];
+    if (f === 'dir') return 'd';
+    if (f !== undefined && typeof f === 'object' && !Buffer.isBuffer(f)) return 'l';
+    if (f !== undefined) return 'f';
+    return Object.keys(this.opts.files).some((k) => k.startsWith(`${path}/`)) ? 'd' : null;
+  }
+
+  private bytesAt(path: string): Buffer {
+    const f = this.opts.files[path];
+    return Buffer.isBuffer(f) ? f : Buffer.from(typeof f === 'string' ? f : '');
+  }
+
+  /** A link on the way, or at the end, that leads outside the site's folder. */
+  private outside(path: string): boolean {
+    const parts = path.split('/');
+    for (let i = 1; i <= parts.length; i++) {
+      const f = this.opts.files[parts.slice(0, i).join('/')];
+      if (f !== undefined && typeof f === 'object' && !Buffer.isBuffer(f) && f.link.startsWith('/')) return true;
+    }
+    return false;
+  }
+
+  private record(path: string, name = path.slice(path.lastIndexOf('/') + 1)): Record<string, unknown> {
+    const kind = this.kindAt(path)!;
+    const f = this.opts.files[path];
+    return {
+      name,
+      t: kind,
+      s: kind === 'f' ? this.bytesAt(path).length : 0,
+      m: 1_700_000_000,
+      md: this.modes.get(path) ?? (kind === 'd' ? '755' : '644'),
+      u: 1001,
+      g: 1001,
+      r: !this.unreadable.has(path),
+      w: true,
+      ...(kind === 'l' && f !== undefined && typeof f === 'object' && !Buffer.isBuffer(f) ? { l: f.link, lt: f.link.startsWith('/') ? 'd' : this.kindAt(f.link) } : {}),
+    };
+  }
+
+  private childrenOf(dir: string): string[] {
+    const names = new Set<string>();
+    const prefix = dir === '' ? '' : `${dir}/`;
+    for (const k of Object.keys(this.opts.files)) {
+      if (!k.startsWith(prefix) || k === dir) continue;
+      names.add(k.slice(prefix.length).split('/')[0]!);
+    }
+    return [...names].sort();
+  }
+
+  /** Everything below a folder, folders before what is in them, names in order. */
+  private below(dir: string): string[] {
+    const out: string[] = [];
+    for (const name of this.childrenOf(dir)) {
+      const path = dir === '' ? name : `${dir}/${name}`;
+      out.push(path);
+      if (this.kindAt(path) === 'd') out.push(...this.below(path));
+    }
+    return out;
+  }
+
+  private own(path: string, whole: boolean): boolean {
+    const plugin = 'wp-content/plugins/wpl7-connect';
+    return path === plugin || path.startsWith(`${plugin}/`) || (whole && plugin.startsWith(`${path}/`));
+  }
+
+  private removeTree(path: string): void {
+    for (const k of Object.keys(this.opts.files)) if (k === path || k.startsWith(`${path}/`)) delete this.opts.files[k];
+  }
+
+  private filesAndDb(action: string, p: Record<string, unknown>): PullResponse {
+    const op = typeof p.op === 'string' ? p.op : null;
+    const scripted = this.opAnswers.get(action);
+    if (scripted) {
+      this.opAnswers.delete(action);
+      return scripted;
+    }
+    if (op && this.kept.has(op)) {
+      const kept = this.kept.get(op)!;
+      return { ...kept, headers: { ...kept.headers, 'x-wpl7-replayed': '1' } };
+    }
+    const res = this.fileAction(action, p);
+    if (op && res.status === 200) this.kept.set(op, res);
+    return res;
+  }
+
+  private fileAction(action: string, p: Record<string, unknown>): PullResponse {
+    const path = typeof p.path === 'string' ? p.path : '';
+    const changes = ['fs_upload', 'fs_mkdir', 'fs_move', 'fs_copy', 'fs_delete', 'fs_chmod', 'fs_extract', 'fs_compress'];
+    if (changes.includes(action) && this.extra.file_mods === false) return this.fsRefuse('file_mods', undefined);
+    switch (action) {
+      case 'fs_list': {
+        if (this.listAnswer) return this.json(200, this.listAnswer);
+        if (this.outside(path)) return this.fsRefuse('outside', path);
+        if (this.unreadable.has(path)) return this.fsRefuse('denied', path);
+        const kind = this.kindAt(path);
+        if (kind === null) return this.fsRefuse('not_found', path);
+        if (kind !== 'd') return this.fsRefuse('wrong_type', path);
+        const prefix = path === '' ? '' : `${path}/`;
+        const mods = this.extra.file_mods !== false;
+        const entries = this.childrenOf(path).map((n) => ({ ...this.record(`${prefix}${n}`, n), w: mods }));
+        return this.json(200, { path, writable: mods, entries, truncated: false, ...(mods ? {} : { file_mods: false }) });
+      }
+      case 'fs_stat':
+        if (this.kindAt(path) === null) return this.fsRefuse('not_found', path);
+        return this.json(200, { entry: this.record(path) });
+      case 'fs_read': {
+        if (this.outside(path)) return this.fsRefuse('outside', path);
+        const kind = this.kindAt(path);
+        if (kind === null) return this.fsRefuse('not_found', path);
+        if (kind !== 'f') return this.fsRefuse('wrong_type', path);
+        if (this.unreadable.has(path)) return this.fsRefuse('denied', path);
+        const all = this.bytesAt(path);
+        const offset = Number(p.offset ?? 0);
+        const length = Number(p.length);
+        if (length > this.maxBytes) return this.error(413, 'too_large', { detail: 'length', max_bytes: this.maxBytes });
+        const data = all.subarray(offset, offset + length);
+        const stamp = this.stamps.get(path) ?? { mtime: 1_700_000_000, ino: 4242 };
+        const headers = { 'x-wpl7-size': String(all.length), 'x-wpl7-mtime': String(stamp.mtime), 'x-wpl7-ino': String(stamp.ino), 'x-wpl7-range-sha256': sha256(data) };
+        if (p.encoding === 'raw') {
+          return { status: 200, headers: { 'content-type': 'application/octet-stream', [this.plugin.marker]: '1', ...headers }, body: data };
+        }
+        return this.json(200, { data: data.toString('base64'), size: all.length, mtime: stamp.mtime, ino: stamp.ino, sha256: sha256(data) }, headers);
+      }
+      case 'fs_bundle': {
+        if (Number(p.max_bytes) > this.maxBytes) return this.error(422, 'unsupported', { detail: 'max_bytes' });
+        if (this.bundleAnswer) return this.json(200, this.bundleAnswer(p.paths as string[]));
+        const files = (p.paths as string[]).map((one) => {
+          if (this.kindAt(one) !== 'f') return { path: one, error: 'missing' };
+          const data = this.bytesAt(one);
+          const sent = p.encoding === 'gzip' ? zlib.gzipSync(data) : data;
+          if (data.length > 1024 * 1024) return { path: one, error: 'too_large', size: data.length };
+          return { path: one, size: data.length, mtime: 1_700_000_000, mode: this.modes.get(one) ?? '644', sha256: sha256(data), data: sent.toString('base64') };
+        });
+        return this.json(200, { files, next: null });
+      }
+      case 'fs_walk': {
+        if (!p.cursor && this.unreadable.has(path)) return this.fsRefuse('denied', path);
+        const from = p.cursor ? Number(JSON.parse(String(p.cursor))) : 0;
+        const all = this.below(path);
+        const cut = path === '' ? 0 : path.length + 1;
+        const limit = Number(p.limit ?? 1000);
+        const page = all.slice(from, from + limit).map((one) => {
+          const { name, ...rec } = this.record(one);
+          void name;
+          return { ...rec, p: one.slice(cut) };
+        });
+        const next = from + limit < all.length ? JSON.stringify(from + limit) : null;
+        return this.json(200, { entries: [...(from === 0 ? this.walkExtra : []), ...page], next });
+      }
+      case 'fs_search': {
+        const q = String(p.q);
+        const fold = (t: string) => (p.case ? t : t.toLowerCase());
+        const matches: Record<string, unknown>[] = [];
+        for (const one of this.below(path)) {
+          const name = one.slice(one.lastIndexOf('/') + 1);
+          if (p.mode === 'name') {
+            if (fold(name).includes(fold(q))) matches.push({ p: one, t: this.kindAt(one) });
+          } else if (this.kindAt(one) === 'f') {
+            this.bytesAt(one)
+              .toString('utf8')
+              .split('\n')
+              .forEach((line, i) => {
+                if (fold(line).includes(fold(q))) matches.push({ p: one, n: i + 1, x: line });
+              });
+          }
+        }
+        return this.json(200, { matches, truncated: false, next: null });
+      }
+      case 'fs_upload': {
+        const id = String(p.id);
+        const size = Number(p.size);
+        const offset = Number(p.offset);
+        const data = Buffer.from(String(p.data ?? ''), 'base64');
+        const mode = String(p.mode ?? 'create');
+        // The last piece again, its answer lost on the way: what it was answered (as the plugin keeps it).
+        const done = this.uploaded.get(id);
+        if (done && done.path === path && done.offset === offset && done.sha === sha256(data)) return done.answer;
+        if (this.own(path, false)) return this.fsRefuse('protected', path);
+        const parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+        if (this.kindAt(parent) !== 'd') return this.fsRefuse('not_found', parent);
+        const there = this.kindAt(path);
+        const check = (): PullResponse | null => {
+          if (there === 'd') return this.fsRefuse('wrong_type', path);
+          if (mode === 'create' && there !== null) return this.fsRefuse('exists', path);
+          if (mode === 'replace' && there === null) return this.fsRefuse('changed', path, { missing: true });
+          if (mode === 'replace' && typeof p.if_sha256 === 'string' && sha256(this.bytesAt(path)) !== p.if_sha256) return this.fsRefuse('changed', path);
+          return null;
+        };
+        if (offset === 0) {
+          const refused = check();
+          if (refused) return refused;
+          this.parts.set(id, { path, data: Buffer.alloc(0) });
+        }
+        const part = this.parts.get(id);
+        if (!part) return this.fsRefuse('upload_gone', path);
+        if (part.data.length !== offset) return this.fsRefuse('offset', path, { received: part.data.length });
+        part.data = Buffer.concat([part.data, data]);
+        if (part.data.length < size) return this.json(200, { received: part.data.length, written: null });
+        const refused = check();
+        if (refused) return refused;
+        if (typeof p.sha256 === 'string' && sha256(part.data) !== p.sha256) return this.fsRefuse('digest', path);
+        if (p.lint === 'php' && /\.php$/i.test(path) && !/;\s*$/.test(part.data.toString('utf8').trim())) {
+          this.parts.delete(id);
+          return this.fsRefuse('syntax', path, { message: "syntax error, unexpected end of file, expecting \",\" or \";\"", line: 1 });
+        }
+        this.opts.files[path] = part.data;
+        this.parts.delete(id);
+        const answer = this.json(200, { received: size, written: { entry: this.record(path), sha256: sha256(part.data) } });
+        this.uploaded.set(id, { path, offset, sha: sha256(data), answer });
+        return answer;
+      }
+      case 'fs_abort':
+        this.parts.delete(String(p.id));
+        return this.json(200, { ok: true });
+      case 'fs_mkdir':
+        if (this.kindAt(path) !== null) return this.fsRefuse('exists', path);
+        this.opts.files[path] = 'dir';
+        return this.json(200, { entry: this.record(path) });
+      case 'fs_move': {
+        const from = String(p.from);
+        const to = String(p.to);
+        if (this.own(from, true) || this.own(to, false)) return this.fsRefuse('protected', this.own(from, true) ? from : to);
+        if (this.kindAt(from) === null) return this.fsRefuse('not_found', from);
+        if (this.kindAt(to) !== null && !p.overwrite) return this.fsRefuse('exists', to);
+        for (const k of Object.keys(this.opts.files)) {
+          if (k === from || k.startsWith(`${from}/`)) {
+            this.opts.files[to + k.slice(from.length)] = this.opts.files[k]!;
+            delete this.opts.files[k];
+          }
+        }
+        return this.json(200, { entry: this.record(to) });
+      }
+      case 'fs_copy': {
+        const from = String(p.from);
+        const to = String(p.to);
+        if (this.kindAt(to) !== null) return this.fsRefuse('exists', to);
+        for (const k of Object.keys(this.opts.files)) {
+          if (k === from || k.startsWith(`${from}/`)) this.opts.files[to + k.slice(from.length)] = this.opts.files[k]!;
+        }
+        return this.json(200, { entry: this.record(to) });
+      }
+      case 'fs_delete': {
+        const paths = p.paths as string[];
+        if (p.first !== false) {
+          for (const one of paths) {
+            if (this.own(one, true)) return this.fsRefuse('protected', one);
+            if (this.kindAt(one) === null) return this.fsRefuse('not_found', one);
+          }
+        }
+        this.deleteCalls++;
+        if (this.deleteCalls < this.deleteRounds) return this.json(200, { done: false, deleted: 0 });
+        this.deleteCalls = 0;
+        for (const one of paths) this.removeTree(one);
+        return this.json(200, { done: true, deleted: paths.length });
+      }
+      case 'fs_chmod':
+        if (this.kindAt(path) === null) return this.fsRefuse('not_found', path);
+        if (this.kindAt(path) === 'l') return this.fsRefuse('wrong_type', path);
+        this.modes.set(path, String(p.mode));
+        return this.json(200, { entry: this.record(path) });
+      case 'fs_extract': {
+        this.archives.push({ action, params: p });
+        const next = p.next === undefined || p.next === null ? 0 : Number(p.next);
+        if (next < 2) return this.json(200, { next: next + 1, entries: 3, files: 1, folders: 0, bytes: 10, skipped: next === 0 ? 1 : 0, archive: { size: 99, mtime: 1_700_000_000 } });
+        return this.json(200, { next: null, entries: 3, files: 1, folders: 0, bytes: 10, skipped: 0, archive: { size: 99, mtime: 1_700_000_000 } });
+      }
+      case 'fs_compress': {
+        this.archives.push({ action, params: p });
+        const to = String(p.to);
+        this.opts.files[to] = Buffer.from('PK\u0005\u0006');
+        return this.json(200, { files: 2, folders: 1, bytes: 20, skipped: 0, entry: this.record(to) });
+      }
+      case 'db_info':
+        return this.json(200, { name: this.dbName, server: 'MariaDB 10.11.6', prefix: this.opts.prefix ?? 'wp_', charset: 'utf8mb4', collation: 'utf8mb4_unicode_520_ci', problem: null });
+      case 'db_query': {
+        const statements = p.statements as string[];
+        if (typeof p.database !== 'string' || p.database === '') return this.error(422, 'unsupported', { detail: 'database' });
+        if (p.database !== this.dbName) {
+          return this.error(409, 'database', { message: `The site uses another database now (${this.dbName}): reload the page.` });
+        }
+        this.dbBatches.push({
+          statements,
+          op: typeof p.op === 'string' ? p.op : null,
+          transaction: p.transaction === true,
+          maxRows: typeof p.max_rows === 'number' ? p.max_rows : null,
+          lockWaitS: typeof p.lock_wait_s === 'number' ? p.lock_wait_s : null,
+        });
+        const results = this.dbAnswer(statements);
+        const failed = p.transaction === true && results.some((r) => r.kind === 'error');
+        return this.json(200, { results, ms: 3, ...(failed && !this.dbRollsBack ? { rolled_back: false } : {}) });
+      }
+      case 'db_kill': {
+        const release = this.held.get(String(p.op));
+        if (!release) return this.json(200, { killed: false });
+        this.killed.push(String(p.op));
+        release();
+        return this.json(200, { killed: true });
+      }
+    }
+    return this.error(404, 'not_found', { detail: 'action' });
   }
 
   private inventory(): Record<string, unknown> {

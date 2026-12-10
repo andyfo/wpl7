@@ -16,6 +16,7 @@
  * to the container's published port instead. Updates come from packages the test puts on the site
  * and offers through a must-use plugin of its own, so nothing needs WordPress.org.
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -604,7 +605,8 @@ describe.skipIf(!ENABLED).each(cases)('a site on $wp with $db, through WPL7 Conn
     // A fresh host: its database answers to the old one's name, so wp-config.php works as it is.
     await docker(['network', 'create', '--label', label, names.net2]);
     await docker(['run', '-d', '--name', names.db2, '--label', label, '--network', names.net2, '--network-alias', names.db, ...dbEnv, c.db, ...c.dbArgs]);
-    await until('the new database', async () => (await docker(['exec', '-e', 'MYSQL_PWD=wppw', names.db2, c.client, '-uwp', '-e', 'SELECT 1', 'wp'], { allowFail: true })).status === 0);
+    // Over TCP: the image's first-start server listens on its socket only, and stops before the real one starts.
+    await until('the new database', async () => (await docker(['exec', '-e', 'MYSQL_PWD=wppw', names.db2, c.client, '-uwp', '-h127.0.0.1', '-e', 'SELECT 1', 'wp'], { allowFail: true })).status === 0);
     await docker(['exec', '-i', '-e', 'MYSQL_PWD=rootpw', names.db2, c.client, '-uroot', '--default-character-set=utf8mb4', 'wp'], { input: sql });
     await docker(['run', '-d', '--name', names.wp2, '--label', label, '--network', names.net2, '-p', '127.0.0.1::80', ...wpEnv(names.db), c.wp]);
     const port2 = Number((await docker(['port', names.wp2, '80/tcp'])).stdout.trim().split('\n')[0]!.split(':').at(-1));
@@ -737,6 +739,356 @@ describe.skipIf(!ENABLED).each(cases)('a site on $wp with $db, through WPL7 Conn
     expect(fatal!.log).toContain('warn: Plugin "e2e-fatal-after" was installed and activated. PHP stopped: welcome page broke');
     expect(asked).toHaveLength(1);
     expect(await isActive('e2e-fatal-after')).toBe(true);
+  }, 20 * 60_000);
+
+  /** A request with a raw body, as the Files tab sends a save or an upload chunk. */
+  const raw = (method: 'PUT', url: string, body: Buffer, extra: Record<string, string> = {}) =>
+    app.inject({ method, url, headers: { ...headers, 'content-type': 'application/octet-stream', ...extra }, payload: body });
+  const sha = (b: Buffer) => crypto.createHash('sha256').update(b).digest('hex');
+  const onSite = async (file: string) => (await sh(`sha256sum ${file} | cut -d' ' -f1`)).stdout.trim();
+  /** A query's first column, through WordPress's own connection: the image has no mysql client for `wp db query`. */
+  const column = async (sql: string) =>
+    (await wp(['eval', `echo implode("\\n", $GLOBALS['wpdb']->get_col(${JSON.stringify(sql)}));`])).stdout.trim();
+  /** wp-config.php changed: PHP's opcode cache looks at it again after opcache.revalidate_freq (2 s in the image). */
+  const configChanged = () => new Promise((r) => setTimeout(r, 3000));
+
+  it("works on the site's files: browse, edit, upload, search, archives and downloads", async () => {
+    const root = await api('GET', '/api/sites/shop/files?path=');
+    expect(root.statusCode, root.body).toBe(200);
+    expect((root.json().entries as { name: string }[]).map((e) => e.name)).toEqual(expect.arrayContaining(['wp-config.php', 'wp-content', 'index.php']));
+
+    // The editor: read with an ETag, save on it, and a stale one refused.
+    const config = await app.inject({ method: 'GET', url: '/api/sites/shop/files/content?path=wp-config.php', headers });
+    expect(config.statusCode, config.body).toBe(200);
+    expect(config.rawPayload.toString('utf8')).toContain('DB_NAME');
+    expect(config.headers.etag).toBe(`"${sha(config.rawPayload)}"`);
+    const created = await raw('PUT', '/api/sites/shop/files/content?path=wp-content/e2e-note.txt', Buffer.from('first\n'), { 'if-none-match': '*' });
+    expect(created.statusCode, created.body).toBe(200);
+    const saved = await raw('PUT', '/api/sites/shop/files/content?path=wp-content/e2e-note.txt', Buffer.from('second\n'), { 'if-match': `"${created.json().etag}"` });
+    expect(saved.statusCode, saved.body).toBe(200);
+    const stale = await raw('PUT', '/api/sites/shop/files/content?path=wp-content/e2e-note.txt', Buffer.from('third\n'), { 'if-match': `"${created.json().etag}"` });
+    expect(stale.statusCode, stale.body).toBe(412);
+    expect((await sh('cat wp-content/e2e-note.txt')).stdout).toBe('second\n');
+    const again = await raw('PUT', '/api/sites/shop/files/content?path=wp-content/e2e-note.txt', Buffer.from('x'), { 'if-none-match': '*' });
+    expect(again.statusCode, again.body).toBe(412);
+
+    // PHP that does not parse never takes the place of anything.
+    const broken = await raw('PUT', '/api/sites/shop/files/content?path=wp-content/e2e-broken.php&lint=php', Buffer.from('<?php echo "x" '), { 'if-none-match': '*' });
+    expect(broken.statusCode, broken.body).toBe(422);
+    expect(broken.json().error.message).toMatch(/does not parse as PHP/);
+    expect((await sh('ls wp-content | grep -c "e2e-broken\\|wpl7-upload" || true')).stdout.trim()).toBe('0');
+
+    // An upload larger than a piece, in two chunks as the browser sends them; then the same last chunk again.
+    const big = crypto.randomBytes(5 * 1024 * 1024 + 12345);
+    const id = 'e2eUpload0123456789';
+    const first = await raw('PUT', `/api/sites/shop/files/uploads/${id}?path=wp-content/uploads/e2e-big.bin&offset=0&size=${big.length}&overwrite=false`, big.subarray(0, 4 * 1024 * 1024));
+    expect(first.statusCode, first.body).toBe(200);
+    expect(first.json()).toMatchObject({ received: 4 * 1024 * 1024, written: null });
+    const lastChunk = big.subarray(4 * 1024 * 1024);
+    const done = await raw('PUT', `/api/sites/shop/files/uploads/${id}?path=wp-content/uploads/e2e-big.bin&offset=${4 * 1024 * 1024}&size=${big.length}&overwrite=false`, lastChunk);
+    expect(done.statusCode, done.body).toBe(200);
+    expect(done.json().written.etag).toBe(sha(big));
+    expect(await onSite('wp-content/uploads/e2e-big.bin')).toBe(sha(big));
+    const replay = await raw('PUT', `/api/sites/shop/files/uploads/${id}?path=wp-content/uploads/e2e-big.bin&offset=${4 * 1024 * 1024}&size=${big.length}&overwrite=false`, lastChunk);
+    expect(replay.statusCode, replay.body).toBe(200);
+    // The download is the file, range by range.
+    const down = await app.inject({ method: 'GET', url: '/api/sites/shop/files/download?path=wp-content/uploads/e2e-big.bin', headers });
+    expect(down.statusCode).toBe(200);
+    expect(sha(down.rawPayload)).toBe(sha(big));
+
+    // Folders: make, move, copy, permissions, delete.
+    expect((await api('POST', '/api/sites/shop/files/mkdir', { path: 'wp-content/e2e-dir' })).statusCode).toBe(200);
+    expect((await raw('PUT', '/api/sites/shop/files/content?path=wp-content/e2e-dir/a.txt', Buffer.from('a'), { 'if-none-match': '*' })).statusCode).toBe(200);
+    const moved = await api('POST', '/api/sites/shop/files/move', { from: 'wp-content/e2e-dir', to: 'wp-content/e2e-moved', overwrite: false });
+    expect(moved.statusCode, moved.body).toBe(200);
+    expect(moved.json().entry).toMatchObject({ name: 'e2e-moved', type: 'dir' });
+    const copied = await api('POST', '/api/sites/shop/files/copy', { from: 'wp-content/e2e-moved', to: 'wp-content/e2e-copy' });
+    expect(copied.statusCode, copied.body).toBe(200);
+    expect((await sh('cat wp-content/e2e-copy/a.txt')).stdout).toBe('a');
+    const chmod = await api('POST', '/api/sites/shop/files/chmod', { path: 'wp-content/e2e-copy/a.txt', mode: '600' });
+    expect(chmod.statusCode, chmod.body).toBe(200);
+    expect(chmod.json().entry.mode).toBe('600');
+    const intoItself = await api('POST', '/api/sites/shop/files/move', { from: 'wp-content/e2e-moved', to: 'wp-content/e2e-moved/inside', overwrite: false });
+    expect(intoItself.statusCode, intoItself.body).toBe(400);
+    // A folder with one PHP cannot read inside: no copy at all, rather than one with an empty folder.
+    await sh('mkdir -p wp-content/e2e-locked/inner && printf a > wp-content/e2e-locked/inner/a.txt && chmod 000 wp-content/e2e-locked/inner');
+    const lockedCopy = await api('POST', '/api/sites/shop/files/copy', { from: 'wp-content/e2e-locked', to: 'wp-content/e2e-locked-copy' });
+    expect(lockedCopy.statusCode, lockedCopy.body).toBe(403);
+    expect((await sh('test -e wp-content/e2e-locked-copy || echo none')).stdout.trim()).toBe('none');
+    await sh('chmod 755 wp-content/e2e-locked/inner && rm -rf wp-content/e2e-locked');
+    // A read-only folder copies whole, and keeps its permissions; the copy's temporary name is gone.
+    expect((await api('POST', '/api/sites/shop/files/mkdir', { path: 'wp-content/e2e-ro-src' })).statusCode).toBe(200);
+    expect((await api('POST', '/api/sites/shop/files/mkdir', { path: 'wp-content/e2e-ro-src/ro' })).statusCode).toBe(200);
+    expect((await raw('PUT', '/api/sites/shop/files/content?path=wp-content/e2e-ro-src/ro/f.txt', Buffer.from('f'), { 'if-none-match': '*' })).statusCode).toBe(200);
+    expect((await api('POST', '/api/sites/shop/files/chmod', { path: 'wp-content/e2e-ro-src/ro', mode: '555' })).statusCode).toBe(200);
+    const roCopy = await api('POST', '/api/sites/shop/files/copy', { from: 'wp-content/e2e-ro-src', to: 'wp-content/e2e-ro-copy' });
+    expect(roCopy.statusCode, roCopy.body).toBe(200);
+    expect((await sh('stat -c %a wp-content/e2e-ro-copy/ro && cat wp-content/e2e-ro-copy/ro/f.txt')).stdout).toBe('555\nf');
+    expect((await sh('ls -a wp-content | grep -c "^.wpl7-copy" || true')).stdout.trim()).toBe('0');
+    for (const path of ['wp-content/e2e-ro-src/ro', 'wp-content/e2e-ro-copy/ro']) {
+      expect((await api('POST', '/api/sites/shop/files/chmod', { path, mode: '755' })).statusCode).toBe(200);
+    }
+    expect((await api('POST', '/api/sites/shop/files/delete', { paths: ['wp-content/e2e-ro-src', 'wp-content/e2e-ro-copy'] })).statusCode).toBe(200);
+
+    // Search, by name and by content.
+    const byName = await api('GET', '/api/sites/shop/files/search?path=wp-content&q=e2e-note&mode=name');
+    expect(byName.statusCode, byName.body).toBe(200);
+    expect(byName.json().matches).toEqual([{ path: 'wp-content/e2e-note.txt', type: 'file' }]);
+    const byContent = await api('GET', '/api/sites/shop/files/search?path=&q=DB_NAME&mode=content&include=wp-config.php');
+    expect(byContent.statusCode, byContent.body).toBe(200);
+    expect(byContent.json().matches[0]).toMatchObject({ path: 'wp-config.php' });
+    expect((await api('GET', '/api/sites/shop/files/search?path=&q=(&mode=content&regex=true')).statusCode).toBe(400);
+    // A search whose time runs out inside a file goes on there: 1 ms a request, 1024 lines at a time.
+    const lines = Array.from({ length: 5000 }, (_, i) => ([10, 1500, 3000, 4999].includes(i + 1) ? `NEEDLE ${i + 1}` : `line ${i + 1}`));
+    await sh('mkdir -p wp-content/e2e-search');
+    await put('/var/www/html/wp-content/e2e-search/big.txt', `${lines.join('\n')}\n`);
+    const slow = w.core.connections.clientForSite(site());
+    slow.state.budgetMs = 1;
+    const found: number[] = [];
+    let cursor: string | null = null;
+    let rounds = 0;
+    do {
+      const page = await slow.fsSearch({ path: 'wp-content/e2e-search', q: 'NEEDLE', mode: 'content', case: true, regex: false, include: [], cursor, max: 1000 });
+      found.push(...page.matches.map((m) => m.n!));
+      cursor = page.next;
+      rounds++;
+    } while (cursor !== null && rounds < 50);
+    slow.close();
+    expect(found).toEqual([10, 1500, 3000, 4999]);
+    expect(rounds).toBeGreaterThan(1);
+    await sh('rm -rf wp-content/e2e-search');
+
+    // A folder as .tar.gz, built by the panel from the site's walk.
+    const tgz = await app.inject({ method: 'GET', url: '/api/sites/shop/files/download?path=wp-content/e2e-copy', headers });
+    expect(tgz.statusCode).toBe(200);
+    const listing = spawnSync('tar', ['-tzf', '-'], { input: tgz.rawPayload }).stdout.toString();
+    expect(listing.split('\n').filter(Boolean).sort()).toEqual(['e2e-copy/', 'e2e-copy/a.txt']);
+    // A folder PHP cannot list is refused before the download starts, never sent as an empty archive.
+    await sh('mkdir -p wp-content/e2e-unread/x && chmod 000 wp-content/e2e-unread');
+    const unread = await app.inject({ method: 'GET', url: '/api/sites/shop/files/download?path=wp-content/e2e-unread', headers });
+    expect(unread.statusCode, unread.body).toBe(403);
+    await sh('chmod 755 wp-content/e2e-unread && rm -rf wp-content/e2e-unread');
+    // Paths past the API's 2,048 bytes, up to the plugin's 4,096, go into a folder's archive.
+    const deep = Array.from({ length: 9 }, (_, i) => `${i}${'d'.repeat(249)}`).join('/');
+    await sh(`mkdir -p wp-content/e2e-deep/${deep} && printf deep > wp-content/e2e-deep/${deep}/long.txt`);
+    const deepTgz = await app.inject({ method: 'GET', url: '/api/sites/shop/files/download?path=wp-content/e2e-deep', headers });
+    expect(deepTgz.statusCode).toBe(200);
+    expect(spawnSync('tar', ['-tzf', '-'], { input: deepTgz.rawPayload }).stdout.toString().split('\n')).toContain(`e2e-deep/${deep}/long.txt`);
+    await sh('rm -rf wp-content/e2e-deep');
+
+    // Archives: compressed and extracted on the site, as jobs.
+    const zipJob = await api('POST', '/api/sites/shop/files/compress', { paths: ['wp-content/e2e-copy'], to: 'wp-content/e2e-copy.zip', overwrite: false });
+    expect(zipJob.statusCode, zipJob.body).toBe(202);
+    const zipped = await runJob(w, zipJob.json().job.id, 5 * 60_000);
+    expect(zipped.job.status, zipped.log.join('\n')).toBe('succeeded');
+    expect((await api('POST', '/api/sites/shop/files/mkdir', { path: 'wp-content/e2e-dir' })).statusCode).toBe(200);
+    const unzipped = await runJob(w, (await api('POST', '/api/sites/shop/files/extract', { path: 'wp-content/e2e-copy.zip', to: 'wp-content/e2e-dir', overwrite: false })).json().job.id, 5 * 60_000);
+    expect(unzipped.job.status, unzipped.log.join('\n')).toBe('succeeded');
+    expect((await sh('cat wp-content/e2e-dir/e2e-copy/a.txt')).stdout).toBe('a');
+    // Over the file it came from, with overwrite: a.txt keeps its 600.
+    const over = await runJob(w, (await api('POST', '/api/sites/shop/files/extract', { path: 'wp-content/e2e-copy.zip', to: 'wp-content', overwrite: true })).json().job.id, 5 * 60_000);
+    expect(over.job.status, over.log.join('\n')).toBe('succeeded');
+    expect((await sh('stat -c %a wp-content/e2e-copy/a.txt')).stdout.trim()).toBe('600');
+    // A zip whose own names do not fit together ("one", and "one/two") is refused before anything is written.
+    await sh(`php -r '$z = new ZipArchive(); $z->open("wp-content/e2e-clash.zip", ZipArchive::CREATE); $z->addFromString("one", "1"); $z->addFromString("one/two", "2"); $z->close();'`);
+    const clash = await runJob(w, (await api('POST', '/api/sites/shop/files/extract', { path: 'wp-content/e2e-clash.zip', to: 'wp-content/e2e-dir', overwrite: false })).json().job.id, 5 * 60_000);
+    expect(clash.job.status).toBe('failed');
+    expect(clash.log.join('\n')).toMatch(/cannot all be extracted: one \(a file, and a folder of other entries\)/);
+    expect((await sh('test -e wp-content/e2e-dir/one || echo none')).stdout.trim()).toBe('none');
+    // A zip whose entry climbs out is refused whole.
+    await sh(`php -r '$z = new ZipArchive(); $z->open("wp-content/e2e-slip.zip", ZipArchive::CREATE); $z->addFromString("ok.txt", "ok"); $z->addFromString("x/../../../escaped.txt", "no"); $z->close();'`);
+    const slip = await runJob(w, (await api('POST', '/api/sites/shop/files/extract', { path: 'wp-content/e2e-slip.zip', to: 'wp-content/e2e-dir', overwrite: false })).json().job.id, 5 * 60_000);
+    expect(slip.job.status).toBe('failed');
+    expect(slip.log.join('\n')).toMatch(/outside the folder/);
+    expect((await sh('test -e wp-content/e2e-dir/ok.txt || echo none')).stdout.trim()).toBe('none');
+
+    const deleted = await api('POST', '/api/sites/shop/files/delete', {
+      paths: ['wp-content/e2e-moved', 'wp-content/e2e-copy', 'wp-content/e2e-copy.zip', 'wp-content/e2e-dir', 'wp-content/e2e-slip.zip', 'wp-content/e2e-clash.zip', 'wp-content/uploads/e2e-big.bin'],
+    });
+    expect(deleted.statusCode, deleted.body).toBe(200);
+    expect((await sh('ls wp-content | grep -c "^e2e-" || true')).stdout.trim()).toBe('1');
+  }, 20 * 60_000);
+
+  it('refuses what the Files tab must not do there: outside the folder, WPL7 Connect itself, and DISALLOW_FILE_MODS', async () => {
+    await sh('ln -s /etc wp-content/e2e-escape');
+    const outside = await api('GET', '/api/sites/shop/files?path=wp-content/e2e-escape');
+    expect(outside.statusCode, outside.body).toBe(403);
+    expect((await app.inject({ method: 'GET', url: '/api/sites/shop/files/content?path=wp-content/e2e-escape/passwd', headers })).statusCode).toBe(403);
+    // The link itself is the site's, and goes like any other entry; what it points at stays.
+    expect((await api('POST', '/api/sites/shop/files/delete', { paths: ['wp-content/e2e-escape'] })).statusCode).toBe(200);
+
+    const own = await api('POST', '/api/sites/shop/files/delete', { paths: ['wp-content/plugins/wpl7-connect'] });
+    expect(own.statusCode, own.body).toBe(409);
+    expect((await api('POST', '/api/sites/shop/files/move', { from: 'wp-content/plugins', to: 'wp-content/plugins-moved', overwrite: false })).statusCode).toBe(409);
+    expect((await raw('PUT', '/api/sites/shop/files/content?path=wp-content/plugins/wpl7-connect/wpl7-connect.php', Buffer.from('<?php'), { 'if-match': '*' })).statusCode).toBe(409);
+    expect((await sh('test -e wp-content/plugins/wpl7-connect/wpl7-connect.php && echo there')).stdout.trim()).toBe('there');
+
+    await wp(['config', 'set', 'DISALLOW_FILE_MODS', 'true', '--raw']);
+    await configChanged();
+    try {
+      const readOnly = await api('GET', '/api/sites/shop/files?path=wp-content');
+      expect(readOnly.statusCode).toBe(200);
+      expect(readOnly.json()).toMatchObject({ writable: false, lockedReason: expect.stringMatching(/DISALLOW_FILE_MODS/) });
+      const locked = await raw('PUT', '/api/sites/shop/files/content?path=wp-content/e2e-locked.txt', Buffer.from('no'), { 'if-none-match': '*' });
+      expect(locked.statusCode, locked.body).toBe(409);
+      expect(locked.json().error.message).toMatch(/DISALLOW_FILE_MODS/);
+    } finally {
+      await wp(['config', 'delete', 'DISALLOW_FILE_MODS']);
+      await configChanged();
+    }
+    // Every change is in the plugin's own log, by its path.
+    const log = await column('SELECT summary FROM shp_wpl7_connect_log ORDER BY id');
+    expect(log).toMatch(/Wrote wp-content\/e2e-note\.txt/);
+    expect(log).toMatch(/Could not delete wp-content\/plugins\/wpl7-connect/);
+  }, 20 * 60_000);
+
+  it("browses and changes the site's database, as the site's own database user", async () => {
+    const info = await api('GET', '/api/sites/shop/databases');
+    expect(info.statusCode, info.body).toBe(200);
+    expect(info.json()).toMatchObject({ name: 'wp', tablePrefix: 'shp_', external: { problem: null } });
+    expect(info.json().external.server).toMatch(c.client === 'mariadb' ? /^MariaDB 10\.6\./ : /^MySQL 8\.0\./);
+    const tables = await api('GET', '/api/sites/shop/databases/wp/tables');
+    expect(tables.statusCode, tables.body).toBe(200);
+    expect((tables.json().items as { name: string }[]).map((t) => t.name)).toEqual(expect.arrayContaining(['shp_posts', 'shp_options']));
+    const structure = await api('GET', '/api/sites/shop/databases/wp/tables/shp_options');
+    expect(structure.json()).toMatchObject({ key: ['option_id'], type: 'table' });
+    const filters = encodeURIComponent(JSON.stringify([{ column: 'post_title', op: 'eq', value: 'Opening hours' }]));
+    const rows = await api('GET', `/api/sites/shop/databases/wp/tables/shp_posts/rows?offset=0&limit=5&filters=${filters}`);
+    expect(rows.statusCode, rows.body).toBe(200);
+    expect(rows.json().rows).toHaveLength(1);
+    expect((await api('GET', '/api/sites/shop/databases/other/tables')).statusCode).toBe(404);
+
+    // The SQL editor: one session for its statements, quotes kept, bytes shown as bytes.
+    const sql = await api('POST', '/api/sites/shop/databases/wp/query', {
+      sql: "CREATE TABLE e2e_notes (id INT PRIMARY KEY AUTO_INCREMENT, note VARCHAR(100), data VARBINARY(16)); INSERT INTO e2e_notes (note, data) VALUES ('one', X'00ff'), ('it''s two', NULL); SELECT ROW_COUNT() AS n; SET @x = 41; SELECT @x + 1 AS answer;",
+    });
+    expect(sql.statusCode, sql.body).toBe(200);
+    const results = sql.json().results as { kind: string; affected?: number; rows?: unknown[][] }[];
+    expect(results.map((r) => r.kind)).toEqual(['ok', 'ok', 'rows', 'ok', 'rows']);
+    expect(results[1]!.affected).toBe(2);
+    // Nothing of the panel's own runs between two statements: ROW_COUNT() is the INSERT's.
+    expect(results[2]!.rows).toEqual([['2']]);
+    expect(results[4]!.rows).toEqual([['42']]);
+    // A value too long to show comes cut, with its whole length.
+    const long = await api('POST', '/api/sites/shop/databases/wp/query', { sql: "SELECT REPEAT('x', 300000) AS v" });
+    expect(long.json().results[0].rows[0][0]).toMatchObject({ length: 300000 });
+    const page = await api('GET', '/api/sites/shop/databases/wp/tables/e2e_notes/rows?offset=0&limit=10');
+    expect(page.json().rows).toEqual([
+      ['1', 'one', { binary: 2, hex: '00ff' }],
+      ['2', "it's two", null],
+    ]);
+
+    // Rows edited by key, values never pasted into the SQL.
+    const added = await api('POST', '/api/sites/shop/databases/wp/tables/e2e_notes/rows', { values: { note: "x'); DROP TABLE e2e_notes; --" } });
+    expect(added.statusCode, added.body).toBe(200);
+    const id = added.json().insertId as string;
+    const same = await api('PATCH', '/api/sites/shop/databases/wp/tables/e2e_notes/rows', { key: { id }, values: { note: "x'); DROP TABLE e2e_notes; --" } });
+    expect(same.statusCode, same.body).toBe(200);
+    expect((await api('PATCH', '/api/sites/shop/databases/wp/tables/e2e_notes/rows', { key: { id: '999' }, values: { note: 'gone' } })).statusCode).toBe(404);
+    const removed = await api('POST', '/api/sites/shop/databases/wp/tables/e2e_notes/rows/delete', { keys: [{ id }, { id: '1' }] });
+    expect(removed.json()).toMatchObject({ affected: 2 });
+
+    // A result past the row limit is cut there, and the server stops sending the rest.
+    const many = await api('POST', '/api/sites/shop/databases/wp/query', { sql: 'SELECT a.ID FROM shp_posts a, shp_posts b, shp_posts c' });
+    const cut = many.json().results[0] as { rows: unknown[]; truncated: boolean };
+    expect(cut.rows).toHaveLength(1000);
+    expect(cut.truncated).toBe(true);
+    const err = await api('POST', '/api/sites/shop/databases/wp/query', { sql: 'SELECT * FROM e2e_missing' });
+    expect(err.json().results[0]).toMatchObject({ kind: 'error', code: 'ER_NO_SUCH_TABLE' });
+
+    // A structure change, tried on a temporary copy first, then run as a job.
+    const bad = await api('POST', '/api/sites/shop/databases/wp/tables/e2e_notes/alter', {
+      changes: [{ op: 'addColumn', column: { name: 'n', type: 'INT', nullable: false, default: { kind: 'value', value: 'abc' } }, position: null }],
+    });
+    expect(bad.statusCode, bad.body).toBe(400);
+    const alter = await api('POST', '/api/sites/shop/databases/wp/tables/e2e_notes/alter', {
+      changes: [{ op: 'addColumn', column: { name: 'n', type: 'INT', nullable: true, default: { kind: 'null' } }, position: null }],
+    });
+    expect(alter.statusCode, alter.body).toBe(202);
+    const altered = await runJob(w, alter.json().job.id, 5 * 60_000);
+    expect(altered.job.status, altered.log.join('\n')).toBe('succeeded');
+    expect((await api('GET', '/api/sites/shop/databases/wp/tables/e2e_notes')).json().columns.map((col: { name: string }) => col.name)).toEqual(['id', 'note', 'data', 'n']);
+    if (c.client === 'mysql') {
+      // An index on an expression (MySQL 8) is never a row's key: the grid opens, read only.
+      await api('POST', '/api/sites/shop/databases/wp/query', { sql: "CREATE TABLE e2e_fx (title VARCHAR(50) NOT NULL, UNIQUE KEY u ((LOWER(title)))); INSERT INTO e2e_fx VALUES ('A')" });
+      const fx = await api('GET', '/api/sites/shop/databases/wp/tables/e2e_fx/rows?offset=0&limit=10');
+      expect(fx.statusCode, fx.body).toBe(200);
+      expect(fx.json()).toMatchObject({ key: null, rows: [['A']] });
+      await api('POST', '/api/sites/shop/databases/wp/query', { sql: 'DROP TABLE e2e_fx' });
+    }
+    // Straight to the plugin: a batch for another database than wp-config.php names runs nothing; a
+    // stop with nothing running stops nothing; a wide first row fits the answer as its JSON measures.
+    const direct = w.core.connections.clientForSite(site());
+    try {
+      await expect(direct.dbQuery(['SELECT 1'], { database: 'not_this_one' })).rejects.toMatchObject({ code: 'database' });
+      expect(await direct.dbKill('e2eidleop00000000')).toBe(false);
+      // A failed transaction's ROLLBACK: MyISAM keeps what came before, and the answer says so.
+      await api('POST', '/api/sites/shop/databases/wp/query', {
+        sql: 'CREATE TABLE e2e_my (id INT PRIMARY KEY) ENGINE=MyISAM; INSERT INTO e2e_my VALUES (1), (2); CREATE TABLE e2e_inno (id INT PRIMARY KEY) ENGINE=InnoDB; INSERT INTO e2e_inno VALUES (1), (2)',
+      });
+      const myisam = await direct.dbQuery(['DELETE FROM e2e_my WHERE id = 1', 'DELETE FROM e2e_nope'], { database: 'wp', transaction: true });
+      const innodb = await direct.dbQuery(['DELETE FROM e2e_inno WHERE id = 1', 'DELETE FROM e2e_nope'], { database: 'wp', transaction: true });
+      expect([myisam.rolledBack, innodb.rolledBack]).toEqual([false, true]);
+      expect([await column('SELECT COUNT(*) FROM e2e_my'), await column('SELECT COUNT(*) FROM e2e_inno')]).toEqual(['1', '2']);
+      await api('POST', '/api/sites/shop/databases/wp/query', { sql: 'DROP TABLE e2e_my, e2e_inno' });
+      // Deleting rows through the grid, where a trigger fails on the second: an InnoDB table has both
+      // back (its trigger's MyISAM table keeps its own change), a MyISAM table keeps the first gone.
+      const asRoot = (sql: string) => docker(['exec', '-e', 'MYSQL_PWD=rootpw', names.db, c.client, '-uroot', 'wp', '-e', sql]);
+      await asRoot(
+        'CREATE TABLE e2e_side (id INT PRIMARY KEY) ENGINE=MyISAM; INSERT INTO e2e_side VALUES (2); ' +
+          'CREATE TABLE e2e_side2 (id INT PRIMARY KEY) ENGINE=MyISAM; INSERT INTO e2e_side2 VALUES (2); ' +
+          'CREATE TABLE e2e_t (id INT PRIMARY KEY) ENGINE=InnoDB; INSERT INTO e2e_t VALUES (1), (2); ' +
+          'CREATE TABLE e2e_m (id INT PRIMARY KEY) ENGINE=MyISAM; INSERT INTO e2e_m VALUES (1), (2); ' +
+          'CREATE TRIGGER e2e_tr BEFORE DELETE ON e2e_t FOR EACH ROW INSERT INTO e2e_side (id) VALUES (OLD.id); ' +
+          'CREATE TRIGGER e2e_tm BEFORE DELETE ON e2e_m FOR EACH ROW INSERT INTO e2e_side2 (id) VALUES (OLD.id)',
+      );
+      const both = [{ id: '1' }, { id: '2' }];
+      const viaTrigger = await api('POST', '/api/sites/shop/databases/wp/tables/e2e_t/rows/delete', { keys: both });
+      expect(viaTrigger.statusCode, viaTrigger.body).toBe(409);
+      expect(viaTrigger.json().error.message).toMatch(/^No row was deleted, but a trigger changed another table, which cannot undo it: Duplicate entry/);
+      const keptOne = await api('POST', '/api/sites/shop/databases/wp/tables/e2e_m/rows/delete', { keys: both });
+      expect(keptOne.statusCode, keptOne.body).toBe(409);
+      expect(keptOne.json().error).toMatchObject({ message: expect.stringMatching(/^1 of 2 rows were deleted before this error, and this table cannot undo that: Duplicate entry/), details: { deleted: 1 } });
+      expect([await column('SELECT COUNT(*) FROM e2e_t'), await column('SELECT COUNT(*) FROM e2e_m')]).toEqual(['2', '1']);
+      await asRoot('DROP TABLE e2e_t, e2e_m, e2e_side, e2e_side2');
+      const wide = await direct.dbQuery(["SELECT REPEAT(CONVERT(CHAR(1) USING utf8mb4), 300000) AS a, REPEAT('é', 100000) AS b, 'short' AS c"], { database: 'wp', maxBytes: 262144 });
+      const first = wide.results[0] as Extract<(typeof wide.results)[number], { kind: 'rows' }>;
+      expect(first.kind).toBe('rows');
+      expect(Buffer.byteLength(JSON.stringify(first.rows))).toBeLessThanOrEqual(262144);
+      expect(first.rows[0]).toMatchObject([{ n: 300000 }, { n: 200000 }, 'short']);
+    } finally {
+      direct.close();
+    }
+    // Cancel stops the statement on the site (db_kill), on MySQL too. Four copies of the ~800
+    // columns cross-joined run for hours; three can finish on MariaDB before the cancel arrives.
+    const slowJob = w.worker.enqueue(
+      'database.alter',
+      {
+        siteId: site().id,
+        database: 'wp',
+        summary: 'A long statement',
+        statements: ['SELECT COUNT(*) FROM information_schema.COLUMNS a, information_schema.COLUMNS b, information_schema.COLUMNS c, information_schema.COLUMNS d'],
+      },
+      site(),
+    );
+    const running = runJob(w, slowJob.id, 120_000);
+    await new Promise((r) => setTimeout(r, 4000));
+    // A running job answers 409 with cancelRequested: it stops at its next safe step.
+    const asked = await api('POST', `/api/jobs/${slowJob.id}/cancel`);
+    expect(asked.statusCode, asked.body).toBe(409);
+    expect(asked.json().error.details).toEqual({ cancelRequested: true });
+    const canceled = await running;
+    expect(canceled.job.status, canceled.log.join('\n')).toBe('canceled');
+    expect(await column('SELECT summary FROM shp_wpl7_connect_log ORDER BY id')).toMatch(/Stopped a running SQL statement/);
+    const drop = await api('DELETE', '/api/sites/shop/databases/wp/tables/e2e_notes');
+    expect(drop.statusCode, drop.body).toBe(202);
+    expect((await runJob(w, drop.json().job.id, 5 * 60_000)).job.status).toBe('succeeded');
+    expect(await column("SHOW TABLES LIKE 'e2e_notes'")).toBe('');
+    // What the site's own admins see: each change in the plugin's log, never its SQL.
+    const log = await column('SELECT summary FROM shp_wpl7_connect_log ORDER BY id');
+    // The drop and its SHOW WARNINGS: the time limit is the plugin's own, not a statement.
+    expect(log.split('\n').at(-1)).toBe('Ran SQL: 2 statements');
+    expect(log).not.toMatch(/DROP TABLE e2e_notes/);
   }, 20 * 60_000);
 
   it('lets go on Disconnect: the plugin refuses the key afterwards', async () => {

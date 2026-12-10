@@ -6,12 +6,13 @@ import { appEnv, siteDatabases, type SiteRow } from '../../db/schema.js';
 import { extraDbNameSchema, DB_LIMITS, DB_OBJECT_NAME_RE } from '../../../shared/databases.js';
 import { generateSecret } from '../../lib/crypto.js';
 import { AppError, JobCanceledError } from '../../lib/errors.js';
-import { hasDatabase, isContainerApp } from '../../lib/siteKind.js';
+import { hasDatabase, isContainerApp, isExternal } from '../../lib/siteKind.js';
 import { placeholdersIn } from '../../services/appSpec.js';
 import { reconcileApp } from './apps.js';
 import { dbIdentifier } from '../../lib/slug.js';
 import type { ServerHandle } from '../../servers/registry.js';
 import type { DbTarget } from '../../services/dbBrowser.js';
+import { ConnectDbBrowser } from '../../services/connectDb.js';
 import type { CoreServices } from '../../services/index.js';
 import { sitePaths, siteRuntimeFrom } from '../../services/siteSpec.js';
 import type { JobContext } from '../context.js';
@@ -575,13 +576,14 @@ export const databaseAlterPayload = z.object({
  */
 export async function databaseAlter(ctx: JobContext<z.infer<typeof databaseAlterPayload>>, s: CoreServices): Promise<void> {
   const p = ctx.payload;
-  const site = loadSite(s.db, p.siteId);
-  const target = s.databases.targetFor(site, p.database);
-  const server = s.servers.handleFor(site.serverId);
+  const site = loadSite(s.db, p.siteId, { kinds: 'any' });
+  // A site hosted elsewhere: through WPL7 Connect, on the one database WordPress uses there.
+  const browser = isExternal(site) ? new ConnectDbBrowser(s.connections, site) : s.servers.handleFor(site.serverId).dbBrowser;
+  const target = browser instanceof ConnectDbBrowser ? await browser.target(p.database) : s.databases.targetFor(site, p.database);
   for (const sql of p.statements) {
     ctx.checkCanceled();
     ctx.info(sql.length > 2000 ? `${sql.slice(0, 2000)}…` : sql);
-    const res = await server.dbBrowser
+    const res = await browser
       .execute(target, sql, {
         lockWaitSeconds: 10,
         relayMs: 2 * 3600_000,
@@ -593,8 +595,8 @@ export async function databaseAlter(ctx: JobContext<z.infer<typeof databaseAlter
         if (ctx.cancelRequested) throw new JobCanceledError();
         throw err;
       });
-    // What MariaDB noted: a value rounded to a narrower type is a note, not an error.
-    for (const w of res.warnings ?? []) ctx.warn(`MariaDB: ${w}`);
+    // What the database noted: a value rounded to a narrower type is a note, not an error.
+    for (const w of res.warnings ?? []) ctx.warn(`${browser instanceof ConnectDbBrowser ? 'Database' : 'MariaDB'}: ${w}`);
   }
   ctx.info('Done.');
   ctx.setResult({ database: p.database });

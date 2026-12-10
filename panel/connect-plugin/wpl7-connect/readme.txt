@@ -3,7 +3,7 @@ Tags: management, updates, backup
 Requires at least: 5.2
 Tested up to: 7.1
 Requires PHP: 7.0
-Stable tag: 1.0.3
+Stable tag: 1.1.0
 License: AGPL-3.0-only
 License URI: https://www.gnu.org/licenses/agpl-3.0.html
 
@@ -26,8 +26,11 @@ Only to the panel the plugin came from. The plugin calls the panel once, with th
 * The report: WordPress and PHP versions, the addresses, the table prefix, the plugins, themes and administrators.
 * Plugins, themes and WordPress itself, with their updates.
 * For a backup: the files under the WordPress folder, except caches, other backups and logs, and the rows of the database tables.
+* For the panel's Files tab and database browser: the files and folders it opens, and what it asks of the database.
 
 The panel can update, activate, deactivate, install and delete plugins and themes, update WordPress, run commands other plugins registered for it, call the site's REST API, and open a one-time login link. Before an update it keeps a copy of the plugin or theme, to put back if the update breaks the site; copies older than a week are removed.
+
+It can also read and change the files under the WordPress folder, and run SQL on the site's database. Files stay read-only where wp-config.php sets DISALLOW_FILE_MODS, and this plugin's own files are never changed that way. Every change is in the log on **Settings > WPL7 Connect**.
 
 == Frequently Asked Questions ==
 

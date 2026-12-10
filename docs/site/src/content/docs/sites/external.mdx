@@ -15,6 +15,8 @@ sources:
   - panel/src/services/connectInspect.ts
   - panel/src/services/pluginClient.ts
   - panel/src/services/siteBackend.ts
+  - panel/src/services/connectFiles.ts
+  - panel/src/services/connectDb.ts
   - panel/src/services/externalBackup.ts
   - panel/src/services/alerts.ts
   - panel/src/lib/siteKind.ts
@@ -53,7 +55,7 @@ code** under the steps and copy both.
 
 ## What you can do
 
-The site gets a page of its own, with four tabs:
+The site gets a page of its own, with six tabs:
 
 <Screenshot name="site-external" alt="A site hosted elsewhere: its Overview tab with its status, its facts and its response time" />
 
@@ -62,6 +64,8 @@ The site gets a page of its own, with four tabs:
 | **Overview** | Its status, **Log in to WordPress**, **Back up now**, its facts and its response time. |
 | **WordPress** | Updates, plugins, themes, and the commands plugins registered. See [Manage WordPress](/docs/sites/wordpress/). |
 | **Backups** | Its backups, to download. See [Restore and download](/docs/backups/restore/). |
+| **Files** | Its files, to browse, edit, upload and download. See [Files](/docs/sites/files/#on-a-site-hosted-elsewhere). |
+| **Database** | Its tables, rows and SQL. See [A site's database](/docs/sites/database/#on-a-site-hosted-elsewhere). |
 | **Settings** | **Acting as**, **Backups kept on**, **Reconnect**, **Disconnect** and **Remove from panel**. |
 
 The site is in the scheduled backups, scans and updates, in [Bulk management](/docs/sites/bulk/)
@@ -88,6 +92,10 @@ A backup copies the site's files and database to the server that keeps its backu
 them as every backup is packed. Each backup after the first copies only what changed.
 `wp-config.php` is in it.
 
+The **Files** and **Database** tabs ask the plugin for each step, as the site's own PHP user. A
+change made twice by a retry is made once: the plugin keeps each change's answer for ten minutes.
+Every change is in the plugin's log on **Settings → WPL7 Connect**.
+
 ## Disconnect or remove
 
 - **Disconnect** stops the panel managing the site. The plugin forgets the panel, and the backups
@@ -108,8 +116,10 @@ them as every backup is packed. Each backup after the first copies only what cha
 - A rollback needs a writable `wp-content/mu-plugins`. WordPress core updates are not rolled back.
 - A host where WordPress cannot write its own files needs its FTP details in `wp-config.php` for
   updates.
-- Files, FTP logins, caches, visitor statistics, malware scans, mail and site protection are for
-  sites the panel hosts.
+- Files and the database need WPL7 Connect 1.1.0 or later. Files are read-only when
+  `wp-config.php` sets `DISALLOW_FILE_MODS`, and WPL7 Connect's own files cannot be changed.
+- FTP logins, caches, visitor statistics, malware scans, mail and site protection are for sites
+  the panel hosts.
 
 ## Related
 

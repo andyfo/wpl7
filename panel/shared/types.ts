@@ -2351,6 +2351,8 @@ export interface SiteDirListingDto {
   entries: SiteFileEntryDto[];
   /** The folder holds more than FILE_LIMITS.listEntries entries; only that many are listed. */
   truncated: boolean;
+  /** Why nothing here may change, when the site says so for all of its files (DISALLOW_FILE_MODS on a site hosted elsewhere). */
+  lockedReason?: string;
 }
 
 export interface SiteFileWrittenDto {
@@ -2838,6 +2840,12 @@ export interface SiteDatabaseDto {
   scanError: string | null;
   /** Why "Open in Adminer" is not offered (turned off in Settings); null when it is. */
   adminer: string | null;
+  /**
+   * A site hosted elsewhere: the one database WordPress uses there, reached through WPL7 Connect.
+   * `server` is what it runs ("MariaDB 10.6.20"); `problem` why it cannot be reached. Null for a
+   * site the panel hosts.
+   */
+  external: { server: string | null; problem: string | null } | null;
 }
 
 /** Who a database on a server belongs to, worked out from the sites and the moves in progress. */

@@ -7,11 +7,14 @@ sources:
   - "panel/web/src/components/files/**"
   - panel/src/routes/files.ts
   - "panel/src/services/siteFiles*.ts"
+  - panel/src/services/filesBackend.ts
+  - panel/src/services/connectFiles.ts
   - panel/src/services/uploadLinks.ts
   - panel/shared/siteFilePath.ts
 ---
 
 import Screenshot from '~/components/Screenshot.astro';
+import Since from '~/components/Since.astro';
 
 A site's **Files** tab, the panel's [Web FTP](/docs/reference/glossary/#web-ftp), shows the
 site's folder in the browser: on a WordPress site, from `wp-config.php` down.
@@ -75,6 +78,26 @@ site's files, but followed inside its own container, that link reaches nothing n
 Files owned by root, left by a root shell for example, show a lock and are read-only.
 **Fix ownership…** in the menu at the top hands the folder back to `www-data`.
 
+## On a site hosted elsewhere
+
+<Since v="0.6.0" /> A [site hosted elsewhere](/docs/sites/external/) has the same tab. It works
+through WPL7 Connect 1.1.0 or later, as the site's own PHP user, in WordPress's folder.
+
+- A link that leads outside that folder is not followed.
+- Files are read-only when the site's `wp-config.php` sets `DISALLOW_FILE_MODS`.
+- WPL7 Connect's own files cannot be changed here.
+- PHP is checked with the site's own PHP.
+- There is no **Owner** column and no **Fix ownership…**: the host decides who owns the files.
+- A folder download leaves out links.
+- Extraction also refuses an archive with a file and a folder of the same name, such as `one` and
+  `one/two`. A file it replaces keeps its permissions.
+- Where the host disables `chmod`, a file is not replaced or copied as one that would be more open.
+- Uploads go to the site in pieces of at most 512 KiB, so large files take longer.
+- A change here does not empty the site's caches: a cache plugin may show the old page until you
+  clear it.
+
+Every change also appears in the plugin's log, under **Settings → WPL7 Connect** in wp-admin.
+
 ## See who changed what
 
 Every change, download and file read is logged with the path and who made it: an admin, an API key
@@ -90,13 +113,16 @@ sudo docker logs wpl7-panel 2>&1 | grep '"files"'
 |---|---|
 | A file in the editor, and one save | 8 MiB |
 | One upload | 2 GiB |
-| Free disk an upload or extraction must leave | 1 GiB |
+| Free disk an upload or extraction must leave | 1 GiB; 64 MiB on a site hosted elsewhere |
 | Entries listed per folder | 10,000 |
 | One search | 1,000 matches or 45 seconds |
 | Entries one compress may take | 200 |
-| Downloads at once, per server | 3 |
+| Downloads at once | 3 per server; 2 per site hosted elsewhere |
 
-- The site has to be running. A stopped site's tab offers **Start the site**.
+- The site has to be running. A stopped site's tab offers **Start the site**. A site hosted
+  elsewhere has to be connected.
+- On a site hosted elsewhere, a copy has to finish within 25 seconds, and a compress within the
+  time its host lets PHP run.
 - While any job other than a backup runs on the site, changes are refused. Browsing and
   downloading carry on.
 - Binary files and text that is not UTF-8 open read-only or download.

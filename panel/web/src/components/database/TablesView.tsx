@@ -14,6 +14,7 @@ import {
   type DbRowKey,
 } from '../../../../shared/databases';
 import type { DbCell, DbColumnDto, DbRowsPageDto } from '../../../../shared/types';
+import { ApiError } from '../../api/client';
 import { deleteDbRows, useDbRows, useDbTables, type RowsQuery } from '../../api/databases';
 import { formatBytes } from '../../lib/format';
 import { Button, ConfirmDialog, EmptyState, ErrorNote, Spinner, compactInputClass, inputClass } from '../ui';
@@ -386,7 +387,12 @@ function TableView({
           onConfirm={() => {
             setDeleteError(null);
             // Picks are of one page, and a page is never more rows than one delete takes.
-            deleteDbRows(slug, db, table, [...picked.values()]).then(refetch, setDeleteError);
+            deleteDbRows(slug, db, table, [...picked.values()]).then(refetch, (err: unknown) => {
+              // Some rows went before the error (a table without transactions): the page as it is now.
+              const deleted = err instanceof ApiError ? (err.details as { deleted?: unknown } | undefined)?.deleted : undefined;
+              if (typeof deleted === 'number' && deleted > 0) refetch();
+              setDeleteError(err);
+            });
           }}
           onClose={() => setConfirmDelete(false)}
         />
