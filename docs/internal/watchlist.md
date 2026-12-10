@@ -27,7 +27,7 @@ for a reason; remove one once there is nothing left to watch.
 | [PHP security releases and the site image's floor](#php-security-releases-and-the-site-images-floor) | High | 2026-12-07 08:41 UTC | No release since 2026-11-19; 8.4.29, 8.5.14 and 8.6.1 are at RC1, due 2026-12-17. The bases, 0.5.0's and edge's images carry the floors; a notice's "between 14:00 and 14:30 UTC" is still read as its date alone; the 30-minute refresh starts 4 to 27 hours apart, every run passing |
 | [phpredis: the pinned 6.3.0](#phpredis-the-pinned-630) | Medium | 2026-12-01 14:58 UTC | 6.3.0 is the latest stable; 6.4.0 is at RC2, the first to build on PHP 8.6, which the panel does not offer yet |
 | [Redis in the site image](#redis-in-the-site-image) | Medium | 2026-12-01 14:58 UTC | Debian's 5:8.0.2-3+deb13u3, unchanged; three issues open on trixie. CVE-2026-82631 needs no module, but only the site's own PHP reaches it, which gains nothing; `LICENSE.txt` still offers AGPLv3 |
-| [The Redis Object Cache plugin: its constants and `wp redis`](#the-redis-object-cache-plugin-its-constants-and-wp-redis) | Medium | 2026-12-01 14:58 UTC | 3.0.2 is the latest; all seven constants and `status`, `enable`, `disable` are in its code; its new drop-in scans clean; engine test not run at this check |
+| [The Redis Object Cache plugin: its constants and `wp redis`](#the-redis-object-cache-plugin-its-constants-and-wp-redis) | Medium | 2026-12-10 17:54 UTC | 3.1.1 is the latest; 3.1.0 removed `WP_REDIS_GRACEFUL`, so the panel sets `WP_REDIS_DISABLED` while Redis doesn't answer; its drop-in scans clean; the engine test's object cache part passes on 3.1.1 |
 | [The cache plugins' clear hooks](#the-cache-plugins-clear-hooks) | Medium | 2026-12-01 14:58 UTC | Every hook is in the latest releases: WP Rocket 3.24.3, W3 Total Cache 2.11.1, WP Super Cache 3.1.5, LiteSpeed Cache 7.9.4, Autoptimize 3.1.17, Elementor 4.4.2, WooCommerce 11.3.1 |
 | [WP Rocket: its .htaccess rules, which WP-CLI deactivation leaves](#wp-rocket-its-htaccess-rules-which-wp-cli-deactivation-leaves) | Medium | 2026-11-25 10:47 UTC | 3.24.2: the rules come out only under a web server, and not while another domain's config file is left; markers `# BEGIN WP Rocket` and `# END WP Rocket` |
 | [The built-in cache rules' cookies and parameters](#the-built-in-cache-rules-cookies-and-parameters) | Medium | 2026-12-01 14:58 UTC | Every name is in the latest code or WP Rocket 3.24.3's lists; WPML's cookie comes from WooCommerce Multilingual's code, not WP Rocket's; `wp_is_mobile()` tests the same words |
@@ -358,22 +358,30 @@ for a reason; remove one once there is nothing left to watch.
 ## The Redis Object Cache plugin: its constants and `wp redis`
 
 - **Priority:** Medium
-- **Last checked:** 2026-12-01 14:58 UTC. 3.0.2, from 2026-11-26, is the latest on wordpress.org,
-  after 3.0.1. Its code reads all seven constants, `includes/cli/class-commands.php` has `status`,
-  `enable` and `disable`, and `status` still says `Connected` once a ping succeeds. Its drop-in still
-  names itself "Redis Object Cache Drop-In". The drop-in differs from 3.0.0's: `INFO` runs only when
-  needed, it counts the bytes it writes, and it has fixes for shards. On AMWScan 0.21.20 with WPL7's
-  tuning it is clean. The engine test was not run at this check.
+- **Last checked:** 2026-12-10 17:54 UTC. 3.1.1, from 2026-12-09, is the latest. 3.1.0 (2026-12-08) removed
+  `WP_REDIS_GRACEFUL`: its drop-in shows its error page when Redis is down, to visitors and to WP-CLI
+  alike, so `wp redis disable` failed then too, and it only warns of the constant under `WP_DEBUG`.
+  3.1.1 retries a failed read once per request, and shows that page rather than a fatal error when a
+  write of several keys fails on a dropped connection. The whole drop-in is still behind
+  `WP_REDIS_DISABLED`, and `wp redis status` then says "Disabled (via config constant)"; `status`,
+  `enable` and `disable` are in `includes/cli/class-commands.php`, and `disable` removes the plugin's
+  own drop-in whether Redis answers or not. The drop-in still names itself "Redis Object Cache
+  Drop-In", and the six constants the panel sets are in its code. On AMWScan 0.21.20 with WPL7's
+  tuning it is clean. The panel no longer sets `WP_REDIS_GRACEFUL`, and sets `WP_REDIS_DISABLED` while
+  nothing answers on the socket; the engine test's object cache part passes on 3.1.1, Redis off and a
+  socket file left behind included.
 - **The problem:** the `site.objectCache` job (`panel/src/jobs/handlers/caches.ts`) installs whatever
   wordpress.org has when someone switches the object cache on, then runs `wp redis enable` and looks for
   `Status: Connected` in `wp redis status`. `REDIS_CONSTANTS` in `panel/src/services/wpCachePhp.ts` sets
-  `WP_REDIS_SCHEME`, `WP_REDIS_PATH`, `WP_REDIS_CLIENT`, `WP_REDIS_GRACEFUL`, `WP_REDIS_MAXTTL`,
-  `WP_REDIS_DISABLE_BANNERS` and `WP_REDIS_DISABLE_COMMENT`. If `WP_REDIS_DISABLE_COMMENT` stopped working,
-  its HTML comment would be frozen into stored pages. If `WP_REDIS_GRACEFUL` did, a Redis that is down would
-  take the site with it. `cacheDto` in `panel/src/services/sites.ts` tells its drop-in from another plugin's
-  by the title.
+  `WP_REDIS_SCHEME`, `WP_REDIS_PATH`, `WP_REDIS_CLIENT`, `WP_REDIS_MAXTTL`, `WP_REDIS_DISABLE_BANNERS`
+  and `WP_REDIS_DISABLE_COMMENT`, and `redisDownCheck` sets `WP_REDIS_DISABLED` while nothing answers on
+  Redis's socket. If `WP_REDIS_DISABLE_COMMENT` stopped working, its HTML comment would be frozen into
+  stored pages. If `WP_REDIS_DISABLED` stopped making the drop-in stand aside, a Redis that is down would
+  take the site with it, and `wp redis disable` too. `cacheDto` in `panel/src/services/sites.ts` tells its
+  drop-in from another plugin's by the title.
 - **Check:** `curl -s 'https://api.wordpress.org/plugins/info/1.2/?action=plugin_information&request%5Bslug%5D=redis-cache' | jq .version`.
-  For a new version, grep its zip for the seven names and read `includes/cli/class-commands.php`.
+  For a new version, grep its zip for the six names and `WP_REDIS_DISABLED`, and read
+  `includes/cli/class-commands.php`.
 - **When it changes:** adapt the constants and the job, and run
   `WPL7_ENGINE_TESTS=1 npx vitest run test/engine/siteStack.test.ts`, which uses the real plugin. Run a
   malware scan over its new drop-in once: 3.0.0 was clean on AMWScan 0.21.12, 3.0.2 on 0.21.20.
