@@ -35,9 +35,10 @@ import { attachmentDisposition } from '../lib/contentDisposition.js';
 import { jobToDto, viewerOf } from '../lib/dto.js';
 import { alterTableSql, createTableSql, describeChanges, dropTableSql, truncateTableSql } from '../lib/sqlDdl.js';
 import { tsStamp } from '../services/backup.js';
-import type { DbTarget, DdlAttempt } from '../services/dbBrowser.js';
+import type { DbBrowserPort, DbTarget, DdlAttempt } from '../services/dbBrowser.js';
+import { ConnectDbBrowser } from '../services/connectDb.js';
 import { clearAfterChange } from '../services/siteCaches.js';
-import { hasDatabase, noDatabase } from '../lib/siteKind.js';
+import { hasDatabase, isExternal, noDatabase } from '../lib/siteKind.js';
 import type { AppDeps } from './deps.js';
 
 /**
@@ -94,6 +95,18 @@ function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     return site;
   };
 
+  /**
+   * A site whose database can be browsed: a hosted one that exists in full, or one hosted elsewhere
+   * whose WPL7 Connect is connected. A site hosted elsewhere is browsed and changed through it
+   * (services/connectDb.ts); its database's name, user and password are its own, never the panel's.
+   */
+  const browsable = (slug: string): SiteRow => {
+    const site = deps.sites.bySlug(slug, { kinds: 'any' });
+    if (!isExternal(site)) return usableSite(slug);
+    if (site.status !== 'connected') throw conflict(`"${site.slug}" is disconnected. Reconnect it from its Settings tab.`);
+    return site;
+  };
+
   /** A usable site that has a database of its own: a PHP site may have none, and then nothing here applies. */
   const withDatabase = (slug: string): SiteRow => {
     const site = usableSite(slug);
@@ -101,7 +114,42 @@ function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     return site;
   };
 
-  const browser = (site: SiteRow) => deps.servers.handleFor(site.serverId).dbBrowser;
+  const browser = (site: SiteRow): DbBrowserPort =>
+    isExternal(site) ? new ConnectDbBrowser(deps.connections, site) : deps.servers.handleFor(site.serverId).dbBrowser;
+
+  /** Which of the site's databases a request means, as whom. */
+  const targetOf = (site: SiteRow, database: string): Promise<DbTarget> | DbTarget =>
+    isExternal(site) ? new ConnectDbBrowser(deps.connections, site).target(database) : deps.databases.targetFor(site, database);
+
+  /** A site hosted elsewhere: the one database WordPress uses there, as WPL7 Connect describes it. */
+  const externalInfo = async (site: SiteRow, req: FastifyRequest) => {
+    let info: Awaited<ReturnType<ConnectDbBrowser['info']>> | null = null;
+    let problem: string | null = null;
+    if (site.status !== 'connected') problem = 'The site is disconnected. Reconnect it from its Settings tab.';
+    else {
+      try {
+        info = await new ConnectDbBrowser(deps.connections, site).info(true);
+        problem = info.problem;
+      } catch (err) {
+        problem = err instanceof AppError ? err.message : 'The panel could not reach the site.';
+        if (!(err instanceof AppError)) req.log.warn(`database info of "${site.slug}" failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    const name = info?.name ?? null;
+    return {
+      name,
+      user: null,
+      host: '',
+      port: 0,
+      tablePrefix: info?.prefix ?? site.tablePrefix,
+      databases: name ? [{ name, kind: 'site' as const, size: null, missing: false, createdAt: null }] : [],
+      serverName: '',
+      scannedAt: null,
+      scanError: null,
+      adminer: 'Adminer opens databases of sites the panel hosts.',
+      external: { server: info?.server ?? null, problem },
+    };
+  };
 
   /** A change, with the site held (JobWorker.holdSite): refused while a job but a backup has it, and no job starts meanwhile. */
   const changing = async <T>(site: SiteRow, work: () => Promise<T>, changesPages = true): Promise<T> => {
@@ -181,10 +229,11 @@ function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
 
   // ------------------------------------------------------------------ a site's databases
 
-  r.get('/api/sites/:slug/databases', { schema: { params: slugParams } }, async (req) => ({
-    ...deps.databases.siteInfo(siteOf(req.params.slug)),
-    adminer: deps.adminer.unavailable(),
-  }));
+  r.get('/api/sites/:slug/databases', { schema: { params: slugParams } }, async (req) => {
+    const site = deps.sites.bySlug(req.params.slug, { kinds: 'any' });
+    if (isExternal(site)) return externalInfo(site, req);
+    return { ...deps.databases.siteInfo(site), adminer: deps.adminer.unavailable(), external: null };
+  });
 
   // A link that hands over a database session is for a person in a browser: not an API key, not MCP.
   r.post('/api/sites/:slug/databases/:db/adminer', { schema: { params: dbParams } }, async (req) => {
@@ -348,22 +397,22 @@ function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
   // ------------------------------------------------------------------ the browser
 
   r.get('/api/sites/:slug/databases/:db/tables', { schema: { params: dbParams } }, async (req) => {
-    const site = usableSite(req.params.slug);
-    return { items: await browser(site).tables(deps.databases.targetFor(site, req.params.db)) };
+    const site = browsable(req.params.slug);
+    return { items: await browser(site).tables(await targetOf(site, req.params.db)) };
   });
 
   r.get('/api/sites/:slug/databases/:db/tables/:table', { schema: { params: dbTableParams } }, async (req) => {
-    const site = usableSite(req.params.slug);
-    return browser(site).structure(deps.databases.targetFor(site, req.params.db), req.params.table);
+    const site = browsable(req.params.slug);
+    return browser(site).structure(await targetOf(site, req.params.db), req.params.table);
   });
 
   r.get(
     '/api/sites/:slug/databases/:db/tables/:table/rows',
     { schema: { params: dbTableParams, querystring: dbRowsQuery } },
     async (req) => {
-      const site = usableSite(req.params.slug);
+      const site = browsable(req.params.slug);
       const q = req.query;
-      return browser(site).rows(deps.databases.targetFor(site, req.params.db), req.params.table, {
+      return browser(site).rows(await targetOf(site, req.params.db), req.params.table, {
         offset: q.offset,
         limit: q.limit,
         sort: q.sort,
@@ -378,9 +427,9 @@ function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     '/api/sites/:slug/databases/:db/tables/:table/row',
     { schema: { params: dbTableParams, querystring: dbRowQuery } },
     async (req) => {
-      const site = usableSite(req.params.slug);
+      const site = browsable(req.params.slug);
       const key = parseJson(req.query.key, dbRowKey, 'key', {});
-      const row = await browser(site).row(deps.databases.targetFor(site, req.params.db), req.params.table, key);
+      const row = await browser(site).row(await targetOf(site, req.params.db), req.params.table, key);
       if (!row) throw notFound('That row is no longer there: it was changed or deleted since it was read');
       return row;
     },
@@ -390,8 +439,8 @@ function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     '/api/sites/:slug/databases/:db/tables/:table/rows',
     { schema: { params: dbTableParams, body: dbRowInsertBody }, bodyLimit: BIG_JSON },
     async (req) => {
-      const site = usableSite(req.params.slug);
-      const target = deps.databases.targetFor(site, req.params.db);
+      const site = browsable(req.params.slug);
+      const target = await targetOf(site, req.params.db);
       return changing(site, async () => {
         const res = await browser(site).insert(target, req.params.table, req.body.values);
         audit(req, site, 'insert-row', { db: target.database, table: req.params.table, columns: Object.keys(req.body.values) });
@@ -404,8 +453,8 @@ function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     '/api/sites/:slug/databases/:db/tables/:table/rows',
     { schema: { params: dbTableParams, body: dbRowUpdateBody }, bodyLimit: BIG_JSON },
     async (req) => {
-      const site = usableSite(req.params.slug);
-      const target = deps.databases.targetFor(site, req.params.db);
+      const site = browsable(req.params.slug);
+      const target = await targetOf(site, req.params.db);
       return changing(site, async () => {
         const res = await browser(site).update(target, req.params.table, req.body.key, req.body.values);
         audit(req, site, 'update-row', {
@@ -423,10 +472,21 @@ function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     '/api/sites/:slug/databases/:db/tables/:table/rows/delete',
     { schema: { params: dbTableParams, body: dbRowDeleteBody } },
     async (req) => {
-      const site = usableSite(req.params.slug);
-      const target = deps.databases.targetFor(site, req.params.db);
+      const site = browsable(req.params.slug);
+      const target = await targetOf(site, req.params.db);
       return changing(site, async () => {
-        const res = await browser(site).remove(target, req.params.table, req.body.keys);
+        let res: Awaited<ReturnType<ReturnType<typeof browser>['remove']>>;
+        try {
+          res = await browser(site).remove(target, req.params.table, req.body.keys);
+        } catch (err) {
+          // A table without transactions kept some of the rows deleted before an error: they are gone,
+          // and the log says who deleted how many.
+          const deleted = (err as { details?: { deleted?: unknown } }).details?.deleted;
+          if (typeof deleted === 'number' && deleted > 0) {
+            audit(req, site, 'delete-rows', { db: target.database, table: req.params.table, rows: deleted, of: req.body.keys.length });
+          }
+          throw err;
+        }
         audit(req, site, 'delete-rows', { db: target.database, table: req.params.table, rows: req.body.keys.length });
         return res;
       });
@@ -437,8 +497,8 @@ function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     '/api/sites/:slug/databases/:db/query',
     { schema: { params: dbParams, body: dbSqlBody }, bodyLimit: BIG_JSON },
     async (req) => {
-      const site = usableSite(req.params.slug);
-      const target = deps.databases.targetFor(site, req.params.db);
+      const site = browsable(req.params.slug);
+      const target = await targetOf(site, req.params.db);
       return changing(
         site,
         async () => {
@@ -489,8 +549,8 @@ function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     '/api/sites/:slug/databases/:db/tables/:table/alter',
     { schema: { params: dbTableParams, body: dbAlterBody }, bodyLimit: BIG_JSON },
     async (req, reply) => {
-      const site = usableSite(req.params.slug);
-      const target = deps.databases.targetFor(site, req.params.db);
+      const site = browsable(req.params.slug);
+      const target = await targetOf(site, req.params.db);
       const structure = await browser(site).structure(target, req.params.table);
       const sql = alterTableSql(structure, req.body.changes);
       const renamed = req.body.changes.find((c) => c.op === 'rename');
@@ -507,8 +567,8 @@ function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     '/api/sites/:slug/databases/:db/tables',
     { schema: { params: dbParams, body: dbCreateTableBody }, bodyLimit: BIG_JSON },
     async (req, reply) => {
-      const site = usableSite(req.params.slug);
-      const target = deps.databases.targetFor(site, req.params.db);
+      const site = browsable(req.params.slug);
+      const target = await targetOf(site, req.params.db);
       const sql = createTableSql(req.body);
       await nameFree(site, target, req.body.name);
       return structureChange(req, reply, site, target, [sql], `Create table ${req.body.name}`, req.body.preview, {
@@ -522,8 +582,8 @@ function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     '/api/sites/:slug/databases/:db/tables/:table',
     { schema: { params: dbTableParams, querystring: dbPreviewQuery } },
     async (req, reply) => {
-      const site = usableSite(req.params.slug);
-      const target = deps.databases.targetFor(site, req.params.db);
+      const site = browsable(req.params.slug);
+      const target = await targetOf(site, req.params.db);
       const structure = await browser(site).structure(target, req.params.table);
       const summary = `Drop ${structure.type === 'view' ? 'view' : 'table'} ${structure.table}`;
       return structureChange(req, reply, site, target, [dropTableSql(structure)], summary, req.query.preview === 'true');
@@ -534,8 +594,8 @@ function registerRoutes(app: FastifyInstance, deps: AppDeps): void {
     '/api/sites/:slug/databases/:db/tables/:table/truncate',
     { schema: { params: dbTableParams, querystring: dbPreviewQuery } },
     async (req, reply) => {
-      const site = usableSite(req.params.slug);
-      const target = deps.databases.targetFor(site, req.params.db);
+      const site = browsable(req.params.slug);
+      const target = await targetOf(site, req.params.db);
       const structure = await browser(site).structure(target, req.params.table);
       const sql = truncateTableSql(structure);
       return structureChange(req, reply, site, target, [sql], `Empty table ${structure.table}`, req.query.preview === 'true');

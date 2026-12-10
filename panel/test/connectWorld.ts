@@ -35,7 +35,9 @@ export function shopTables() {
  * A world with "shop" connected and added. `real` gives server 1 a real exec (tar, gzip), which a
  * backup needs. The add's own first jobs are canceled: each test runs what it is about.
  */
-export async function externalWorld(opts: { real?: boolean; fake?: Partial<ConstructorParameters<typeof FakeConnectedSite>[0]>; world?: TestWorld } = {}) {
+export async function externalWorld(
+  opts: { real?: boolean; fake?: Partial<ConstructorParameters<typeof FakeConnectedSite>[0]>; world?: TestWorld; pluginVersion?: string } = {},
+) {
   const w = opts.world ?? (await makeWorld(opts.real ? { exec: hostExec } : {}));
   const row = w.core.connections.create({ allowHttp: false }, 'admin');
   const fake = new FakeConnectedSite({
@@ -45,6 +47,7 @@ export async function externalWorld(opts: { real?: boolean; fake?: Partial<Const
     tables: shopTables(),
     ...opts.fake,
   });
+  if (opts.pluginVersion) fake.plugins.get('wpl7-connect')!.version = opts.pluginVersion;
   w.core.connections.transport = fake.transport;
   w.core.connections.probe = fake.probe;
   await w.core.connections.enroll(row, fake.report());

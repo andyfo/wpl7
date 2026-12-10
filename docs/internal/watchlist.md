@@ -24,7 +24,7 @@ for a reason; remove one once there is nothing left to watch.
 | [AMWScan: the pinned image and its signatures](#amwscan-the-pinned-image-and-its-signatures) | High | 2026-12-01 14:45 UTC | 0.21.20 is still the latest, pinned; engine test passes |
 | [AMWScan: WPL7's tuning of it](#amwscan-wpl7s-tuning-of-it) | Medium | 2026-12-01 14:45 UTC | 0.21.20 is still the latest; both overrides apply, `@preg_replace` is still dropped, and the probe signature `b694cdd3` is dropped only on a complete `sleep(…);` call alone on an indented line; engine test passes |
 | [SFTPGo: our build and its overwrite patch](#sftpgo-our-build-and-its-overwrite-patch) | High | 2026-12-01 14:55 UTC | 2.7.6 is the latest, no new advisory; patch still needed. Unreleased on `main`: upstream's own overwrite fix, which leaves out the file's mode, resumes and `scp`, and 74 scanner-reported fixes |
-| [PHP security releases and the site image's floor](#php-security-releases-and-the-site-images-floor) | High | 2026-11-28 19:58 UTC | No release since 2026-11-19: the bases, 0.5.0's and edge's images carry the floors; a notice's "between 14:00 and 14:30 UTC" is read as its date alone; the 30-minute refresh starts only every 7 to 10 hours, every run passing |
+| [PHP security releases and the site image's floor](#php-security-releases-and-the-site-images-floor) | High | 2026-12-07 08:41 UTC | No release since 2026-11-19; 8.4.29, 8.5.14 and 8.6.1 are at RC1, due 2026-12-17. The bases, 0.5.0's and edge's images carry the floors; a notice's "between 14:00 and 14:30 UTC" is still read as its date alone; the 30-minute refresh starts 4 to 27 hours apart, every run passing |
 | [phpredis: the pinned 6.3.0](#phpredis-the-pinned-630) | Medium | 2026-12-01 14:58 UTC | 6.3.0 is the latest stable; 6.4.0 is at RC2, the first to build on PHP 8.6, which the panel does not offer yet |
 | [Redis in the site image](#redis-in-the-site-image) | Medium | 2026-12-01 14:58 UTC | Debian's 5:8.0.2-3+deb13u3, unchanged; three issues open on trixie. CVE-2026-82631 needs no module, but only the site's own PHP reaches it, which gains nothing; `LICENSE.txt` still offers AGPLv3 |
 | [The Redis Object Cache plugin: its constants and `wp redis`](#the-redis-object-cache-plugin-its-constants-and-wp-redis) | Medium | 2026-12-01 14:58 UTC | 3.0.2 is the latest; all seven constants and `status`, `enable`, `disable` are in its code; its new drop-in scans clean; engine test not run at this check |
@@ -244,15 +244,18 @@ for a reason; remove one once there is nothing left to watch.
 ## PHP security releases and the site image's floor
 
 - **Priority:** High
-- **Last checked:** 2026-11-28 19:58 UTC. No PHP release and no php-src advisory since the
-  last check: 8.5.13, 8.4.28, 8.3.37 and 8.2.36 are the newest, with 8.6.0. Docker's bases,
-  0.5.0's `php<X.Y>-0.5.0`, and edge's `php<X.Y>-sha-1d47f48` and `php<X.Y>-edge` all carry them,
-  and the Dockerfile's floors match. The panel's parsers take every live answer, but the
-  2026-11-18 notice says "between 14:00 and 14:30 UTC", which `phpUpstream.ts` reads as the date
-  alone, so the alert email leaves the time out. The fixture has "at 14:00 UTC". That was so at the
-  last check too. `site-images-refresh.yml` is on and its 29 scheduled runs since 2026-11-20
-  passed, but GitHub starts the 30-minute schedule only every 7 to 10 hours: a release can reach
-  the published images about 10 hours late. Run it by hand at the next security release.
+- **Last checked:** 2026-12-07 08:41 UTC. No PHP release, no php.net news and no php-src
+  advisory since the last check: 8.5.13, 8.4.28, 8.3.37 and 8.2.36 are still the newest, with
+  8.6.0. New are the release candidates 8.4.29RC1, 8.5.14RC1 and 8.6.1RC1 (2026-12-03), which the
+  panel expects as releases on 2026-12-17. Docker's `-rc` tags have them. Docker's bases, 0.5.0's
+  `php<X.Y>-0.5.0`, and edge's `php<X.Y>-sha-ddd67ad` and `php<X.Y>-edge` all carry the floors,
+  and the Dockerfile's floors match. The panel's parsers take every live answer. The newest notice
+  is still 2026-11-18's: its "between 14:00 and 14:30 UTC" is read as the date alone, and the
+  fixture has "at 14:00 UTC". `site-images-refresh.yml` is on, last ran at 07:54 UTC, and its 23
+  scheduled runs since the last check passed. GitHub started them 4 to 27 hours apart, so a release
+  can reach the published images more than a day late. The Monday rebuild starts 10 to 11 hours
+  late: 2026-11-30's rebuilt all eight images and pushed none, as nothing had changed. 2026-12-07's
+  had not started at this check. Run the workflow by hand at the next security release.
 - **The problem:** a site's PHP is whatever its server's `wpl7-wordpress:php<X.Y>` image has, and
   that image is built on `wordpress:php<X.Y>-fpm`. Docker rebuilds that base a few hours after
   each PHP release: on 2026-10-21 the `php` images had the release after about two hours and the

@@ -11,6 +11,7 @@ sources:
   - panel/web/src/components/database/cells.tsx
   - panel/web/src/api/databases.ts
   - panel/src/services/dbBrowser.ts
+  - panel/src/services/connectDb.ts
   - panel/src/lib/sqlText.ts
   - panel/shared/phpSerialize.ts
   - panel/shared/databases.ts
@@ -120,9 +121,39 @@ dump cannot run commands or read files on the server.
 **Adminer** beside a database opens it in [Adminer](/docs/databases/adminer/) in a new tab, for
 what this tab does not do.
 
+## On a site hosted elsewhere
+
+<Since v="0.6.0" /> A [site hosted elsewhere](/docs/sites/external/) has a **Database** tab too. It
+needs WPL7 Connect 1.1.0 or later, and shows the database WordPress uses there: its name, its
+server and its table prefix.
+
+**Browse** works as above: tables, rows, structure changes and SQL. WPL7 Connect runs each request
+on the site, logged in as the site's own database user, so SQL reaches what that user may.
+
+- The database's login is the host's: the tab shows no user or password, and has no **Change
+  password**.
+- There is one database: no **Add database**, and no export or import. A backup holds a copy.
+- **Open Adminer** is for sites the panel hosts.
+- The SQL editor's statements go to the site in one request, and run for at most 50 seconds
+  together. A structure change runs for at most 15 minutes. The panel stops a statement on the site
+  after that, on MySQL too. Canceling a structure change stops its statement there.
+- A change here does not empty the site's caches. With a persistent object cache, such as Redis,
+  WordPress may go on using an option's old value: clear the cache in its plugin.
+- When the site's database user may read and write the database server's files (MySQL's `FILE`
+  privilege), statements that could do so are refused: `INTO OUTFILE`, `LOAD_FILE`, `LOAD DATA`,
+  `PREPARE`, `EXECUTE` and `/*!` comments.
+- One request to the site carries at most 1 MiB of SQL, or 1,000 statements.
+- Deleting several rows is undone when one of them fails. A table without transactions, such as
+  MyISAM, keeps the rows deleted before the error, and the error says how many.
+
+A change, never its SQL, appears in the plugin's log, under **Settings → WPL7 Connect** in
+wp-admin.
+
 ## Limits
 
-- A statement runs for at most 50 seconds from the SQL editor, and 20 seconds while browsing.
+- A statement runs for at most 50 seconds from the SQL editor, and 20 seconds while browsing. On a
+  site hosted elsewhere, the statements of one run share the 50 seconds.
+- On a site hosted elsewhere, a change does not empty the site's caches.
 - The SQL editor shows the first 1,000 rows of a result, then stops the statement.
 - A value over 1 MiB, and binary data, can only be changed with SQL.
 - An import takes up to 4 GB, compressed, and up to two hours to load.

@@ -1072,7 +1072,7 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
     title: 'Files (Web FTP)',
     changes: 'manage',
     intro:
-      "A site's files, relative to its WordPress folder (`path=''` is the folder itself). Everything runs inside the site's own container as www-data, so it can do what the site's own PHP can, no more.",
+      "A site's files, relative to its WordPress folder (`path=''` is the folder itself). Everything runs inside the site's own container as www-data, so it can do what the site's own PHP can, no more. On a site hosted elsewhere the same calls go through WPL7 Connect 1.1.0 or later, as the site's PHP user: inside its WordPress folder, read-only where its wp-config.php sets DISALLOW_FILE_MODS, never on WPL7 Connect's own files, and without fix-ownership.",
     endpoints: [
       {
         method: 'GET',
@@ -1294,7 +1294,7 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
     title: 'Databases',
     changes: 'manage',
     intro:
-      "A site's databases - its own and the others it was given - and every server's. The browser's reads and writes run as the site's own database user, so they reach that site's databases and nothing else. A PHP site may have no database: then name and user are null, and everything but its creation answers 409.",
+      "A site's databases - its own and the others it was given - and every server's. The browser's reads and writes run as the site's own database user, so they reach that site's databases and nothing else. A PHP site may have no database: then name and user are null, and everything but its creation answers 409. A site hosted elsewhere has the one database WordPress uses there, named in `external` and `name`: the browser's calls (tables, rows, query, structure) reach it through WPL7 Connect 1.1.0 or later, as the site's own database user; the rest answers 409.",
     endpoints: [
       {
         method: 'GET',

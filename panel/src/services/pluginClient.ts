@@ -417,36 +417,70 @@ export class PluginClient {
         if (e.code === 'changed') return { kind: 'changed', size: Number(e.size ?? 0), mtime: Number(e.mtime ?? 0) };
         throw new PluginSourceError(`${this.protocol.words.Site} refused a file read: ${e.code ?? 'conflict'}`, false, e.code);
       }
-      let data: Buffer;
-      let size: number;
-      let mtime: number;
-      let check: string | null;
+      const read = this.decodeRange(answer, encoding, length, `Part of file #${id}`);
+      if (!read) continue;
+      return { kind: 'data', ...read };
+    }
+  }
+
+  /**
+   * The bytes a `range` (or Connect's `fs_read`) answer carries, checked: null when they arrived
+   * altered, and the client then asks in the next encoding from now on. A host that rewrites what
+   * PHP sends - an output filter, a misconfigured compression - breaks binary bodies first; the
+   * checksum of every range says whether it arrived as sent. Gzip that unpacks past `length` is
+   * fatal (gunzipAtMost), named `what`.
+   */
+  protected decodeRange(
+    answer: Answer,
+    encoding: RangeEncoding,
+    length: number,
+    what: string,
+  ): { data: Buffer; size: number; mtime: number; ino: number | null; wholeSha256: string | null } | null {
+    let data: Buffer;
+    let size: number;
+    let mtime: number;
+    let check: string | null;
+    // Connect's fs_read says which file it read (its inode); a snapshot's range says nothing of it.
+    const inoHeader = answer.headers['x-wpl7-ino'];
+    let ino: number | null = inoHeader !== undefined && /^\d+$/.test(inoHeader) ? Number(inoHeader) : null;
+    try {
       if (encoding === 'raw') {
         data = answer.body;
         size = Number(answer.headers['x-wpl7-size']);
         mtime = Number(answer.headers['x-wpl7-mtime']);
         check = answer.headers['x-wpl7-range-sha256'] ?? null;
       } else {
-        const json = answer.json as { data?: string; size?: number; mtime?: number; sha256?: string };
+        const json = answer.json as { data?: string; size?: number; mtime?: number; ino?: number; sha256?: string };
+        if (typeof json.ino === 'number') ino = json.ino;
         const raw = Buffer.from(String(json.data ?? ''), 'base64');
-        data = encoding === 'gzip' ? gunzipAtMost(raw, length, `Part of file #${id}`) : raw;
+        // Never more than was asked for: a small answer must not inflate into the panel's whole memory.
+        data = encoding === 'gzip' ? gunzipAtMost(raw, length, what) : raw;
         size = Number(json.size);
         mtime = Number(json.mtime);
         check = json.sha256 ?? null;
       }
-      // A host that rewrites what PHP sends - an output filter, a misconfigured compression -
-      // breaks binary bodies first. The checksum of every range says whether it arrived as sent.
-      if (check === null || sha256(data) !== check || !Number.isFinite(size)) {
-        const next: RangeEncoding | null = encoding === 'raw' ? 'base64' : encoding === 'base64' ? 'gzip' : null;
-        if (!next) {
-          throw new PluginSourceError(`${this.protocol.words.Host} changes file contents on their way to the panel, whatever the encoding.`, true, 'mangled');
-        }
-        this.opts.log?.(`${this.protocol.words.Host} altered a file on its way (${encoding}); switching to ${next}.`);
-        this.state.encoding = next;
-        continue;
-      }
-      return { kind: 'data', data, size, mtime, wholeSha256: answer.headers['x-wpl7-sha256'] ?? null };
+    } catch (err) {
+      if (err instanceof PluginSourceError) throw err;
+      data = Buffer.alloc(0);
+      size = Number.NaN;
+      mtime = 0;
+      check = null;
     }
+    if (check !== null && data.length <= length && sha256(data) === check && Number.isFinite(size)) {
+      return { data, size, mtime, ino, wholeSha256: answer.headers['x-wpl7-sha256'] ?? null };
+    }
+    const next: RangeEncoding | null = encoding === 'raw' ? 'base64' : encoding === 'base64' ? 'gzip' : null;
+    if (!next) {
+      throw new PluginSourceError(`${this.protocol.words.Host} changes file contents on their way to the panel, whatever the encoding.`, true, 'mangled');
+    }
+    this.opts.log?.(`${this.protocol.words.Host} altered a file on its way (${encoding}); switching to ${next}.`);
+    this.state.encoding = next;
+    return null;
+  }
+
+  /** Whether the host has zlib, as its ping said: bundles and SQL pages then travel gzipped. */
+  protected get gzipOk(): boolean {
+    return this.gzip;
   }
 
   /** Several small files whole, in one request. */
@@ -666,12 +700,8 @@ export class PluginClient {
       this.gatewayTimeouts = 0;
       if (!opts.only) this.state.transport = transport;
       const error = (answer.json?.error ?? null) as { code?: string; time?: number; detail?: string; home?: string } | null;
-      if ((answer.status >= 200 && answer.status < 300) || pass.includes(answer.status)) return { kind: 'answer', answer };
-      if (answer.status === 401 && error?.code === 'stale' && typeof error.time === 'number') {
-        return { kind: 'clock', skewS: error.time - Math.floor(this.now() / 1000) };
-      }
-      if (answer.status === 401 && error?.code === 'replay') return { kind: 'retry', problem: 'replay', retryAfterMs: 0 };
-      if (answer.status === 401 || answer.status === 403) throw new PluginSourceError(words.refused, true, 'unauthorized');
+      // Before the statuses a caller takes itself: a site that moved, and one still busy with a
+      // change it is asked about again, mean the same whatever the action.
       if (answer.status === 409 && error?.code === 'home_changed') {
         throw new PluginSourceError(
           `${words.Site} answers at another address now: ${String(error.home ?? 'unknown')}.`,
@@ -680,6 +710,15 @@ export class PluginClient {
           { home: typeof error.home === 'string' ? error.home : null },
         );
       }
+      if (answer.status === 409 && error?.code === 'busy' && pass.includes(409)) {
+        return { kind: 'retry', problem: 'busy', retryAfterMs: retryAfter(answer.headers) ?? 3000 };
+      }
+      if ((answer.status >= 200 && answer.status < 300) || pass.includes(answer.status)) return { kind: 'answer', answer };
+      if (answer.status === 401 && error?.code === 'stale' && typeof error.time === 'number') {
+        return { kind: 'clock', skewS: error.time - Math.floor(this.now() / 1000) };
+      }
+      if (answer.status === 401 && error?.code === 'replay') return { kind: 'retry', problem: 'replay', retryAfterMs: 0 };
+      if (answer.status === 401 || answer.status === 403) throw new PluginSourceError(words.refused, true, 'unauthorized');
       if (answer.status === 422) {
         throw new PluginSourceError(`${words.Site} cannot do this: ${error?.detail ?? error?.code ?? 'unsupported'}.`, true, 'unsupported', {
           detail: error?.detail ?? null,
@@ -702,6 +741,7 @@ export class PluginClient {
         `Allow the panel's address in ${words.host}'s firewall, or add a rule that skips ${words.paths}.`,
       true,
       'foreign',
+      { status: foreign!.status },
     );
   }
 }
