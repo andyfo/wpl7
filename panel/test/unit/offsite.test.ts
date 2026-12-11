@@ -141,6 +141,25 @@ describe('offsite reconciler', () => {
     expect(copiesOf(w, old.id)).toHaveLength(1);
   });
 
+  it('gives no place in the queue to a copy owed to a destination that is switched off', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = makeSite(w);
+    const off = addDestination(w, { name: 'off', enabled: false });
+    addDestination(w, { name: 'on' });
+    const newest = await w.core.backup.create(site, 'scheduled', {});
+    // Older backups kept offsite only, as many as one tick queues per server, each still owing a copy
+    // to the destination that was switched off since.
+    const { id: _newest, ...row } = w.db.select().from(backups).where(eq(backups.id, newest.id)).get()!;
+    for (let i = 1; i <= 20; i++) {
+      const older = w.db.insert(backups).values({ ...row, path: `${row.path}-${i}`, createdAt: row.createdAt - i * DAY, filesPresent: 0 }).returning().get();
+      w.db.insert(backupCopies).values({ backupId: older.id, destinationId: off.id, status: 'pending', remotePath: `b/demo/${i}`, createdAt: Date.now() }).run();
+    }
+    const queued = () => w.db.select().from(jobs).where(eq(jobs.type, 'backup.offsite')).all().map((j) => JSON.parse(j.payload).backupId);
+
+    expect(w.offsite.tick().enqueued).toBe(1);
+    expect(queued()).toEqual([newest.id]);
+  });
+
   it('leaves a backup on an unreachable server for the next tick', async () => {
     const w = await makeWorld({ exec: hostExec });
     const site = makeSite(w);
@@ -205,6 +224,126 @@ describe('uploading', () => {
     const copy = copiesOf(w, backup.id)[0]!;
     expect(copy.status).toBe('complete');
     expect(copy.sizeBytes).toBeNull();
+  });
+
+  it('copies nothing from a backup whose folder is gone, empty or short of a file, and never makes the folder', async () => {
+    const { w, dest, backup } = await uploadWorld();
+    // Docker makes a folder that is missing where something mounts it, and rclone copies an empty one
+    // without a complaint: nothing may mount the backup's folder before its files are vouched for.
+    const attempt = async (error: string) => {
+      w.offsite.requeue(backup);
+      await expect(w.offsite.uploadBackup(backup.id)).rejects.toThrow(/every destination/);
+      expect(copiesOf(w, backup.id)[0]).toMatchObject({ status: 'failed', error, nextAttemptAt: null });
+    };
+    const gone = `Backup #${backup.id}'s files are not on "local" any more, and "${dest.name}" has no whole copy of it: none can be made now.`;
+    const mounted = () => rcloneCalls(w).filter((c) => (c.opts.binds ?? []).some((bind) => bind.startsWith(backup.path)));
+    const files = fs.readdirSync(backup.path);
+    const keep = path.join(w.config.srvRoot, 'kept');
+    fs.cpSync(backup.path, keep, { recursive: true });
+
+    // Gone, as after a reinstall of the disk, or with the disk not mounted.
+    fs.rmSync(backup.path, { recursive: true, force: true });
+    await attempt(gone);
+    expect(fs.existsSync(backup.path)).toBe(false);
+    // Empty, as Docker leaves a folder that was missing when something mounted it.
+    fs.mkdirSync(backup.path);
+    await attempt(gone);
+    // Its sums, without the archive they list.
+    fs.cpSync(keep, backup.path, { recursive: true });
+    fs.rmSync(path.join(backup.path, 'files.tar.gz'));
+    await attempt(
+      `Backup #${backup.id}'s files on its server are incomplete or damaged - manifest.json or sha256sums is missing, or a file ` +
+        `it lists is missing or no longer matches -, so a copy of them could not be fetched back: none was made at "${dest.name}". ` +
+        'The backup stays on its server for a week, whatever retention says.',
+    );
+    expect(mounted()).toEqual([]);
+
+    fs.cpSync(keep, backup.path, { recursive: true });
+    expect(fs.readdirSync(backup.path).sort()).toEqual(files.sort());
+    w.offsite.requeue(backup);
+    await w.offsite.uploadBackup(backup.id);
+    expect(copiesOf(w, backup.id)[0]!.status).toBe('complete');
+  });
+
+  it("settles a copy from its destination when the backup's folder is gone, as after an install from a snapshot", async () => {
+    const { w, dest, backup } = await uploadWorld();
+    // The old panel finished this upload after its snapshot was taken; this panel's database is that snapshot.
+    fs.rmSync(backup.path, { recursive: true, force: true });
+    w.docker.rcloneListing = () => ({ stdout: 'db.sql.gz\nfiles.tar.gz\nmanifest.json\nsha256sums\n', stderr: '', exitCode: 0 });
+    const manifest = (patch: object) => () => ({ stdout: JSON.stringify({ slug: 'demo', type: 'scheduled', ...patch }), stderr: '', exitCode: 0 });
+    let bytes = backup.sizeBytes!;
+    w.docker.ephemeral = (opts) =>
+      /exec rclone size /.test(opts.cmd.join(' ')) ? { stdout: JSON.stringify({ count: 4, bytes }), stderr: '', exitCode: 0 } : { stdout: '', stderr: '', exitCode: 0 };
+    const attempt = async () => {
+      w.offsite.requeue(backup);
+      await expect(w.offsite.uploadBackup(backup.id)).rejects.toThrow(/every destination/);
+      return copiesOf(w, backup.id)[0]!;
+    };
+    const notTaken = (why: string) =>
+      `Backup #${backup.id}'s files are not on "local" any more, and what is at its copy's path at "${dest.name}" is not taken as its copy: ${why}. Look at ${copiesOf(w, backup.id)[0]!.remotePath} there by hand.`;
+
+    // Another backup's files at its path are not this backup's copy.
+    w.docker.rcloneCat = manifest({ slug: 'other' });
+    expect(await attempt()).toMatchObject({ status: 'failed', startedAt: null, completedAt: null, nextAttemptAt: null, error: notTaken('its manifest.json names another backup') });
+    // Nor another backup of the same site and kind: its size is another.
+    w.docker.rcloneCat = manifest({});
+    bytes = backup.sizeBytes! + 1;
+    expect(await attempt()).toMatchObject({ status: 'failed', completedAt: null, error: notTaken(`it holds ${bytes} bytes, and the backup ${backup.sizeBytes}`) });
+
+    // Not whole there: a file does not match.
+    bytes = backup.sizeBytes!;
+    w.docker.rcloneHashsum = () => ({ stdout: '', stderr: 'NOTICE: S3 bucket b: 1 differences found\nNOTICE: S3 bucket b: 1 matching files', exitCode: 1 });
+    expect((await attempt()).error).toBe(
+      `Backup #${backup.id}'s files are not on "local" any more, and its copy at "${dest.name}" is not whole - a file is missing there, or does not match its sha256sums -: none can be made now.`,
+    );
+
+    // Whole, and this backup's: complete, without a byte sent; the files check then keeps the backup there only.
+    w.docker.rcloneHashsum = () => ({ stdout: '= db.sql.gz\n= files.tar.gz\n', stderr: 'NOTICE: S3 bucket b: 2 matching files', exitCode: 0 });
+    w.offsite.requeue(backup);
+    await w.offsite.uploadBackup(backup.id);
+    expect(copiesOf(w, backup.id)[0]).toMatchObject({ status: 'complete', error: null });
+    expect(rcloneCalls(w).filter((c) => /exec rclone (copy|check) /.test(c.argv))).toEqual([]);
+    expect(fs.existsSync(backup.path)).toBe(false);
+    expect(await w.core.backup.checkFiles(1)).toMatchObject({ gone: 1 });
+    expect(w.db.select().from(backups).where(eq(backups.id, backup.id)).get()!.filesPresent).toBe(0);
+  });
+
+  it("settles a second destination's copy of a backup kept only offsite by then", async () => {
+    const { w, backup } = await uploadWorld();
+    addDestination(w, { name: 'second', backfill: 'all' });
+    w.offsite.tick();
+    const [first, second] = copiesOf(w, backup.id).sort((a, b) => a.destinationId - b.destinationId);
+    // As a snapshot had them: one copy complete, the other still being made.
+    w.db.update(backupCopies).set({ status: 'complete', completedAt: Date.now() }).where(eq(backupCopies.id, first!.id)).run();
+    w.db.update(backupCopies).set({ status: 'uploading', startedAt: Date.now() }).where(eq(backupCopies.id, second!.id)).run();
+    // On a panel installed from it: the folder is gone, so the files check keeps the backup offsite only.
+    fs.rmSync(backup.path, { recursive: true, force: true });
+    expect(await w.core.backup.checkFiles(1)).toMatchObject({ gone: 1 });
+    w.db.delete(jobs).run();
+
+    // Its other copy is still settled, from what that destination holds.
+    expect(w.offsite.tick().enqueued).toBe(1);
+    expect(w.db.select().from(jobs).where(eq(jobs.type, 'backup.offsite')).all()).toHaveLength(1);
+    w.docker.rcloneListing = () => ({ stdout: 'db.sql.gz\nfiles.tar.gz\nmanifest.json\nsha256sums\n', stderr: '', exitCode: 0 });
+    w.docker.rcloneCat = () => ({ stdout: JSON.stringify({ slug: 'demo', type: 'scheduled' }), stderr: '', exitCode: 0 });
+    w.docker.ephemeral = (opts) =>
+      /exec rclone size /.test(opts.cmd.join(' ')) ? { stdout: JSON.stringify({ count: 4, bytes: backup.sizeBytes }), stderr: '', exitCode: 0 } : { stdout: '', stderr: '', exitCode: 0 };
+    await w.offsite.uploadBackup(backup.id);
+    expect(copiesOf(w, backup.id).map((c) => c.status)).toEqual(['complete', 'complete']);
+    expect(rcloneCalls(w).filter((c) => /exec rclone (copy|check) /.test(c.argv))).toEqual([]);
+  });
+
+  it('never sends what a folder holds for a backup kept only offsite: its copy is settled where it is', async () => {
+    const { w, backup } = await uploadWorld();
+    // Its row says its files left the server; what its folder holds now may be another backup's.
+    w.db.update(backups).set({ filesPresent: 0 }).where(eq(backups.id, backup.id)).run();
+    w.docker.rcloneListing = () => ({ stdout: 'db.sql.gz\nfiles.tar.gz\nmanifest.json\nsha256sums\n', stderr: '', exitCode: 0 });
+    w.docker.rcloneCat = () => ({ stdout: JSON.stringify({ slug: 'demo', type: 'scheduled' }), stderr: '', exitCode: 0 });
+    w.docker.ephemeral = (opts) =>
+      /exec rclone size /.test(opts.cmd.join(' ')) ? { stdout: JSON.stringify({ count: 4, bytes: backup.sizeBytes }), stderr: '', exitCode: 0 } : { stdout: '', stderr: '', exitCode: 0 };
+    await w.offsite.uploadBackup(backup.id);
+    expect(copiesOf(w, backup.id)[0]!.status).toBe('complete');
+    expect(rcloneCalls(w).filter((c) => /exec rclone (copy|check) /.test(c.argv))).toEqual([]);
   });
 
   it('marks the copy complete and stamps the destination', async () => {

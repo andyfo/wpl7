@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { RemoteDbAdminService } from '../../src/servers/remoteDbAdmin.js';
+import { ExtraDbLeftError } from '../../src/services/dbAdmin.js';
 import { FakeExec } from '../helpers.js';
 
 describe('RemoteDbAdminService', () => {
@@ -110,6 +111,27 @@ describe('RemoteDbAdminService', () => {
     expect(grant).toContain("DELETE FROM mysql.db WHERE Db IN ('shop\\\\_crm', 'shop_crm');");
     expect(grant).toContain("GRANT ALL PRIVILEGES ON `shop\\_crm`.* TO 'wp_shop'@'%';");
     await expect(new RemoteDbAdminService(exec).createExtraDb('bad name', 'wp_shop')).rejects.toThrow(/Unsafe/);
+  });
+
+  it("drops another database again when its grant fails, and says when it can't", async () => {
+    const lost = { stdout: '', stderr: 'ERROR 2013 (HY000): Lost connection to server during query', exitCode: 1 };
+    const exec = new FakeExec();
+    // The grant fails, the drop after it works: nothing is left, and the grant's error comes back.
+    exec.results.push({ stdout: '', stderr: '', exitCode: 0 }, lost);
+    const undone = await new RemoteDbAdminService(exec).createExtraDb('shop_crm', 'wp_shop').catch((err: unknown) => err);
+    expect(undone).not.toBeInstanceOf(ExtraDbLeftError);
+    expect(exec.calls[2]!.input).toBe('DROP DATABASE IF EXISTS `shop_crm`;');
+    // The drop fails too: the database is still there, and the caller is told.
+    exec.results.push({ stdout: '', stderr: '', exitCode: 0 }, lost, lost);
+    const left = await new RemoteDbAdminService(exec).createExtraDb('shop_crm', 'wp_shop').catch((err: unknown) => err);
+    expect(left).toBeInstanceOf(ExtraDbLeftError);
+    expect(left).toMatchObject({ dbName: 'shop_crm' });
+    // A create that fails - the name taken, say - drops nothing.
+    const taken = new FakeExec();
+    taken.results.push({ stdout: '', stderr: "ERROR 1007 (HY000) at line 1: Can't create database 'shop_crm'; database exists", exitCode: 1 });
+    const refused = await new RemoteDbAdminService(taken).createExtraDb('shop_crm', 'wp_shop').catch((err: unknown) => err);
+    expect(refused).not.toBeInstanceOf(ExtraDbLeftError);
+    expect(taken.calls).toHaveLength(1);
   });
 
   it('drops any name a server can hold, quoted, and every grant on it', async () => {

@@ -788,6 +788,28 @@ describe('the folders a fill leaves', () => {
   });
 });
 
+describe('recovering a container app', () => {
+  it('pulls the image it runs by the reference it came by, when the backup was taken on another one', async () => {
+    const w = await world();
+    const site = await createShop(w);
+    fill(w);
+    const backup = await w.core.backup.create(site, 'manual');
+    // Deployed since, then set to watch another repository, which has no such digest.
+    push(w.docker, 2);
+    expect((await finish(w, (await w.deps.apps.deploy('shop', {})).id)).status).toBe('succeeded');
+    watch(w, site, 'ghcr.io/example/store:stable');
+    // Gone from its server, image and all.
+    w.dbAdmin.databases.delete(site.dbName);
+    w.docker.images.delete(`${REPO}@${digest(2)}`);
+    const { queueSiteRecovery } = await import('../../src/services/recovery.js');
+    const job = await queueSiteRecovery(w.core, w.db.select().from(sites).where(eq(sites.id, site.id)).get()!, { backupId: backup.id, targetServerId: 1 });
+    const done = await finish(w, job.id);
+    expect(done.status, done.error ?? '').toBe('succeeded');
+    expect(w.docker.calls.filter((c) => c.method === 'pullImage').map((c) => c.args).at(-1)).toEqual([`${REPO}@${digest(2)}`, { auth: 'ci' }]);
+    expect(settingsOf(w, site.id)).toMatchObject({ digest: digest(2), reference: 'ghcr.io/example/store:stable' });
+  });
+});
+
 describe('moving a container app', () => {
   it('forwards its plain http routes on port 80 too', () => {
     const yaml = proxyConfigYaml({ slug: 'shop', hosts: ['shop.example.com'], httpHosts: ['shop.example.com'], targetIp: '203.0.113.9', tlsMode: 'letsencrypt', acmeResolver: 'letsencrypt' });

@@ -20,10 +20,10 @@ for a reason; remove one once there is nothing left to watch.
 | [RDAP: registry endpoints and bootstrap](#rdap-registry-endpoints-and-bootstrap) | Medium | 2026-11-13 13:08 UTC | .co, .io, .me and .us still absent from IANA; all four supplement endpoints publish `expiration`; RFC 8056 and ICANN's profile unchanged |
 | [Reminders: PHP and OS support dates](#reminders-php-and-os-support-dates) | Medium | 2026-11-13 13:02 UTC | All dates match; PHP 8.6 not out (GA due 2026-11-19); the interim Ubuntu 26.10 is not in the map |
 | [Reminders: Cloudflare token lifetime](#reminders-cloudflare-token-lifetime) | Medium | 2026-11-13 13:15 UTC | Contracts unchanged; neither verify endpoint is documented to take `cfoat_` OAuth tokens, so one would get no date |
-| [Traefik: an idle visitor's rate limit refills](#traefik-an-idle-visitors-rate-limit-refills) | High | 2026-12-01 14:56 UTC | Open upstream; fixes #13958 and #14329 still wait for review on `v3.7`, which lost active support with 3.8.0, so they may ship only in 3.8.x; worked around |
-| [AMWScan: the pinned image and its signatures](#amwscan-the-pinned-image-and-its-signatures) | High | 2026-12-01 14:45 UTC | 0.21.20 is still the latest, pinned; engine test passes |
+| [Traefik: an idle visitor's rate limit refills](#traefik-an-idle-visitors-rate-limit-refills) | High | 2026-12-08 19:13 UTC | Open upstream; 3.7.21, 3.8.1 and 2.11.65 have no fix; #13958 and #14329 still wait for review on `v3.7`; #14328 now links #13705, a memory fix that leaves the race; worked around |
+| [AMWScan: the pinned image and its signatures](#amwscan-the-pinned-image-and-its-signatures) | High | 2026-12-08 19:13 UTC | 0.21.20 is still the latest, pinned; engine test not run at this check |
 | [AMWScan: WPL7's tuning of it](#amwscan-wpl7s-tuning-of-it) | Medium | 2026-12-01 14:45 UTC | 0.21.20 is still the latest; both overrides apply, `@preg_replace` is still dropped, and the probe signature `b694cdd3` is dropped only on a complete `sleep(…);` call alone on an indented line; engine test passes |
-| [SFTPGo: our build and its overwrite patch](#sftpgo-our-build-and-its-overwrite-patch) | High | 2026-12-01 14:55 UTC | 2.7.6 is the latest, no new advisory; patch still needed. Unreleased on `main`: upstream's own overwrite fix, which leaves out the file's mode, resumes and `scp`, and 74 scanner-reported fixes |
+| [SFTPGo: our build and its overwrite patch](#sftpgo-our-build-and-its-overwrite-patch) | High | 2026-12-08 19:13 UTC | 2.8.0 (2026-12-08) fixes four medium advisories, none of which WPL7's settings expose (one judged from the code only), and carries upstream's overwrite fix, which still leaves out the old mode and untruncated uploads; the patch no longer applies and 2.8.0 needs Go 1.27; still on 2.7.6, move proposed |
 | [PHP security releases and the site image's floor](#php-security-releases-and-the-site-images-floor) | High | 2026-12-07 08:41 UTC | No release since 2026-11-19; 8.4.29, 8.5.14 and 8.6.1 are at RC1, due 2026-12-17. The bases, 0.5.0's and edge's images carry the floors; a notice's "between 14:00 and 14:30 UTC" is still read as its date alone; the 30-minute refresh starts 4 to 27 hours apart, every run passing |
 | [phpredis: the pinned 6.3.0](#phpredis-the-pinned-630) | Medium | 2026-12-01 14:58 UTC | 6.3.0 is the latest stable; 6.4.0 is at RC2, the first to build on PHP 8.6, which the panel does not offer yet |
 | [Redis in the site image](#redis-in-the-site-image) | Medium | 2026-12-01 14:58 UTC | Debian's 5:8.0.2-3+deb13u3, unchanged; three issues open on trixie. CVE-2026-82631 needs no module, but only the site's own PHP reaches it, which gains nothing; `LICENSE.txt` still offers AGPLv3 |
@@ -41,33 +41,33 @@ for a reason; remove one once there is nothing left to watch.
 | [Docker: the build cache and image names, as the nightly clean-up reads them](#docker-the-build-cache-and-image-names-as-the-nightly-clean-up-reads-them) | Medium | 2026-11-28 18:22 UTC | Docker 29.10.1: both prune parameters trim, oldest first; `all` would still remove shared layers first; GC policy and image listing unchanged |
 | [Docker: a CPU cap stays on a running container](#docker-a-cpu-cap-stays-on-a-running-container) | Low | 2026-10-19 16:22 UTC | Open upstream; worked around by a new container |
 | [Docker: a signal counts as stopping a container by hand](#docker-a-signal-counts-as-stopping-a-container-by-hand) | Medium | 2026-12-01 08:48 UTC | Unchanged up to Docker 29.10.1: any signal still sets the flag. 29.10.1 fixes `docker-default` denying signals inside a container on Ubuntu hosts that stack its profile, which the reload from inside needs |
-| [Traefik: a router on web beside the HTTPS redirect](#traefik-a-router-on-web-beside-the-https-redirect) | High | 2026-12-01 14:56 UTC | No release since 3.7.20 and 3.8.0; nothing since on entry point redirections, router priorities or the ACME HTTP challenge; engine test not run at this check |
-| [Docker: an image's labels on its container](#docker-an-images-labels-on-its-container) | High | 2026-12-01 14:57 UTC | Docker 29.10.1, and no Traefik release since 3.7.20 and 3.8.0: nothing on label inheritance, `exposedByDefault` or the default rule; engine test not run at this check |
+| [Traefik: a router on web beside the HTTPS redirect](#traefik-a-router-on-web-beside-the-https-redirect) | High | 2026-12-08 19:13 UTC | 3.7.21 and 3.8.1 (2026-12-07) change nothing on redirections, router priorities or HTTP-01; on 3.7.21 the engine test passes (item 1, 7 of 7) |
+| [Docker: an image's labels on its container](#docker-an-images-labels-on-its-container) | High | 2026-12-08 19:13 UTC | No Engine release since 29.10.1; Traefik 3.7.21 changes nothing on labels, `exposedByDefault` or the default rule; items 3 and 7 pass on Docker 28.1.1 with 3.7.21 |
 | [Docker: the names in an image archive](#docker-the-names-in-an-image-archive) | Medium | 2026-11-14 20:51 UTC | Docker 28.1.1 and 27.5.1: the classic store reads `manifest.json`, containerd's `index.json`; renamed in both, only the panel's name lands |
 | [Docker: the registry's distribution answer and pulls with a login](#docker-the-registrys-distribution-answer-and-pulls-with-a-login) | Medium | 2026-11-14 20:51 UTC | Docker 28.1.1 and 27.5.1: a digest without a pull, with the login; platforms for a list only on containerd's store |
 | [Docker: unprivileged ports from 0](#docker-unprivileged-ports-from-0) | Low | 2026-11-14 20:51 UTC | Docker 28.1.1 sets `ip_unprivileged_port_start=0` in a container's namespace |
 | [Traefik's image: busybox wget, tar and unzip](#traefiks-image-busybox-wget-tar-and-unzip) | Medium | 2026-11-14 20:51 UTC | traefik:v3.7 (3.7.19): all three answer as the way in and the mount unpacker use them |
 | [Docker: a container whose image a build deleted](#docker-a-container-whose-image-a-build-deleted) | Low | 2026-11-03 09:08 UTC | Docker 29.9.2: a build deletes the image on the containerd store, and keeps it on overlay2; the container still stops, renames and starts |
-| [boky/postfix: how the relay picks its hostname](#bokypostfix-how-the-relay-picks-its-hostname) | Medium | 2026-11-08 17:26 UTC | `latest` is v5.2.1; hostname logic as relied on; rspamd idle without keys |
+| [boky/postfix: how the relay picks its hostname](#bokypostfix-how-the-relay-picks-its-hostname) | Medium | 2026-12-08 19:26 UTC | `latest` is still v5.2.1 (same digest); no release since; master's one later commit (#299) touches only the SASL build |
 | [wordpress.org's checksum lists](#wordpressorgs-checksum-lists) | Medium | 2026-12-03 16:53 UTC | Both answer as expected for WordPress 7.1.5 and Akismet 5.7.2; no panel's scans looked at in this check |
 | [Search engines' crawler host names](#search-engines-crawler-host-names) | Medium | 2026-12-03 16:53 UTC | All six as listed; Google's page changed one example (2026-11-23); 158 of the 384 geo-crawl addresses in Google's list have Google Cloud names |
 | [AI assistants' address lists](#ai-assistants-address-lists) | Medium | 2026-12-03 16:52 UTC | All 13 lists pass, 1,222 ranges merged. New: Anthropic's `Claude-Agent` publishes 10 addresses in a TOML file (`/.well-known/sail`) the panel does not read |
-| [Traefik: the Cloudflare token from a file](#traefik-the-cloudflare-token-from-a-file) | Medium | 2026-11-08 17:27 UTC | lego v5.6.0 reads the file; Traefik keeps the client |
-| [Cloudflare: API tokens as the panel takes them](#cloudflare-api-tokens-as-the-panel-takes-them) | Medium | 2026-11-08 17:28 UTC | Formats and permissions as validated; new `cfoat_` (Wrangler OAuth, expiring) not refused |
+| [Traefik: the Cloudflare token from a file](#traefik-the-cloudflare-token-from-a-file) | Medium | 2026-12-08 19:26 UTC | Traefik v3.7.21 (`traefik:v3.7`) imports lego v5.7.0 (#14343, from v3.7.20); `GetOrFile` and `NewDNSProvider` unchanged; Traefik keeps the client, in 3.8.1 too |
+| [Cloudflare: API tokens as the panel takes them](#cloudflare-api-tokens-as-the-panel-takes-them) | Medium | 2026-12-08 19:26 UTC | Formats page unchanged since 2026-10-23; List Zones takes Zone Read, List DNS Records DNS Read or Write; `cfoat_` still not refused; token creation redesigned 2026-11-06, the panel's hint not compared with it |
 | [Cloudflare's and Jetpack's address lists](#cloudflares-and-jetpacks-address-lists) | Low | 2026-09-30 07:23 UTC | All three answer |
 | [Ubuntu's `nftables.service`](#ubuntus-nftablesservice) | Low | 2026-09-29 | Disabled by default on 26.04 |
 | [The docs site's toolchain and its screenshot image](#the-docs-sites-toolchain-and-its-screenshot-image) | Low | 2026-10-07 07:33 UTC | Starlight 0.42.5, Astro 7.3.6, Playwright 1.63.0, oxipng 10.2.1 are the latest; the `braces` and `postcss-selector-parser` advisories have no fix the site can take |
-| [The demo world's WordPress and plugin versions](#the-demo-worlds-wordpress-and-plugin-versions) | Medium | 2026-11-08 17:25 UTC | Behind: WordPress 7.1.4 and 12 plugin releases are out; the demo's 7.1.2, 7.0.6 and 6.9.9 are now insecure, and four of its plugin versions have advisories |
+| [The demo world's WordPress and plugin versions](#the-demo-worlds-wordpress-and-plugin-versions) | Medium | 2026-12-08 19:26 UTC | Behind: WordPress 7.2 and 7.1.5/7.0.9/6.9.12 out, the demo's insecure; 10 directory and 2 premium releases newer; 8 versions it runs have advisories, and no fixed Yoast or Contact Form 7 runs on some demo sites; update proposed |
 | [concurrently's pinned shell-quote](#concurrentlys-pinned-shell-quote) | Low | 2026-10-07 07:33 UTC | concurrently 10.0.5 pins 1.9.0; overridden to `^1.11.0` |
 | [The DKIM signer's image: x86-64 only](#the-dkim-signers-image-x86-64-only) | Low | 2026-10-07 11:05 UTC | Every tag is amd64 only |
 | [setup-php: PHP 7.0 in CI](#setup-php-php-70-in-ci) | Low | 2026-10-07 15:07 UTC | `v2` is the newest major, 2.37.2 the latest release; 7.0 and 8.5 supported |
-| [The migration plugin's floor: WordPress 5.0 and PHP 7.0](#the-migration-plugins-floor-wordpress-50-and-php-70) | Medium | 2026-11-08 17:27 UTC | PHP 7.0 on 0.54% of sites, WordPress before 5.0 on 2.5%; CI installs 7.0; PHP 8.6 due 2026-11-19 |
+| [The migration plugin's floor: WordPress 5.0 and PHP 7.0](#the-migration-plugins-floor-wordpress-50-and-php-70) | Medium | 2026-12-08 19:26 UTC | PHP 7.0 on 0.52% (with 7.1 0.83%), WordPress 5.0 and older 2.64%; the 7.0 leg passes on `ubuntu-26.04`; PHP 8.6.0 out since 2026-11-19, matrix still ends at 8.5, move proposed |
 | [The WordPress image's entrypoint, as an import and `wpl7-start` rely on it](#the-wordpress-images-entrypoint-as-an-import-and-wpl7-start-rely-on-it) | Medium | 2026-11-24 06:45 UTC | Acts on a `php-fpm` first argument; seeds only an empty folder; writes wp-config.php only when absent, from the site folder's `wp-config-docker.php` before its own |
-| [WPL7 Connect's floor: WordPress 5.2 and PHP 7.0](#wpl7-connects-floor-wordpress-52-and-php-70) | Medium | 2026-11-08 17:27 UTC | PHP 7.0 on 0.54% of sites, WordPress before 5.2 on 3.0%; CI installs 7.0; Docker test not run at this check |
-| [WordPress's upgrader, as WPL7 Connect drives it](#wordpresss-upgrader-as-wpl7-connect-drives-it) | Medium | 2026-11-08 17:30 UTC | 7.1.4 is the latest; it unpacks into a randomly named folder, which WPL7 Connect does not use; Docker test not run at this check |
+| [WPL7 Connect's floor: WordPress 5.2 and PHP 7.0](#wpl7-connects-floor-wordpress-52-and-php-70) | Medium | 2026-12-08 19:26 UTC | PHP 7.0 on 0.52% (with 7.1 0.83%), WordPress before 5.2 2.95%; the 7.0 leg passes; PHP 8.6.0 out, matrix still ends at 8.5, move proposed; Docker test not run at this check |
+| [WordPress's upgrader, as WPL7 Connect drives it](#wordpresss-upgrader-as-wpl7-connect-drives-it) | Medium | 2026-12-08 19:26 UTC | 7.2.0 out 2026-12-08: since the last check only `update-core.php`'s file lists changed (r65543, r65716); the field guide has nothing on the upgraders; Docker test not run at this check |
 | [WordPress's shutdown, as WPL7 Connect answers an activation that ended PHP](#wordpresss-shutdown-as-wpl7-connect-answers-an-activation-that-ended-php) | Medium | 2026-11-20 09:48 UTC | WordPress 7.1.4 and 7.1.5: output is flushed at `shutdown` priority 1, and the fatal error handler stays out of an activation; the Docker test passes |
 | [WP-CLI: a plugin's status after a failed install or activation](#wp-cli-a-plugins-status-after-a-failed-install-or-activation) | Low | 2026-11-20 09:58 UTC | WP-CLI 2.12.0: `--skip-plugins` lets go of `active_plugins` at `plugins_loaded`, so the listing has each plugin's real status; an activation that fails during `install --activate` is only a warning |
-| [WordPress 7.2: sudo mode and Application Passwords](#wordpress-72-sudo-mode-and-application-passwords) | Medium | 2026-11-08 17:30 UTC | Beta 4 is out: no sudo mode; Application Passwords only gain an email on creation; beta tests not run at this check |
+| [WordPress 7.2: sudo mode and Application Passwords](#wordpress-72-sudo-mode-and-application-passwords) | Medium | 2026-12-08 19:26 UTC | 7.2.0 out 2026-12-08 without sudo mode; Application Passwords authenticate as in 7.1.5; tests not run at this check; retarget to 7.3 or remove, proposed |
 | [WP Godmode's `godmode` command on WPL7 Connect](#wp-godmodes-godmode-command-on-wpl7-connect) | Medium | 2026-12-04 10:37 UTC | 2.0.3 registers it but is not released; 2.0.2 is the latest. The panel's calls pass in a Docker test; no chat ran. The docs name 2.0.3 |
 | [WordPress's answer to a fatal error](#wordpresss-answer-to-a-fatal-error) | Low | 2026-10-09 15:55 UTC | 500, as relied on |
 | [WordPress's default From address](#wordpresss-default-from-address) | Medium | 2026-11-13 13:00 UTC | `wordpress@` and the home URL's host without `www.`, on 7.1.4, trunk and 7.2 Beta 5 |
@@ -76,7 +76,7 @@ for a reason; remove one once there is nothing left to watch.
 | [WP-CLI 2.12 in the plugins' Docker tests](#wp-cli-212-in-the-plugins-docker-tests) | Low | 2026-12-03 17:25 UTC | 2.12.0 is the last 2.x; WP-CLI 3 needs PHP 7.2.24, and the oldest cases run 7.1 |
 | [GNU tar: its words for a file that changes while it is read](#gnu-tar-its-words-for-a-file-that-changes-while-it-is-read) | Low | 2026-11-25 10:47 UTC | 1.35 on Ubuntu 24.04 and 26.04: exit 1 and three messages for a file changed, removed or shorter while read; exit 2 for one it cannot read |
 | [The MariaDB image's bash and client, as the database browser and imports rely on them](#the-mariadb-images-bash-and-client-as-the-database-browser-and-imports-rely-on-them) | Medium | 2026-11-19 08:16 UTC | `mariadb:11.4` (11.4.13 on Ubuntu 24.04, rebuilt 2026-11-11) has bash 5.2 with `/dev/tcp`, and its client refuses a dump's commands; the engine test passes |
-| [Adminer: the pinned build and its advisories](#adminer-the-pinned-build-and-its-advisories) | High | 2026-12-01 14:55 UTC | 6.3.1 is still the latest, pinned as `6.3.1-wpl7.1`; no new advisory; its base is still PHP 8.4.28 |
+| [Adminer: the pinned build and its advisories](#adminer-the-pinned-build-and-its-advisories) | High | 2026-12-08 19:13 UTC | 6.3.2 (2026-12-04) is out, bug fixes only, no new advisory; still pinned at 6.3.1-wpl7.1, move proposed; hooks unchanged in its file; base still PHP 8.4.28 |
 | [wordpress.org's directory, as the panel's closed flag reads it](#wordpressorgs-directory-as-the-panels-closed-flag-reads-it) | Medium | 2026-11-19 11:43 UTC | The feed still calls `bbpress` and `bbpress-private-replies` closed and misses `captcha`; the directory answers as `wporgListing` reads them |
 | [Google's crawler address lists](#googles-crawler-address-lists) | Medium | 2026-12-03 16:52 UTC | Both answer: 589 prefixes, none wider than a /27 or a /64; Google's page names no new list |
 | [ssh2: how a channel closes, as the panel's SSH channels rely on it](#ssh2-how-a-channel-closes-as-the-panels-ssh-channels-rely-on-it) | Low | 2026-11-15 10:57 UTC | 1.17.0 is the latest; channels half-open by default, `destroy()` never marks one destroyed, `'close'` waits for `'end'` or an unreadable stream |
@@ -90,26 +90,26 @@ for a reason; remove one once there is nothing left to watch.
 | [rclone: its words for a failed connection, as the connection test reads them](#rclone-its-words-for-a-failed-connection-as-the-connection-test-reads-them) | Low | 2026-12-01 08:48 UTC | rclone 1.71.2: every message the test explains is worded as expected; `lsd` exits 3 for a missing directory or bucket; the engine test passes |
 | [Vitest: a stopped run and the global setup's teardown](#vitest-a-stopped-run-and-the-global-setups-teardown) | Low | 2026-11-26 13:47 UTC | 5.0.3 and 5.1.2, the latest: Ctrl-C and SIGTERM end `vitest run` with `process.exit()`, which skips the teardown; the `exit` hook deletes the run's temp folder |
 | [rclone: which destinations keep checksums, as a backup leaving the server relies on it](#rclone-which-destinations-keep-checksums-as-a-backup-leaving-the-server-relies-on-it) | Medium | 2026-11-29 20:16 UTC | rclone 1.76.0's docs: FTP keeps none; WebDAV keeps SHA1 and MD5 for Fastmail, ownCloud and Nextcloud only. In 1.71.0 and 1.76.0, `check` sums up "%d hashes could not be checked" and exits 0 for them |
+| [rclone: what install.sh --restore reads from it](#rclone-what-installsh---restore-reads-from-it) | Medium | 2026-11-21 10:15 UTC | `rclone/rclone:1.71` (v1.71.2): `lsf -R --files-only` lists the snapshots, exit 3 is a missing folder, crypt reads back with the pair; the engine test passes |
+| [Docker Compose: a quoted value in deploy/.env](#docker-compose-a-quoted-value-in-deployenv) | Medium | 2026-11-21 20:15 UTC | Compose v5.8.0, the newest, and v2.35.1: all 30 test values reach a container as `wpl7_env_set` was given them; the engine test passes |
 
 ## Traefik: an idle visitor's rate limit refills
 
 - **Priority:** High
-- **Last checked:** 2026-12-01 14:56 UTC. No Traefik release since v3.7.20, v3.8.0 and v2.11.64
-  (2026-11-23); `traefik:v3.7` is still 3.7.20.
-  [traefik#13957](https://github.com/traefik/traefik/issues/13957) is open, with nothing from the
-  Traefik team since 2026-09-28. Its fix,
-  [traefik#13958](https://github.com/traefik/traefik/pull/13958) (against `v3.7`, milestone 3.7),
-  still waits for review. A user measured a residual on top of it (2026-11-19): expiries are kept in
-  whole seconds, so a bucket can still go up to a second early, which per-minute limits barely feel.
-  [traefik#14328](https://github.com/traefik/traefik/issues/14328) is open, labelled confirmed, no
-  milestone; on 2026-11-23 a maintainer named
-  [traefik#14329](https://github.com/traefik/traefik/pull/14329) (against `v3.7`, no milestone) as
-  its fix, which also waits for review. Nothing under `pkg/middlewares/ratelimiter` has changed on
-  `v3.7`, `v3.8` or `master` since 2026-09-24, and no Traefik advisory has come out since the three
-  of 2026-11-24. New: 3.7's active support ended with 3.8.0. It gets only critical bug and security
-  fixes now, with no end date published (3.6's ended about three months after its active support),
-  and since 2026-11-27 Traefik's bot closes new pull requests against `v3.7`. Both fixes are older
-  and still open there, but they may ship only in 3.8.x, which `traefik:v3.7` does not follow.
+- **Last checked:** 2026-12-08 19:13 UTC. v3.7.21, v3.8.1 and v2.11.65 came out on 2026-12-07;
+  `traefik:v3.7` is 3.7.21. None of their notes mention rate limits, and nothing under
+  `pkg/middlewares/ratelimiter` has changed on any branch since 2026-09-24.
+  [traefik#13957](https://github.com/traefik/traefik/issues/13957) is still open, with nothing from
+  the Traefik team since 2026-09-28; its fix
+  [traefik#13958](https://github.com/traefik/traefik/pull/13958) and the fix for
+  [traefik#14328](https://github.com/traefik/traefik/issues/14328),
+  [traefik#14329](https://github.com/traefik/traefik/pull/14329), still wait for review on `v3.7`.
+  New: on 2026-12-03 a maintainer linked
+  [traefik#13705](https://github.com/traefik/traefik/pull/13705) to #14328. It fixes the limiter's
+  memory (#13704), not the race or the expiry time, and it is now #14328's only closing reference:
+  merged, it would close #14328 with the race unfixed. 3.7's active support ended on 2026-11-23
+  (traefik#14370); security support has no end date. No Traefik advisory since the three of
+  2026-11-24.
 - **The problem:** Traefik drops a visitor's rate-limit bucket after `1 + 1/rate` seconds without
   a request - 2 seconds for limits of one a second or more, 4 for 20 a minute - and starts the
   next request on a full burst. With logins at 20 a minute in bursts of 30, a guesser who paused
@@ -136,8 +136,10 @@ for a reason; remove one once there is nothing left to watch.
 ## AMWScan: the pinned image and its signatures
 
 - **Priority:** High
-- **Last checked:** 2026-12-01 14:45 UTC. 0.21.20 is still the latest release, and pinned; the
-  engine test passes, 4 of 4.
+- **Last checked:** 2026-12-08 19:13 UTC. 0.21.20 is still the latest release, and pinned:
+  Docker Hub's `latest`, `0.21` and `0.21.20` are the pinned digest. Upstream has merged only #196
+  since, unreleased, which changes the WordPress checksum check that `--disable-checksum` leaves
+  out. Engine test not run at this check.
 - **Pinned at 0.21.20** on 2026-11-24, released 2026-11-15. Its image,
   `sha256:430618977f11050678535ea591417e157d2c9f70b2fe42f9370ac09afdcd5b22` (amd64 and arm64),
   bundles the same definitions as 0.21.12, 2026.09.08.1. 0.21.12 crashed on an
@@ -209,19 +211,24 @@ for a reason; remove one once there is nothing left to watch.
 ## SFTPGo: our build and its overwrite patch
 
 - **Priority:** High
-- **Last checked:** 2026-12-01 14:55 UTC. We build v2.7.6 (commit 62ae9ba3) with
-  `deploy/sftpgo-image/staged-overwrite.patch`; v2.7.6 (2026-09-19) is still the latest release,
-  and no advisory has been published since the four of that day. The `2.7.x` branch has not moved
-  since 2026-09-26. `main` got 99 commits, 2026-11-21 to 2026-11-30 (360ca011 to b1d9a566). 74 fix
-  reports from Anthropic's OSS Scanner, several in the SFTP, SCP and FTP code WPL7 uses: writes and
-  reads on a failed transfer, SCP's protocol messages, path lengths, upload sizes. None has an
-  advisory or a release yet, so how severe they are is not known. One, ff463115 (2026-11-28), is
-  upstream's own overwrite fix: with atomic uploads, an overwrite goes to a new temporary file and
-  the old file stays until it is complete. It leaves out what the patch also covers: the new file
-  gets the default mode, not the old file's, and an upload that continues the file - a resume, or
-  an OpenSSH `scp` upload, which upstream counts as one - still moves the old file away first. The
-  patch's FTP, SFTP and SCP hunks no longer apply to `main`. `main` still needs Go 1.27. Engine
-  test not run at this check.
+- **Last checked:** 2026-12-08 19:13 UTC. **v2.8.0 came out on 2026-12-08**, a security release:
+  four medium advisories, all for 2.7.6 and earlier, fixed only in 2.8.0 (the `2.7.x` branch has
+  not moved since 2026-09-26). By how WPL7 configures the gateway, none reaches it in practice:
+  GHSA-c7j5-h2cq-669m (cross-account renames) needs virtual folders, which its logins have none of;
+  GHSA-45rg-f8hj-c522 (a link that gets around per-path permissions) finds none to get around:
+  every login has full access to `/`, and its file server holds that one site's files
+  (`ftpConfig.ts`). `symlink_mode: 0` only stops links being made through SFTPGo; links the site's
+  own PHP plants are still followed, by 2.8.0 too. GHSA-wf98-wwjr-v6ff is Windows and macOS storage
+  only; GHSA-584q-9x7r-xpwp (an SSH connection
+  with no session outlives a revocation) would, but every login change rotates the site's key and
+  makes its file server again, so a late session is refused - read from `ftp.ts`, not tested.
+  2.8.0 carries upstream's overwrite fix (ff463115), which still leaves out the old file's mode and
+  an upload without truncation (a resume, `APPE`, OpenSSH's SFTP `scp`); our patch no longer
+  applies to it (`ftpd/handler.go`, `sftpd/handler.go`, `sftpd/scp.go`, `sftpd/sftpd_test.go`).
+  2.8.0 needs Go 1.27 (the image builds on `golang:1.26-trixie`; `golang:1.27-trixie` exists), and
+  changes three settings WPL7 sets: `idle_timeout` must be above 0 (15), `max_per_host_connections`
+  now counts SSH channels (20), symlinks can no longer be made (already off). Its dump format is
+  still 17, as the panel's `DUMP_VERSION`. Still on 2.7.6: the move is proposed, not done.
 - **The problem:** SFTPGo is on the internet (FTP and SFTP). Upstream's `upload_mode: 1` renames
   an existing file to a temporary name before an overwrite, so the file is missing for the whole
   transfer - WordPress without its `wp-config.php` shows the installer - and is deleted if the
@@ -703,19 +710,17 @@ for a reason; remove one once there is nothing left to watch.
 ## Traefik: a router on web beside the HTTPS redirect
 
 - **Priority:** High
-- **Last checked:** 2026-12-01 14:56 UTC. No Traefik release since v3.7.20 and v3.8.0
-  (2026-11-23); `traefik:v3.7` is still 3.7.20. Since then `v3.7` has had two documentation commits
-  and `v3.8` seven, none about entry point redirections, router priorities or the HTTP challenge:
-  the internal provider that makes the redirect router, the HTTP challenge's code, the entry point
-  options and the HTTP muxer are unchanged on `v3.7`, `v3.8` and `master`. lego v5.8.0 to v5.8.2,
-  waiting on `v3.8` for 3.8.1, change nothing in HTTP-01. 3.7 lost active support with 3.8.0, so a
-  move to `traefik:v3.8` runs this test on 3.8 first. The engine test was not run at this check. At
-  the last one, on Traefik 3.7.19 with `deploy/docker-compose.yml`'s flags and the redirect at
-  priority 1, a container app's router on `web` answered plain http, and every other request on
-  port 80 still redirected: a WordPress and a PHP site under the panel's labels and protection
-  files, and a host nobody has. The ACME challenge router (`acme-http@internal`, MaxInt) stayed
-  above every app route, and Pebble issued certificates over HTTP-01 for the app's host and the
-  sites'. Without the flag, the redirect beats every router on `web`.
+- **Last checked:** 2026-12-08 19:13 UTC. v3.7.21 and v3.8.1 (2026-12-07) say nothing about entry
+  point redirections, router priorities or the HTTP challenge; `traefik:v3.7` is 3.7.21. 3.7.21's
+  #14421 only touches routers that take TLS settings from their entry point, which WPL7 does not
+  set, and its CA file, curve and WASM changes are settings WPL7 does not use; 3.8.1's lego v5.8.2
+  was checked last time. Nothing has changed on `v3.7` since 2026-11-17 in the redirect provider,
+  ACME, the entry point options, the HTTP muxer or router building. The engine test, run as the
+  image moved: item 1 passes, 7 of 7, on Traefik 3.7.21 with Docker 28.1.1. With the flag, the
+  app's plain-http route answers and every other request on port 80 still redirects (308 for
+  non-GET), the ACME router stays on top, and Pebble issues over HTTP-01; without it, the redirect
+  wins. 3.7 lost active support on 2026-11-23, so a move to `traefik:v3.8` runs this test on 3.8
+  first.
 - **The problem:** a container app may answer plain http (a payment provider's webhook, an old client).
   Traefik's entry point redirect is a router of its own; its default priority is the highest there is,
   so a router on `web` never answers. Set to 1, any router there wins over it.
@@ -734,20 +739,13 @@ for a reason; remove one once there is nothing left to watch.
 ## Docker: an image's labels on its container
 
 - **Priority:** High
-- **Last checked:** 2026-12-01 14:57 UTC. Docker Engine 29.10.1 (2026-11-24, still API 1.57) is the
-  only Engine release since the last check; neither its notes nor the API changelog say anything
-  about labels, and nothing about labels has merged on moby's `master` since. Its two advisories, a
-  `docker cp` race that writes through read-only bind mounts (CVE-2026-135124) and unbounded reads
-  of passwd and group files (CVE-2026-135844), are not about labels; the panel never uses Docker's
-  archive API (`siteFiles.ts`). No Traefik release since 3.7.20 and 3.8.0: the Docker provider last
-  changed on 2026-11-17, `exposedByDefault` still defaults to true and the default rule is still
-  `` Host(`{{ normalize .Name }}`) ``; 3.7.20 only keeps the provider's password out of logs. The
-  engine test (items 3 and 7) was not run at this check. At the last one, on Docker 28.1.1 with
-  Traefik 3.7.19, an image's `traefik.*` and `wpl7.*` labels landed on a container made without
-  labels: Traefik routed another site's domain to it at once, and
-  `listManaged(['wpl7.role=wordpress'])` counted it as that site's. `traefik.enable=false` on the
-  container won over the image's. A container with `traefik.enable=true` and only a service label
-  got a default router, `Host(<container name>)` with no TLS, on ports 80 and 443.
+- **Last checked:** 2026-12-08 19:13 UTC. No Docker Engine release since 29.10.1 (2026-11-24) and
+  no moby advisory since that day; none of the 33 pull requests merged on moby since 2026-12-01 is
+  about labels. Traefik 3.7.21 (2026-12-07) leaves the Docker provider as it was on 2026-11-17:
+  `exposedByDefault` still defaults to true, and the default rule is still
+  `` Host(`{{ normalize .Name }}`) ``. The engine test, run as Traefik moved: items 3 and 7 pass, 8
+  of 8, on Docker 28.1.1 with Traefik 3.7.21 - an image's labels still land on a container made
+  without labels, and the panel's `traefik.enable=false` still wins.
 - **The problem:** a container app's image is the user's, built elsewhere. Its labels would claim
   domains in Traefik and pass for a site's container in the panel's sweeps.
 - **What we do about it:** an image with a `traefik.*` or `wpl7.*` label is refused after its pull or
@@ -866,19 +864,12 @@ for a reason; remove one once there is nothing left to watch.
 ## boky/postfix: how the relay picks its hostname
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-08 17:26 UTC. `boky/postfix:latest` is v5.2.1 (2026-11-02, digest
-  `sha256:0632783c…`), after v5.2.0 (2026-10-29). At both, `postfix_set_hostname` still falls
-  back to `$HOSTNAME` when `POSTFIX_myhostname` and `AUTOSET_HOSTNAME` are unset (v5.2.0's fix,
-  #265, is to the `AUTOSET_HOSTNAME` branch), and `run.sh` still calls `postfix_setup_dkim` and
-  then `postfix_custom_commands` after it, on every start. `postfix_custom_commands` now skips
-  the upper-case `POSTFIX_MAIL_…` names Kubernetes injects; none of ours is one. `do_postconf -#`
-  now removes a key with `postconf -X`, no longer taking the two lines after it with it (#294).
-  v5.2.0 replaces OpenDKIM with rspamd: with no keys in the container it clears `smtpd_milters`
-  and `non_smtpd_milters` before the `POSTFIX_*` settings, as OpenDKIM's setup did, and rspamd
-  itself never starts. The relay host, sender domain and SASL setup are unchanged, and
-  `sasl2-bin` is still installed. The scripts moved from `scripts/` to `image_root/scripts/` in
-  v5.2.0, so the Check's path reads releases from v5.2.0 on. The live container test was not
-  run at this check.
+- **Last checked:** 2026-12-08 19:26 UTC. No release since v5.2.1 (2026-11-02);
+  `boky/postfix:latest` is still v5.2.1, digest `sha256:0632783c…`, so the scripts are as read at
+  the last check: `postfix_set_hostname` falls back to `$HOSTNAME` with neither `POSTFIX_myhostname`
+  nor `AUTOSET_HOSTNAME` set, and `run.sh` calls `postfix_custom_commands` after the DKIM setup on
+  every start. `master`'s one commit since, ee2526e (#299, 2026-11-04), touches only the SASL build,
+  and only the `edge` tag has it. Live container test not run at this check.
 - **The problem:** `deploy/docker-compose.yml` runs `boky/postfix:latest`, unpinned, and an update
   pulls whatever release `latest` is then. The panel relies on how the image picks
   `myhostname`: `MAIL_HOSTNAME` reaches it as `HOSTNAME`, a name set in the panel as
@@ -994,15 +985,14 @@ for a reason; remove one once there is nothing left to watch.
 ## Traefik: the Cloudflare token from a file
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-08 17:27 UTC. Traefik v3.7.17 (2026-10-30, commit 04e8ccf), what
-  `traefik:v3.7` now pulls, imports lego v5.6.0 (#14166); v3.7.15 and v3.7.16 kept v5.5.2. In
-  v5.6.0, as in v5.5.2, `GetOrFile` (`platform/env/env.go`, unchanged) returns
-  `CF_DNS_API_TOKEN` when it has a value and only otherwise reads the file
-  `CF_DNS_API_TOKEN_FILE` names, trailing newline trimmed; the Cloudflare provider asks for its
-  token through it (`NewDNSProvider`, `providers/dns/cloudflare/cloudflare.go`, unchanged).
-  Traefik builds its ACME client, DNS provider and all, once per process: `getClient` in
-  `pkg/provider/acme/provider.go`, unchanged since v3.7.14, keeps `p.client`, and is called only
-  to get or renew a certificate.
+- **Last checked:** 2026-12-08 19:26 UTC. `traefik:v3.7` now pulls v3.7.21 (2026-12-07), which
+  imports lego v5.7.0 (#14343, from v3.7.20); v3.8.1 has lego v5.8.2. `platform/env/env.go` is the
+  same file in v5.6.0, v5.7.0 and v5.8.2: `GetOrFile` returns `CF_DNS_API_TOKEN` when it has a value
+  and only otherwise reads the file `CF_DNS_API_TOKEN_FILE` names, trailing newline trimmed. The
+  Cloudflare provider's `NewDNSProvider` is unchanged; lego #3344 only makes a TTL below the
+  minimum warn and use the minimum. Traefik's `pkg/provider/acme/provider.go` is the same from
+  v3.7.17 to v3.7.21, and in v3.8.1 `getClient` still keeps `p.client` and is called only to get or
+  renew a certificate.
 - **The problem:** Settings → DNS keeps the Cloudflare token in the panel, and every server's
   Traefik reads it from `${SRV_ROOT}/traefik/dns/cloudflare-api-token` through
   `CF_DNS_API_TOKEN_FILE` (`deploy/docker-compose.yml`). Two upstream behaviours carry that. The
@@ -1022,16 +1012,17 @@ for a reason; remove one once there is nothing left to watch.
 ## Cloudflare: API tokens as the panel takes them
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-08 17:28 UTC. Cloudflare's
+- **Last checked:** 2026-12-08 19:26 UTC. Cloudflare's
   [token formats](https://developers.cloudflare.com/fundamentals/api/get-started/token-formats/)
-  (updated 2026-10-23): a prefix - `cfut_` for a user's token, `cfat_` for an account's - then 40
-  characters and a checksum; older tokens are 40 characters and keep working; `cfk_` is a Global
-  API Key, an older one 37 to 45 lowercase hex characters. New on the page: Wrangler's OAuth
-  access tokens, `cfoat_`, which expire and which `wrangler auth token` hands to other tools;
-  `cloudflareTokenSchema` does not refuse them by prefix, so one that fits its characters would
-  be saved, work until it expires, and then leave certificates unrenewed. Refusing the prefix, as `cfk_` is refused,
-  is a one-line refine; not done. The API reference accepts Zone Read for List Zones (`per_page`
-  5 to 50) and DNS Read or DNS Write for List DNS Records.
+  page is unchanged since 2026-10-23: `cfut_` and `cfat_` (40 characters and a checksum), `cfk_`,
+  Wrangler's expiring `cfoat_`, and the older formats as recorded. `cloudflareTokenSchema` still
+  refuses only `cfk_`, so a `cfoat_` token is still taken, and works until it expires; refusing it
+  is still a one-line refine, not done. List Zones still takes Zone Read (`per_page` 5 to 50), and
+  List DNS Records DNS Read or DNS Write (`per_page` 1 to 5,000,000, cursor pagination documented
+  too); the panel's 1, 10 and 100 are within range. Outside the check: Cloudflare redesigned how
+  user tokens are made (changelog, 2026-11-06), and its "Create API token" page (2026-12-06) now
+  speaks of policies; whether the panel's hint "Zone → Zone → Read / Zone → DNS → Edit" still
+  matches the dashboard word for word needs a look in a real dashboard.
 - **The problem:** `cloudflareTokenSchema` (`panel/shared/schemas.ts`) refuses what does not look
   like a token: not one word of letters, digits, `-` and `_`, shorter than 30 or longer than 200
   characters, or a `cfk_` key. Settings → DNS asks for **Zone → Zone → Read** and **Zone → DNS →
@@ -1106,21 +1097,20 @@ for a reason; remove one once there is nothing left to watch.
 ## The demo world's WordPress and plugin versions
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-08 17:25 UTC. The demo is behind, and `check-versions.ts` exits 1.
-  WordPress 7.1.4 (2026-10-28, after 7.1.3 on 2026-10-06) is the newest release; wordpress.org now
-  calls the demo's 7.1.2, 7.0.6 and 6.9.9 insecure. The newest of the older branches, 7.0.8 and
-  6.9.11 (both 2026-10-28), are outdated but not insecure, and have no advisory. Newer directory
-  releases, the latest updated 2026-11-05: Yoast SEO 28.8, WooCommerce 11.2.2, Safe SVG 2.5.2,
-  The Events Calendar 6.18.3.1, MC4WP 4.15.0, TablePress 3.4.1, Polylang 3.9.1, WP Super Cache
-  3.1.5 and Query Monitor 4.1.1. By hand: ACF PRO 6.8.11 (2026-11-02, security fixes), and
-  Breakdance 3.0 (2026-10-26) and 3.0.1 (2026-10-28); Breakdance Zero is still 1.0.0.
-  Redirection and Yoast Duplicate Post are now tested up to 7.1.4, Regenerate Thumbnails up to
-  6.8.12. Four plugin versions the demo runs now have advisories: The Events Calendar 6.17.5.1
-  (up to 6.18.2), WooCommerce 11.1.1 (below 11.2.0), Polylang 3.8.10 and MC4WP 4.14.1; The Events
-  Calendar 6.18.3 and WooCommerce 11.2.0 have none. Yoast SEO 28.8 needs WordPress 7.0, which the
-  site on 6.9 lacks; 28.7 (2026-10-13) needs only 6.9. Contact Form 7 6.2.4.1 still needs PHP 8.3
-  and WordPress 7.1, which three demo sites lack, so the demo keeps 6.1.7. The demo was not
-  updated at this check.
+- **Last checked:** 2026-12-08 19:26 UTC. The demo is behind, and `check-versions.ts` exits 1.
+  WordPress 7.2 came out on 2026-12-08, and 7.1.5, 7.0.9 and 6.9.12 on 2026-11-18; wordpress.org
+  calls the demo's 7.1.2, 7.0.6 and 6.9.9 insecure, and now 7.0.8 and 6.9.11 too. Newer directory
+  releases: Yoast SEO 29.0 (needs WordPress 7.0), Contact Form 7 6.2.6 (WordPress 7.1, PHP 8.3),
+  WooCommerce 11.3.1 (WordPress 7.0), Safe SVG 2.5.2, The Events Calendar 6.18.5.1, MC4WP 4.15.0,
+  TablePress 3.5.1, Polylang 3.9.3, WP Super Cache 3.1.6 and Query Monitor 4.1.2. By hand: ACF PRO
+  6.8.11 and 6.8.12 (both with security fixes; the demo has 6.8.10), Breakdance 3.0.2 (SQL
+  injection, XSS) and 3.0.3 (unauthenticated SSRF; the demo has 2.8.3); Breakdance Zero is still
+  1.0.0. Versions the demo runs with advisories: Yoast 28.6 (fixed in 28.9), Contact Form 7 6.1.7
+  (fixed in 6.2.5), WooCommerce 11.1.2 and 11.1.1, The Events Calendar 6.18.0 and 6.17.5.1, MC4WP
+  4.14.1 and Polylang 3.8.10. A decision is owed: no fixed Yoast runs on WordPress 6.9, where one
+  demo site is, and no fixed Contact Form 7 on three of them (WordPress 6.9 or 7.0, or PHP 8.2), so
+  "a release some site cannot run stays out" leaves them on versions with advisories: raise those
+  sites' WordPress or PHP, or take those plugins off them. Not updated: proposed.
 - **The problem:** the docs' screenshots come from the demo world (`panel/scripts/demo/`), and it
   names real versions of WordPress, plugins and themes (`plugins.ts`). Once a newer release is
   out, a screenshot calls an old version up to date. An older version a demo site runs can also
@@ -1196,11 +1186,13 @@ for a reason; remove one once there is nothing left to watch.
 ## The migration plugin's floor: WordPress 5.0 and PHP 7.0
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-08 17:27 UTC. By wordpress.org's statistics, PHP 7.0 runs 0.54% of
-  WordPress sites, 7.1 0.32% (0.86% together) and 5.x 1.9%. WordPress before 5.0 runs 2.5%, and
-  5.0 itself 0.19%. The `php` job's 7.0 leg still runs: on 2026-11-04 setup-php installed PHP
-  7.0.33 on `ubuntu-24.04`, and it passed. PHP 8.5 (8.5.12) is still the newest release and the
-  matrix's upper end. 8.6.0 is at RC5 (2026-11-05), with GA set for 2026-11-19.
+- **Last checked:** 2026-12-08 19:26 UTC. By wordpress.org's statistics, PHP 7.0 runs 0.52% of
+  WordPress sites, 7.1 0.307% (0.83% together), 5.x 1.89%, and 8.6 already 0.149%. WordPress before
+  5.0 runs 2.45%, and 5.0 itself 0.188%. The `php` job's 7.0 leg ran today and passed (315 checks),
+  now on `ubuntu-26.04`, where setup-php installs PHP 7.0.33; the 8.5 leg ran 8.5.13. **PHP 8.6.0
+  came out on 2026-11-19**, and the matrix still ends at 8.5; setup-php lists 8.6 as stable, and
+  `wordpress:php8.6-apache` exists. Making 8.6 the upper end, and running the plugin on real
+  WordPress with PHP 8.6 and `WP_DEBUG_LOG` on, is proposed, not done.
 - **The problem:** WPL7 Migrate runs on the old site, which can be anything. Its header and
   `readme.txt` say `Requires at least: 5.0` and `Requires PHP: 7.0`, activation refuses anything
   older, and the code keeps to what PHP 7.0 has: no nullable or void types, no arrow functions, no
@@ -1263,12 +1255,12 @@ for a reason; remove one once there is nothing left to watch.
 ## WPL7 Connect's floor: WordPress 5.2 and PHP 7.0
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-08 17:27 UTC. By wordpress.org's statistics, PHP 7.0 runs 0.54% of
-  WordPress sites and 7.1 0.32%. WordPress before 5.2 runs 3.0% (5.0 0.19%, 5.1 0.32%, older
-  2.5%). The `php` job still checks the vectors on PHP 7.0 and 8.5: on 2026-11-04 its 7.0 leg got
-  PHP 7.0.33 on `ubuntu-24.04` and passed. PHP 8.6.0 is at RC5, with GA set for 2026-11-19. The
-  Docker test (`panel/test/e2e/connect/`) was not run at this check; at the last check it passed
-  on WordPress 5.2 with PHP 7.1, which has no sodium, and on the latest WordPress.
+- **Last checked:** 2026-12-08 19:26 UTC. By wordpress.org's statistics, PHP 7.0 runs 0.52% of
+  WordPress sites and 7.1 0.307%. WordPress before 5.2 runs 2.95% (5.0 0.188%, 5.1 0.307%, older
+  2.45%). The `php` job's 7.0 leg passed the vectors today on PHP 7.0.33 (502 checks), with
+  sodium_compat v1.25.4. **PHP 8.6.0 came out on 2026-11-19**, and the matrix still ends at 8.5:
+  making 8.6 its upper end, and running the Docker test (`panel/test/e2e/connect/`) with PHP 8.6, is
+  proposed, not done. The Docker test was not run at this check.
 - **The problem:** WPL7 Connect runs on a site the panel does not host, which can be old. Its
   header and `readme.txt` say `Requires at least: 5.2` and `Requires PHP: 7.0`, activation refuses
   anything older, and the code keeps to what PHP 7.0 and WordPress 5.2 have: 5.2 is the first
@@ -1289,18 +1281,16 @@ for a reason; remove one once there is nothing left to watch.
 ## WordPress's upgrader, as WPL7 Connect drives it
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-08 17:30 UTC. WordPress 7.1.4 (2026-10-28) is the latest release. As
-  a security fix it changed `class-wp-upgrader.php` and `update-core.php` (r64877 on trunk,
-  backported to 7.0.8 and 6.9.11): `unpack_package()` now unpacks into
-  `wp-content/upgrade/<package>-<16 random characters>` and keeps an `index.php` in
-  `wp-content/upgrade/`, and `update_core()` never copies a `wp-config.php`. WPL7 Connect does not
-  use that folder, and its backups leave `wp-content/upgrade/` out. On trunk, the plugin and theme
-  upgraders changed only in their docs (r64435, 2026-10-16): `upgrade()` and `install()` are now
-  documented to return `null` when they fail before installing, which `upgrade_error()` already
-  counts as a failure. `update-core.php` also gained 7.2 file-list entries (two Gutenberg
-  updates, and the new default theme). `class-core-upgrader.php` is unchanged. No major release
-  since the last check: 7.2 is due 2026-12-08, and its field guide is not out yet. The Docker
-  test was not run on 7.1.4 at this check.
+- **Last checked:** 2026-12-08 19:26 UTC. WordPress 7.2.0 came out on 2026-12-08. Since the last
+  check no commit touched the four upgrader classes; `update-core.php` only gained file lists
+  (r65543, r65716), and the 7.1, 7.0 and 6.9 branches have nothing there, so 7.1.5 did not touch
+  these files. Against 7.1.5, 7.2.0's `class-core-upgrader.php` is the same and
+  `class-wp-upgrader.php` differs in its docs only; the plugin and theme upgraders carry r64435
+  (docs), r63788 (the skin's `before()` no longer gets the WP_Error) and r63567
+  (`array_key_first`), with the same results, and Connect uses `WP_Ajax_Upgrader_Skin`. The field
+  guide has nothing on the upgraders; its one Upgrade/Install item (r65259: a `.git` file counts as
+  a checkout) is about automatic updates. `wordpress:7.2` is not on Docker Hub yet. Docker test not
+  run at this check.
 - **The problem:** WPL7 Connect updates plugins, themes and WordPress through WordPress's own
   upgrader (`Plugin_Upgrader::bulk_upgrade`, `Theme_Upgrader::bulk_upgrade`, `Core_Upgrader::upgrade`)
   and reads its results to say whether an item was updated. Before an update it copies the plugin
@@ -1362,15 +1352,16 @@ for a reason; remove one once there is nothing left to watch.
 ## WordPress 7.2: sudo mode and Application Passwords
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-08 17:30 UTC. 7.2 Beta 1 came out on 2026-10-20, Beta 2 on
-  2026-10-27, Beta 3 with 7.1.4 on 2026-10-28, and Beta 4 on 2026-11-03. RC1 is set for
-  2026-11-17 and the release for 2026-12-08. Sudo mode is in none of the beta announcements or
-  make/core posts, and no trunk commit or pull request mentions it. For Application Passwords,
-  trunk adds an email to the user whenever one is created (r63582, 2026-09-10; the
-  `wp_send_application_password_created_email` filter turns it off), and rewords the profile
-  screen's note for HTTP sites (r64091). How they authenticate is unchanged. The panel never
-  creates one: the user makes it in wp-admin, and gets that email once. The login link, the REST
-  request and the Docker test were not run on the beta at this check.
+- **Last checked:** 2026-12-08 19:26 UTC. 7.2.0 came out on 2026-12-08 without sudo mode: no beta,
+  RC or release post, dev note, field guide entry, commit or pull request has it, only the
+  2026-09-18 roadmap's "possible introduction". For Application Passwords, 7.2 emails the user when
+  one is created (r63582, r64253), in the user's locale, passes unslashed data to hooks (r65361),
+  and wraps long names on the Authorize Application screen. What the panel relies on -
+  `wp_authenticate_application_password`, `wp_validate_application_password`,
+  `wp_is_application_passwords_supported` and `_available`, `wp_set_auth_cookie` and
+  `wp_validate_auth_cookie` - is the same in 7.1.5 and 7.2.0. The login link, the REST request and
+  the Docker test were not run at this check. With 7.2 out, this entry has nothing left in 7.2 to
+  watch: pointing it at 7.3's roadmap, or removing it, is proposed.
 - **The problem:** the panel signs administrators in without their password: **Log in to
   WordPress** on hosted sites, and WPL7 Connect's login links on external ones. A sudo prompt would
   ask that administrator for a password they may not know. The panel's REST requests
@@ -1635,9 +1626,15 @@ for a reason; remove one once there is nothing left to watch.
 ## Adminer: the pinned build and its advisories
 
 - **Priority:** High
-- **Last checked:** 2026-12-01 14:55 UTC. 6.3.1 (2026-11-20) is still the latest release, and
-  no advisory has been published since its two. `main` has 10 commits since, bug fixes only.
-  `php:8.4-cli-alpine` is still PHP 8.4.28, the latest 8.4. Engine test not run at this check.
+- **Last checked:** 2026-12-08 19:13 UTC. **6.3.2 came out on 2026-12-04**, bug fixes only: for
+  MySQL, geometries are no longer stored as NULL (bug #1393) and a column's SRID shows and keeps;
+  Select, PostgreSQL, MongoDB and Editor fixes besides. No advisory since the two of 2026-11-20.
+  `adminer-6.3.2-mysql-en.php` hashes to
+  `38da38c5f5ecd44416c94a254f2120f89e97fec35510992fe69b13ee7e640ba9`, as GitHub's digest says. In
+  that file the ten hooks `wpl7.php` uses are called as often as in 6.3.1, `connection()` is
+  unchanged but for one new caller, and `adminer_object(` is still called once. `php:8.4-cli-alpine`
+  is still PHP 8.4.28, the latest 8.4. Still pinned at 6.3.1-wpl7.1: the move is proposed, not done
+  (no security fix in it). Engine test not run at this check.
 - **Pinned at 6.3.1** on 2026-11-24. The MySQL English build's SHA-256 matches GitHub's own
   digest of the file. 6.3.1 fixes two advisories.
   [GHSA-5xfm-7vgj-3f39](https://github.com/vrana/adminer/security/advisories/GHSA-5xfm-7vgj-3f39)
@@ -2148,3 +2145,52 @@ for a reason; remove one once there is nothing left to watch.
   listing that answers otherwise only costs work: `listAt` then says something is there. If
   `hashsum` starts refusing a malformed line itself, the notice check can go; if its answers change,
   `remoteFetchable` reads a damaged copy as one it could not check, and keeps the files on the server.
+
+## rclone: what install.sh --restore reads from it
+
+- **Priority:** Medium
+- **Last checked:** 2026-11-21 10:15 UTC. The pinned `rclone/rclone:1.71` is rclone v1.71.2.
+  `test/engine/snapshotRestore.test.ts` passes, 2 of 2, on a local folder remote in the clear and
+  through crypt.
+- **What we rely on:** `install.sh --restore` finds the panel's newest snapshot at a backup
+  destination with the panel's own rclone image (`panel/src/cli/snapshotRestore.ts`). Three
+  behaviours carry it:
+  - `rclone lsf -R --files-only --max-depth 2` on `<prefix>/panel` prints one relative path per
+    line, `<timestamp>/<file>`, which `snapshotsIn` reads.
+  - Exit code 3 means the folder is not there, and only that: the restore then says there is no
+    snapshot. Every run's output says "not found" in the config notice, so the words are no test.
+  - A crypt remote with the destination's passphrase and salt lists and copies the clear names;
+    without them it finds nothing, which the restore reports as "check the passphrase".
+- **The problem:** a change to any of the three would show as a restore that fails, or that finds
+  no snapshot where one is. Nothing else in the panel uses `lsf`.
+- **Check:** with Docker running, in `panel/`:
+  `WPL7_ENGINE_TESTS=1 npx vitest run test/engine/snapshotRestore.test.ts`. Read the rclone
+  changelog since the pinned version for `lsf` output and exit codes.
+- **When it changes:** adjust `snapshotsIn` or `RCLONE_DIRECTORY_NOT_FOUND`, and the engine test,
+  before moving `rcloneImage` in `panel/src/config.ts`.
+
+## Docker Compose: a quoted value in deploy/.env
+
+- **Priority:** Medium
+- **Last checked:** 2026-11-21 20:15 UTC. Docker Compose v5.8.0, the newest release (2026-11-17),
+  and v2.35.1: `test/engine/envFile.test.ts` passes, all 30 values reaching a container as given.
+  v5.8.0 was its release binary for macOS, checked against its `.sha256`.
+- **What we rely on:** every service in `deploy/docker-compose.yml` takes its settings from
+  `deploy/.env` through Compose, which reads the file by rules of its own. A value written plain has
+  `$` expanded and ` #…` cut off as a comment, and loses its quotes; one in double quotes reads
+  `\\` as `\`, `\"` as `"` and `$$` as `$`, and keeps the rest as it is, `#`, `'` and spaces
+  included. `wpl7_env_set` (`provision/lib.sh`) writes a value Compose would change in double quotes
+  with those escapes, and `wpl7_env_get` reads it back the same way. A value of characters Compose
+  leaves alone is written plain, so the scripts that grep the file read it as before.
+- **The problem:** a change to how Compose reads a double-quoted value would change the values on
+  their way into the containers: the smarthost login, the admin password of a first boot, a DNS
+  provider's token, the values `install.sh --restore` brings back. It would show as a login that
+  fails.
+- **Check:** with Docker running, in `panel/`:
+  `WPL7_ENGINE_TESTS=1 npx vitest run test/engine/envFile.test.ts`, once with the installed Compose
+  and once with the newest release's binary from `github.com/docker/compose/releases`, checked
+  against its `.sha256`, in `WPL7_ENGINE_COMPOSE`. Read the release notes since the last check for
+  `.env`, dotenv and interpolation. The `Env file` workflow runs the test with the runner's Compose
+  whenever `provision/lib.sh` changes.
+- **When it changes:** adjust `wpl7_env_quote` and `wpl7_env_get` in `provision/lib.sh`, and the
+  values in the engine test and in `test/unit/restoreScripts.test.ts`.

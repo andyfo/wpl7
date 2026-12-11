@@ -34,6 +34,11 @@ const SITE_QUERY_REVIEW: Record<string, Record<string, Verdict>> = {
   'jobs/handlers/import.ts': { siteImportQueuedCancel: hosted("'provisioning'") },
   'jobs/handlers/sitePackage.ts': { createSiteFromPackage: both("the site its own create made, by its id: hosted, as every create's") },
   'jobs/handlers/move.ts': { finalizeCleanup: hosted("owner.kind !== 'external'") },
+  'jobs/handlers/recover.ts': {
+    makeDeletedSite: both('a name is taken by a site of either kind; the row it makes is hosted'),
+    handOverOnce: both('reads who owns the old copy, by id and by name; a site hosted elsewhere is left out right after (isExternal)'),
+    recoverSites: both("only the names of the sites it brings back, for its messages; each is loaded (loadSite) as it is built, which refuses one hosted elsewhere"),
+  },
   'jobs/handlers/servers.ts': { serverApplySiteLimits: hosted('hostedSites()') },
   'jobs/handlers/shared.ts': {
     loadSite: both('the guard itself: refuses an external site unless the job takes either kind'),
@@ -133,6 +138,12 @@ const SITE_QUERY_REVIEW: Record<string, Record<string, Verdict>> = {
     takes: both("a backup's site's offsite switch, as the reconciler reads it"),
   },
   'services/quarantine.ts': { prune: both('quarantined files, which only hosted sites have') },
+  'services/recovery.ts': {
+    serverRecoveryReport: both('its hosted sites by hostedSites(), and by externalSites() the ones hosted elsewhere it keeps backups for'),
+    queueServerRecovery: both('its hosted sites by hostedSites(), and by externalSites() the ones hosted elsewhere it keeps backups for'),
+    queueDeletedSiteRestore: both('a name is taken by a site of either kind'),
+    routesRefusal: both("where a route's other site is, by its name: an app routes only on a hosted site's hostname"),
+  },
   'services/security.ts': {
     plan: hosted("s.status === 'running'"),
     hardeningPlan: hosted("'running'"),
@@ -212,6 +223,11 @@ const SITE_APP_REVIEW: Record<string, Record<string, AppVerdict>> = {
   'jobs/handlers/import.ts': { siteImportQueuedCancel: IMPORT_ROW },
   'jobs/handlers/sitePackage.ts': { createSiteFromPackage: apps('the site its own create made, by its id: a WordPress site') },
   'jobs/handlers/move.ts': { finalizeCleanup: apps('who owns a source copy, by slug') },
+  'jobs/handlers/recover.ts': {
+    makeDeletedSite: apps('a name is taken by a site of either app; siteRowFromManifest makes WordPress and PHP sites'),
+    handOverOnce: apps('who owns an old copy: the site that left by its id, a site of that name living there by slug'),
+    recoverSites: apps('only the names of the sites it brings back, for its messages'),
+  },
   'jobs/handlers/servers.ts': { serverApplySiteLimits: apps('container limits and runtime files for every hosted site') },
   'jobs/handlers/shared.ts': {
     loadSite: apps("the guard itself: refuses a PHP site where the job asks for { app: 'wordpress' }"),
@@ -283,6 +299,12 @@ const SITE_APP_REVIEW: Record<string, Record<string, AppVerdict>> = {
   },
   'services/monitor.ts': { activeSites: apps('a PHP site has an uptime check too'), tickUptime: ANY_SITE, recheck: ANY_SITE },
   'services/offsite.ts': { reconcileDestination: EITHER_BACKUP, fetchBackup: EITHER_BACKUP, retention: EITHER_BACKUP, ownOf: EITHER_BACKUP, ownDays: EITHER_BACKUP, takes: EITHER_BACKUP },
+  'services/recovery.ts': {
+    serverRecoveryReport: apps('a site of any app comes back from its backups'),
+    queueServerRecovery: apps('a site of any app comes back from its backups'),
+    queueDeletedSiteRestore: apps('a name is taken by a site of either app'),
+    routesRefusal: apps('a container app routes on the hostname of a site of any app'),
+  },
   'services/quarantine.ts': { prune: ANY_SITE },
   'services/security.ts': {
     plan: apps('effectivePolicy takes the app, and leaves WordPress\'s rules out for a PHP site'),
@@ -368,6 +390,11 @@ const SITE_IMAGE_REVIEW: Record<string, Record<string, ImageVerdict>> = {
   },
   'jobs/handlers/move.ts': {
     finalizeCleanup: images('who owns a source copy, by slug: an app\'s container, database and folder go by the same names'),
+  },
+  'jobs/handlers/recover.ts': {
+    makeDeletedSite: images('a name is taken by a site of any app; siteRowFromManifest refuses a container app'),
+    handOverOnce: images('who owns an old copy: an app\'s container goes with its volumes (isContainerApp)'),
+    recoverSites: images('only the names of the sites it brings back, for its messages'),
   },
   'jobs/handlers/servers.ts': {
     serverApplySiteLimits: images('container limits for every hosted site, a container app\'s too; the caches step is the site image\'s'),
@@ -491,6 +518,12 @@ const SITE_IMAGE_REVIEW: Record<string, Record<string, ImageVerdict>> = {
     ownOf: images('backups of every app'),
     ownDays: images('backups of every app'),
     takes: images('backups of every app: an app\'s go offsite too'),
+  },
+  'services/recovery.ts': {
+    serverRecoveryReport: images('a container app comes back too, with the image its backup names (backupImage)'),
+    queueServerRecovery: images('a container app comes back too, with the image its backup names (backupImage)'),
+    queueDeletedSiteRestore: images('a name is taken by a site of any app; a container app is refused once its manifest is read'),
+    routesRefusal: images('reads where a site is, never its image'),
   },
   'services/phpReleases.ts': {
     readSitePhp: siteImage('isContainerApp('),

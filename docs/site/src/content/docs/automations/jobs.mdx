@@ -107,8 +107,15 @@ them.
 ## Cancel a job
 
 Choose **Cancel job**. A queued job is canceled at once. A running job stops at its next safe step,
-once you confirm with **Cancel the job**. Most jobs keep what they already did. Creating a site and
-moving one undo their own steps instead.
+once you confirm with **Cancel the job**. Most jobs keep what they already did. Creating, moving and
+recovering a site undo their own steps instead.
+
+Jobs that run together, as the sites of one recovery do, are canceled together. The job's page lists
+the others under **Runs together with**, and asks first.
+
+A recovery says what a cancel does: until its sites are on the new server, it removes what it built.
+From then on a cancel would stop nothing, so **Cancel job** is turned off, with why beside it, and
+the job finishes on its own.
 
 A WP-CLI command, shell command or REST API request that has started cannot be interrupted. It runs
 to its end or to its time limit.

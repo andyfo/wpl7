@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { jobLogs, jobs } from '../db/schema.js';
 import { jobDetailQuery, jobStatuses, jobsListQuery, type JobStatus, type JobType } from '../../shared/schemas.js';
 import { JOB_TYPE_INFO, typesInCategories, typesMatching, type JobTypeInfo } from '../../shared/jobTypes.js';
-import type { JobListDto, JobTypeInfoDto, ScheduleDto } from '../../shared/types.js';
+import type { JobDto, JobListDto, JobTypeInfoDto, ScheduleDto } from '../../shared/types.js';
 import { AppError, conflict, notFound } from '../lib/errors.js';
 import { COMMAND_JOBS, jobToDto, liveJobToDto, ofASite, seesCommands, viewerOf } from '../lib/dto.js';
 import { requireAccess } from '../plugins/auth.js';
@@ -121,6 +121,20 @@ export function registerJobRoutes(app: FastifyInstance, deps: AppDeps): void {
     };
   });
 
+  /** The job as its page shows it: with the jobs a cancel of it ends too, while there are any. */
+  const detailOf = (job: JobRow, viewer: ReturnType<typeof viewerOf>): JobDto => {
+    const dto = liveJobToDto(job, deps.worker.cancelRequested(job.id), viewer);
+    if (job.status !== 'queued' && job.status !== 'running') return dto;
+    const together = deps.worker.cancelsWith(job.id);
+    const { note, closed } = job.status === 'running' ? deps.worker.cancelInfo(job.id) : { note: null, closed: null };
+    return {
+      ...dto,
+      ...(together.length > 0 ? { cancelsWith: together.map(({ id, siteSlug }) => ({ id, siteSlug })) } : {}),
+      ...(note ? { cancelNote: note } : {}),
+      ...(closed ? { cancelClosed: closed } : {}),
+    };
+  };
+
   r.get('/api/jobs/:id', { schema: { params: idParams, querystring: jobDetailQuery } }, async (req) => {
     const job = deps.db.select().from(jobs).where(eq(jobs.id, req.params.id)).get();
     if (!job) throw notFound(`Job #${req.params.id} not found`);
@@ -129,7 +143,7 @@ export function registerJobRoutes(app: FastifyInstance, deps: AppDeps): void {
     // the password - so only a caller who could have run it may read it.
     if (COMMAND_JOBS.has(job.type) && !seesCommands(viewer)) {
       return {
-        job: liveJobToDto(job, deps.worker.cancelRequested(job.id), viewer),
+        job: detailOf(job, viewer),
         logs: [],
         lastSeq: req.query.logAfter,
         logsWithheld: true,
@@ -152,7 +166,7 @@ export function registerJobRoutes(app: FastifyInstance, deps: AppDeps): void {
         message: shown || l.withoutOutput === null ? l.message : l.withoutOutput,
       }));
     const lastSeq = logs.length > 0 ? logs[logs.length - 1]!.seq : req.query.logAfter;
-    return { job: liveJobToDto(job, deps.worker.cancelRequested(job.id), viewer), logs, lastSeq };
+    return { job: detailOf(job, viewer), logs, lastSeq };
   });
 
   r.post('/api/jobs/:id/cancel', { schema: { params: idParams } }, async (req) => {
@@ -180,7 +194,9 @@ export function registerJobRoutes(app: FastifyInstance, deps: AppDeps): void {
         { cancelRequested: true },
       );
     }
-    throw conflict(`Job is ${job.status} and cannot be canceled`);
+    // Running, but past the point where it could stop: what the job says of it.
+    const closed = job.status === 'running' ? deps.worker.cancelInfo(job.id).closed : null;
+    throw conflict(closed ?? `Job is ${job.status} and cannot be canceled`);
   });
 }
 

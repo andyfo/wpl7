@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { backups, jobLogs, jobs, sites } from '../../src/db/schema.js';
+import { backups, jobLogs, jobs, settings, sites } from '../../src/db/schema.js';
 import { JobContext } from '../../src/jobs/context.js';
 import { makeWorld, waitFor } from '../helpers.js';
 
@@ -172,6 +172,27 @@ describe('JobWorker', () => {
     expect(payload(cut)).toEqual({ siteId: 1, args: ['user', 'update', '1', '--prompt=user_pass'], timeoutMin: 10 });
     // A job still to run needs what it was given.
     expect(payload(waiting).auth).toEqual(auth);
+  });
+});
+
+describe('the first start on a database restored from a snapshot', () => {
+  it('cancels every job queued in it, as Cancel would, and runs none of them', async () => {
+    const w = await makeWorld();
+    const a = w.worker.enqueue('demo', { steps: 1 });
+    const b = w.worker.enqueue('demo', { steps: 1 });
+    w.db.insert(settings).values({ key: 'panel.restoredFromSnapshot', value: JSON.stringify({ ts: '20261204-030000' }), updatedAt: 0 }).run();
+    w.worker.reconcileOnBoot();
+    for (const id of [a.id, b.id]) {
+      expect(w.db.select().from(jobs).where(eq(jobs.id, id)).get()).toMatchObject({
+        status: 'canceled',
+        error: "Not run: queued in the snapshot 20261204-030000, which the panel's database was restored from.",
+      });
+    }
+    expect(w.db.select().from(settings).where(eq(settings.key, 'panel.restoredFromSnapshot')).get()).toBeUndefined();
+    // Only that first start: a job queued since runs.
+    const later = w.worker.enqueue('demo', { steps: 1 });
+    w.worker.reconcileOnBoot();
+    expect(w.db.select().from(jobs).where(eq(jobs.id, later.id)).get()!.status).toBe('queued');
   });
 });
 

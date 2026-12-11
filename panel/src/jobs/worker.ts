@@ -2,7 +2,8 @@
 import { EventEmitter } from 'node:events';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Db } from '../db/index.js';
-import { backups, jobs, servers, sites, type JobRow } from '../db/schema.js';
+import { backups, jobs, servers, settings, sites, type JobRow } from '../db/schema.js';
+import { RESTORED_FROM_SNAPSHOT } from '../db/restored.js';
 import type { JobType } from '../../shared/schemas.js';
 import { jobConflict } from '../lib/errors.js';
 import { JobCanceledError } from '../lib/errors.js';
@@ -172,8 +173,9 @@ export class JobWorker {
    * Hold a site for a change made outside the queue - a Web FTP save, move or delete - until
    * the returned function is called. Refused (job_conflict) while the site has a queued or
    * running job whose type `beside` does not name; and while the hold lasts, no job for the
-   * site starts. One queued meanwhile waits for the change rather than running beside it: a
-   * restore would otherwise replace the folder under a save that then reports success.
+   * site starts, nor one that changes it besides its own (RegistryEntry.alsoSites). One queued
+   * meanwhile waits for the change rather than running beside it: a restore would otherwise
+   * replace the folder under a save that then reports success.
    * Synchronous, like enqueue() and claimNext(), so nothing can come between the check and
    * the hold. A change that may outlast MAX_SITE_HOLD_MS renews the hold while it runs.
    */
@@ -218,6 +220,36 @@ export class JobWorker {
       else this.siteHolds.delete(siteId);
     }
     return held;
+  }
+
+  /**
+   * Queued jobs that change one of these held sites besides their own (RegistryEntry.alsoSites), such
+   * as a recovery that brings sites back together: they wait for the hold as a job of that site does.
+   * No hold can start on such a site once the job is queued, since the site has a job of its own then
+   * (services/recovery.ts queues one for each): holds that came first are the ones to wait for.
+   */
+  private changingHeld(held: number[]): number[] {
+    const registry = getRegistry();
+    const types = (Object.keys(registry) as JobType[]).filter((type) => registry[type]?.alsoSites);
+    if (types.length === 0) return [];
+    const heldIds = new Set(held);
+    return this.db
+      .select({ id: jobs.id, type: jobs.type, payload: jobs.payload })
+      .from(jobs)
+      .where(and(eq(jobs.status, 'queued'), inArray(jobs.type, types)))
+      .all()
+      .filter((job) => {
+        const entry = registry[job.type as JobType]!;
+        let payload: unknown;
+        try {
+          payload = JSON.parse(job.payload);
+        } catch {
+          return false; // it fails as it starts
+        }
+        const parsed = entry.payloadSchema.safeParse(payload);
+        return parsed.success && entry.alsoSites!(parsed.data).some((id) => heldIds.has(id));
+      })
+      .map((job) => job.id);
   }
 
   /**
@@ -304,9 +336,18 @@ export class JobWorker {
     }
   }
 
-  /** A running job that was asked to stop and has not reached its next checkpoint yet. */
+  /**
+   * A running job that was asked to stop and has not reached its next checkpoint yet. One that
+   * another job runs as part of its own (RegistryEntry.runBy) stops with it: asked when that one was.
+   */
   cancelRequested(jobId: number): boolean {
-    return this.running.get(jobId)?.ctx.cancelRequested === true;
+    const own = this.running.get(jobId);
+    if (own) return own.ctx.cancelRequested;
+    if (this.running.size === 0 && this.zombieLanes.size === 0) return false;
+    const runner = this.runnerOf(jobId);
+    if (runner === null) return false;
+    // One still unwinding past its deadline was asked to stop then.
+    return this.running.get(runner)?.ctx.cancelRequested ?? true;
   }
 
   /**
@@ -316,32 +357,134 @@ export class JobWorker {
    * that queued it may already have reserved state (a `provisioning` site row, a
    * `provisioning` server row). Registry entries undo that via `onQueuedCancel`, in the same
    * transaction as the status flip.
+   *
+   * Jobs that run together (RegistryEntry.runBy) are canceled together: one that a running job runs
+   * as part of its own is that job's to stop, and its site stays that job's until it has; while none
+   * of them has started, every one of them is canceled at once (cancelsWith).
    */
   cancel(jobId: number): 'canceled' | 'requested' | 'not_cancelable' {
+    const runner = this.runnerOf(jobId);
+    if (runner !== null) {
+      // One timed out and still unwinding was asked to stop then. One past the point where it could
+      // stop is refused (JobContext.closeCancel).
+      const entry = this.running.get(runner);
+      if (entry?.ctx.cancelClosed) return 'not_cancelable';
+      if (entry) entry.ctx.cancelRequested = true;
+      return 'requested';
+    }
+    const others: number[] = [];
     const canceled = this.db.transaction(() => {
-      const updated = this.db
-        .update(jobs)
-        .set({ status: 'canceled', finishedAt: Date.now() })
-        .where(and(eq(jobs.id, jobId), eq(jobs.status, 'queued')))
-        .returning({ id: jobs.id, type: jobs.type, payload: jobs.payload })
-        .all();
-      const job = updated[0];
-      if (!job) return false;
-      const entry = getRegistry()[job.type as JobType];
-      if (entry?.onQueuedCancel) {
-        const parsed = entry.payloadSchema.safeParse(JSON.parse(job.payload));
-        if (parsed.success) entry.onQueuedCancel(parsed.data, this.services);
-      }
-      this.forgetSecrets(job);
+      if (!this.cancelQueued(jobId)) return false;
+      for (const other of this.cancelsWith(jobId)) if (this.cancelQueued(other.id)) others.push(other.id);
       return true;
     });
-    if (canceled) return 'canceled';
+    if (canceled) {
+      for (const id of others) new JobContext(id, {}, this.db).warn(`Canceled with job #${jobId}, which it runs together with.`);
+      return 'canceled';
+    }
     const entry = this.running.get(jobId);
     if (entry) {
+      if (entry.ctx.cancelClosed) return 'not_cancelable';
       entry.ctx.cancelRequested = true;
       return 'requested';
     }
-    return 'not_cancelable';
+    return this.endLeftBehind(jobId) ? 'canceled' : 'not_cancelable';
+  }
+
+  /**
+   * What a cancel of this running job does now, and why it would do nothing once it is past that point
+   * (JobContext): the job's own, or for one that another job runs as part of its own, that job's.
+   */
+  cancelInfo(jobId: number): { note: string | null; closed: string | null } {
+    let ctx = this.running.get(jobId)?.ctx;
+    if (!ctx && this.running.size > 0) {
+      const runner = this.runnerOf(jobId);
+      ctx = runner === null ? undefined : this.running.get(runner)?.ctx;
+    }
+    return { note: ctx?.cancelNote ?? null, closed: ctx?.cancelClosed ?? null };
+  }
+
+  /**
+   * A job that another runs as part of its own (RegistryEntry.runBy), whose row still says running
+   * when neither runs any more - left behind - would keep its site busy until the panel restarts. A
+   * cancel ends it: whether it did.
+   */
+  private endLeftBehind(jobId: number): boolean {
+    const job = this.db.select({ type: jobs.type, status: jobs.status }).from(jobs).where(eq(jobs.id, jobId)).get();
+    if (!job || job.status !== 'running' || !getRegistry()[job.type as JobType]?.runBy) return false;
+    if (this.running.has(jobId) || this.zombieLanes.has(jobId)) return false;
+    const ended = this.db
+      .update(jobs)
+      .set({ status: 'canceled', finishedAt: Date.now() })
+      .where(and(eq(jobs.id, jobId), eq(jobs.status, 'running')))
+      .run().changes;
+    if (ended > 0) new JobContext(jobId, {}, this.db).warn('Canceled: nothing ran it any more.');
+    return ended > 0;
+  }
+
+  /** queued -> canceled for one job, with what its request reserved undone: whether it was queued. */
+  private cancelQueued(jobId: number): boolean {
+    const job = this.db
+      .update(jobs)
+      .set({ status: 'canceled', finishedAt: Date.now() })
+      .where(and(eq(jobs.id, jobId), eq(jobs.status, 'queued')))
+      .returning({ id: jobs.id, type: jobs.type, payload: jobs.payload })
+      .get();
+    if (!job) return false;
+    const entry = getRegistry()[job.type as JobType];
+    if (entry?.onQueuedCancel) {
+      const parsed = entry.payloadSchema.safeParse(JSON.parse(job.payload));
+      if (parsed.success) entry.onQueuedCancel(parsed.data, this.services);
+    }
+    this.forgetSecrets(job);
+    return true;
+  }
+
+  /**
+   * The other unfinished jobs that run together with this one (RegistryEntry.runBy): the job that runs
+   * the others as part of its own, first, and those. A cancel of one is a cancel of all of them. None
+   * for a job that runs alone.
+   */
+  cancelsWith(jobId: number): { id: number; siteSlug: string | null; status: string }[] {
+    const job = this.db.select({ type: jobs.type, payload: jobs.payload }).from(jobs).where(eq(jobs.id, jobId)).get();
+    const entry = job ? getRegistry()[job.type as JobType] : undefined;
+    if (!job || !entry?.runBy) return [];
+    const runBy = entry.runBy;
+    const runnerOf = (payload: string): number | null => {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(payload);
+      } catch {
+        return null;
+      }
+      const ok = entry.payloadSchema.safeParse(parsed);
+      return ok.success ? runBy(ok.data) : null;
+    };
+    const lead = runnerOf(job.payload) ?? jobId;
+    return this.db
+      .select({ id: jobs.id, payload: jobs.payload, siteSlug: jobs.siteSlug, status: jobs.status })
+      .from(jobs)
+      .where(and(eq(jobs.type, job.type), inArray(jobs.status, ['queued', 'running'])))
+      .orderBy(jobs.id)
+      .all()
+      .filter((row) => row.id !== jobId && (row.id === lead || runnerOf(row.payload) === lead))
+      .map(({ id, siteSlug, status }) => ({ id, siteSlug, status }));
+  }
+
+  /** The job, running or still unwinding, that runs this unfinished one as part of its own (RegistryEntry.runBy). */
+  private runnerOf(jobId: number): number | null {
+    const job = this.db.select({ type: jobs.type, payload: jobs.payload, status: jobs.status }).from(jobs).where(eq(jobs.id, jobId)).get();
+    const entry = job ? getRegistry()[job.type as JobType] : undefined;
+    if (!job || (job.status !== 'queued' && job.status !== 'running') || !entry?.runBy) return null;
+    let payload: unknown;
+    try {
+      payload = JSON.parse(job.payload);
+    } catch {
+      return null;
+    }
+    const parsed = entry.payloadSchema.safeParse(payload);
+    const runner = parsed.success ? entry.runBy(parsed.data) : null;
+    return runner !== null && runner !== jobId && (this.running.has(runner) || this.zombieLanes.has(runner)) ? runner : null;
   }
 
   /**
@@ -364,6 +507,7 @@ export class JobWorker {
         );
       }
     }
+    this.retireRestoredQueue();
     const orphaned = this.db
       .update(sites)
       .set({ status: 'error', updatedAt: Date.now() })
@@ -384,6 +528,33 @@ export class JobWorker {
       .all();
     for (const backup of halfWritten) {
       this.services.log.warn(`Backup #${backup.id} of "${backup.siteSlug}" was being written at shutdown; marked failed`);
+    }
+  }
+
+  /**
+   * The first start on a database restored from a snapshot (db/restored.ts): every job queued in it
+   * is canceled as Cancel does it, what its request reserved undone, rather than run a second time.
+   */
+  private retireRestoredQueue(): void {
+    const mark = this.db.select().from(settings).where(eq(settings.key, RESTORED_FROM_SNAPSHOT)).get();
+    if (!mark) return;
+    let snapshot = 'a snapshot';
+    try {
+      const ts = (JSON.parse(mark.value) as { ts?: unknown }).ts;
+      if (typeof ts === 'string') snapshot = `the snapshot ${ts}`;
+    } catch {
+      // the value only names the snapshot in the log
+    }
+    const queued = this.db.select({ id: jobs.id }).from(jobs).where(eq(jobs.status, 'queued')).all();
+    let canceled = 0;
+    for (const { id } of queued) {
+      if (this.cancel(id) !== 'canceled') continue;
+      this.db.update(jobs).set({ error: `Not run: queued in ${snapshot}, which the panel's database was restored from.` }).where(eq(jobs.id, id)).run();
+      canceled++;
+    }
+    this.db.delete(settings).where(eq(settings.key, RESTORED_FROM_SNAPSHOT)).run();
+    if (canceled > 0) {
+      this.services.log.warn(`The panel's database was restored from ${snapshot}: ${canceled} job(s) queued in it were canceled, not run.`);
     }
   }
 
@@ -424,7 +595,8 @@ export class JobWorker {
    *
    * Lanes held by a timed-out-but-still-unwinding handler live in `zombieLanes` (their
    * rows no longer say 'running'), so they are excluded here as an extra SQL predicate.
-   * So are the jobs of sites with a change under way outside the queue (holdSite).
+   * So are the jobs of sites with a change under way outside the queue (holdSite), and the jobs that
+   * change such a site besides their own (changingHeld).
    */
   private claimNext(maintenance = false): JobRow | null {
     const zombies = [...this.zombieLanes.values()];
@@ -457,6 +629,11 @@ export class JobWorker {
     if (held.length > 0) {
       extra += ` AND (j.site_id IS NULL OR j.site_id NOT IN (${held.map(() => '?').join(',')}))`;
       params.push(...held);
+      const alsoHeld = this.changingHeld(held);
+      if (alsoHeld.length > 0) {
+        extra += ` AND j.id NOT IN (${alsoHeld.map(() => '?').join(',')})`;
+        params.push(...alsoHeld);
+      }
     }
 
     const claimed = this.db.$client

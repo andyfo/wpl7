@@ -67,6 +67,7 @@ import { HostShell, type HostExecFn, type HostRunResult } from '../src/servers/h
 import { GeoIpService } from '../src/services/geoip.js';
 import { SettingsService } from '../src/services/settings.js';
 import { seed } from '../src/db/seed.js';
+import { queueHandovers } from '../src/jobs/handlers/recover.js';
 import { JobWorker } from '../src/jobs/worker.js';
 import { Schedulers } from '../src/jobs/schedulers.js';
 import { SystemInfoService } from '../src/servers/systemInfo.js';
@@ -649,6 +650,7 @@ export class FakeDocker implements DockerPort {
     // Before `ephemeral`, which tests set to answer the transfers and the checks.
     if (/\bexec rclone lsf\b/.test(opts.cmd.join(' '))) return this.rcloneListing(opts);
     if (/\bexec rclone hashsum\b/.test(opts.cmd.join(' '))) return this.rcloneHashsum(opts);
+    if (/\bexec rclone cat\b/.test(opts.cmd.join(' '))) return this.rcloneCat(opts);
     if (this.ephemeral) return this.ephemeral(opts);
     if (opts.labels?.['wpl7.migration']) return this.migrationResult;
     return this.execQueue.shift() ?? this.execDefault;
@@ -663,6 +665,11 @@ export class FakeDocker implements DockerPort {
    * file listed there and matching, unless a test says otherwise. Whether the copy has a manifest.json
    * and a sha256sums at all is the listing's to say.
    */
+  /**
+   * What reading one file at an offsite destination answers (OffsiteService.settleFromDestination):
+   * nothing there, unless a test says otherwise.
+   */
+  rcloneCat: (opts: EphemeralOpts) => RunResult = () => ({ stdout: '', stderr: 'ERROR : error reading source: object not found', exitCode: 3 });
   rcloneHashsum: (opts: EphemeralOpts) => RunResult = () => ({
     stdout: '= db.sql.gz\n= files.tar.gz\n',
     stderr: 'NOTICE: S3 bucket b: 0 differences found\nNOTICE: S3 bucket b: 2 matching files',
@@ -1127,6 +1134,12 @@ export class FakeDbAdmin implements DbAdminPort {
       tables: this.sizes.get(name)?.tables ?? 0,
       bytes: this.sizes.get(name)?.bytes ?? 0,
     }));
+  }
+  /** Who each database was granted to by grantDb, as a recovery hands a remade user its databases back. */
+  grants: { dbName: string; dbUser: string }[] = [];
+  async grantDb(dbName: string, dbUser: string): Promise<void> {
+    this.record('grantDb', [dbName, dbUser]);
+    this.grants.push({ dbName, dbUser });
   }
   async createExtraDb(dbName: string, dbUser: string): Promise<void> {
     this.record('createExtraDb', [dbName, dbUser]);
@@ -1957,8 +1970,13 @@ export async function makeWorld(
     probed: (site, reading) => core.alerts.probed(site, reading),
     certificate: (site, expiresAt) => core.alerts.certificate(site, expiresAt),
     diskChecked: (server, stats) => core.alerts.diskChecked(server, stats),
+    serverChecked: (server, answered, error) => core.alerts.serverChecked(server, answered, error),
   });
   const worker = new JobWorker(db, core);
+  // As index.ts wires it: a recovered site's old server that answers again gets its handover.
+  servers.onReachableAgain = (serverId) => {
+    queueHandovers(core, serverId);
+  };
   offsite.attachWorker(worker);
   importsService.attachWorker(worker);
   connections.attachWorker(worker);

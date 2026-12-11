@@ -7,6 +7,7 @@ import { ApiActivityService } from './apiActivity.js';
 import { countsForBackup } from './backupPolicy.js';
 import { cleanDocker } from './dockerCleanup.js';
 import { pruneOAuth } from './oauth.js';
+import { queueDueHandovers } from '../jobs/handlers/recover.js';
 import type { CoreServices } from './index.js';
 import type { MoveHostCheckDto } from '../../shared/types.js';
 
@@ -38,6 +39,22 @@ export async function runHousekeeping(
   resolvers: HousekeepingResolvers = {},
 ): Promise<Record<string, number>> {
   const result: Record<string, number> = {};
+
+  // First, so retention below reads each backup as it is on disk: a reinstalled server, or a
+  // panel database restored onto a new machine, lists backups whose files went with the old disk.
+  result.backupFilesGone = 0;
+  for (const server of s.servers.listRows()) {
+    if (server.status === 'unreachable') continue;
+    try {
+      const checked = await s.backup.checkFiles(server.id);
+      result.backupFilesGone += checked.gone;
+      if (checked.gone > 0) log.warn(`Backups on "${server.name}": ${checked.gone} no longer have their files there`);
+      if (checked.back > 0) log.info(`Backups on "${server.name}": ${checked.back} have their files there again`);
+    } catch (err) {
+      log.warn(`Backups on "${server.name}" not checked: ${errorText(err)}`);
+    }
+  }
+  checkCanceled();
 
   // Each site's own counts, or Settings'. None kept on the server (0): what cannot leave it is kept
   // as its copies would be, by the remote count.
@@ -116,6 +133,10 @@ export async function runHousekeeping(
   });
   checkCanceled();
 
+  // A recovered site's old server that answers again and was not handed over yet (the server
+  // check that saw it come back queues it too; this catches one that was missed).
+  result.handoversQueued = await queueDueHandovers(s);
+  if (result.handoversQueued > 0) log.info(`Recovered sites: stopping ${result.handoversQueued} old copies on servers that answer again`);
   result.movesFinalized = await autoFinalizeMoves(s, s.worker, log, resolvers);
   checkCanceled();
 
@@ -235,9 +256,13 @@ export async function runHousekeeping(
   return result;
 }
 
-/** When a move's old copy may go: a day after the cutover, as resolvers can hand out the old address until then. */
+/**
+ * When a move's old copy may go: a day after the cutover, as resolvers can hand out the old address
+ * until then. For a recovered site, a day after its old server answered again and stopped that copy
+ * (jobs/handlers/recover.ts handover): until then it may still have been serving.
+ */
 export function moveCleanupDueAt(cleanup: MoveCleanupRow): number {
-  return cleanup.createdAt + 24 * 3600_000;
+  return (cleanup.handedOverAt ?? cleanup.createdAt) + 24 * 3600_000;
 }
 
 /** What the daily check of a moved site found. */
@@ -271,12 +296,14 @@ export async function checkMove(cleanup: MoveCleanupRow, resolvers: Housekeeping
     }),
   );
   const dueAt = moveCleanupDueAt(cleanup);
-  return { hosts, dueAt, ready: Date.now() >= dueAt && hosts.every((h) => h.ok) };
+  // A recovered site's old copy that is not stopped yet never goes this way (the handover first).
+  return { hosts, dueAt, ready: cleanup.handover !== 'pending' && Date.now() >= dueAt && hosts.every((h) => h.ok) };
 }
 
 /**
  * Tear down the parked source copy of moved sites once every hostname resolves ONLY to
- * the target IP and the move is at least 24h old (resolver caches). Returns how many
+ * the target IP and the move is at least 24h old (resolver caches) - or, for a recovered
+ * site, 24h since its old server answered again and handed over. Returns how many
  * finalize jobs it queued.
  */
 export async function autoFinalizeMoves(
@@ -288,6 +315,9 @@ export async function autoFinalizeMoves(
   const pending = s.db.select().from(moveCleanups).where(eq(moveCleanups.status, 'pending')).all();
   let queued = 0;
   for (const cleanup of pending) {
+    // A recovered site's old server has not answered since: its copy there is not even stopped
+    // yet (jobs/handlers/recover.ts). Once it is, the day counts from then (moveCleanupDueAt).
+    if (cleanup.handover === 'pending') continue;
     if (Date.now() < moveCleanupDueAt(cleanup)) continue;
     // move_cleanups deliberately has no FK on source_server_id. Registering a job for a
     // server row that is gone would just fail every night, so say so once per run and

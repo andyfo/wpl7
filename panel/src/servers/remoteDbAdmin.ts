@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { Readable, type Writable } from 'node:stream';
 import type { ExecPort } from '../lib/exec.js';
 import {
+  ExtraDbLeftError,
   INVENTORY_SQL,
   assertDbIdentifier,
   DUMP_ARGS,
@@ -172,6 +173,12 @@ export class RemoteDbAdminService implements DbAdminPort {
     return parseInventory(await this.sqlOutput(`${INVENTORY_SQL};\n`));
   }
 
+  async grantDb(dbName: string, dbUser: string): Promise<void> {
+    assertDbIdentifier(dbName);
+    assertDbIdentifier(dbUser);
+    await this.sql([`GRANT ALL PRIVILEGES ON \`${grantPattern(dbName)}\`.* TO '${dbUser}'@'%';`, `FLUSH PRIVILEGES;`].join('\n'));
+  }
+
   async createExtraDb(dbName: string, dbUser: string): Promise<void> {
     assertDbIdentifier(dbName);
     assertDbIdentifier(dbUser);
@@ -187,8 +194,13 @@ export class RemoteDbAdminService implements DbAdminPort {
       );
     } catch (err) {
       // Made here, so undone here: a caller that gets the error owns nothing on the server, and
-      // never drops a database of that name that was there before.
-      await this.sql(`DROP DATABASE IF EXISTS \`${dbName}\`;`).catch(() => undefined);
+      // never drops a database of that name that was there before. One this can't undo, the
+      // caller is told of (ExtraDbLeftError).
+      const dropped = await this.sql(`DROP DATABASE IF EXISTS \`${dbName}\`;`).then(
+        () => true,
+        () => false,
+      );
+      if (!dropped) throw new ExtraDbLeftError(dbName, err);
       throw err;
     }
   }

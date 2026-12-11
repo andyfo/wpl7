@@ -73,7 +73,14 @@ export function JobDetail() {
 
   const stopping = job.status === 'running' && (job.cancelRequested || stopRequested);
   const cancelable = (job.status === 'queued' || job.status === 'running') && !stopping;
+  // Jobs that run together, as the sites of one recovery do, are canceled together: that is asked first.
+  const together = job.cancelsWith ?? [];
+  // What a cancel does now, in the job's own words when it says more than every job does.
+  const onCancel = job.cancelNote ?? 'It stops at the next safe step; what it already did is not rolled back.';
+  const closed = job.cancelClosed ?? null;
   const readOnly = meta.data?.maintenance ? 'The panel is read-only while it updates' : undefined;
+  // A confirmation left open while the job passes the point where it could stop, or ends, says why it does nothing now.
+  const notNow = readOnly ?? closed ?? (job.status === 'queued' || job.status === 'running' ? undefined : 'It has ended.');
   const firstError = firstErrorSeq(logs);
   const info = jobInfo(job.type);
   const scheduleName = (sid: number) => (schedules.data ?? []).find((s) => s.id === sid)?.name ?? null;
@@ -118,14 +125,17 @@ export function JobDetail() {
             </p>
           </div>
           {cancelable && (
-            <Button
-              variant="secondary"
-              disabled={cancelBusy || !!readOnly}
-              title={readOnly}
-              onClick={() => (job.status === 'queued' ? cancelQueued() : setConfirmCancel(true))}
-            >
-              {cancelBusy ? 'Canceling…' : 'Cancel job'}
-            </Button>
+            <div className="flex flex-col items-end gap-1">
+              <Button
+                variant="secondary"
+                disabled={cancelBusy || !!readOnly || !!closed}
+                title={readOnly ?? closed ?? undefined}
+                onClick={() => (job.status === 'queued' && together.length === 0 ? cancelQueued() : setConfirmCancel(true))}
+              >
+                {cancelBusy ? 'Canceling…' : 'Cancel job'}
+              </Button>
+              {closed && <p className="max-w-xs text-right text-xs text-neutral-500">{closed}</p>}
+            </div>
           )}
         </div>
       </div>
@@ -135,8 +145,7 @@ export function JobDetail() {
         <div className="flex items-center gap-2 rounded-lg border border-neutral-200 bg-neutral-50 px-4 py-3 text-sm text-neutral-700">
           <Spinner />
           <span>
-            <b>Stopping…</b> Cancellation requested. The job stops at its next safe step; what it already did is not
-            rolled back.
+            <b>Stopping…</b> Cancellation requested. {onCancel}
           </span>
         </div>
       )}
@@ -177,6 +186,11 @@ export function JobDetail() {
                   <Link to={`/servers/${job.serverId}`} className="hover:underline">
                     {serverName(job.serverId)}
                   </Link>
+                </Detail>
+              )}
+              {together.length > 0 && (
+                <Detail label="Runs together with">
+                  <JobLinks jobs={together} />
                 </Detail>
               )}
               <Detail label="Triggered by">
@@ -239,19 +253,41 @@ export function JobDetail() {
       {confirmCancel && (
         <ActionDialog
           title={`Cancel “${jobLabel(job.type)}”`}
-          submitLabel="Cancel the job"
+          submitLabel={together.length === 0 ? 'Cancel the job' : together.length === 1 ? 'Cancel both' : 'Cancel them all'}
           danger
-          disabled={!!readOnly}
-          disabledReason={readOnly}
+          disabled={!!notNow}
+          disabledReason={notNow}
           onClose={() => setConfirmCancel(false)}
           onSubmit={cancel}
         >
+          {together.length > 0 && (
+            <p className="text-neutral-700">
+              It runs together with <JobLinks jobs={together} />: canceling it cancels {together.length === 1 ? 'that one' : 'them'} too.
+            </p>
+          )}
           <p className="text-neutral-700">
-            It is running. It stops at the next safe step; what it already did is not rolled back.
+            {notNow ?? (job.status === 'running' ? `It is running. ${onCancel}` : 'None of them has started.')}
           </p>
         </ActionDialog>
       )}
     </div>
+  );
+}
+
+/** Other jobs, each a link to its page: `job #13 (cafe)`. */
+function JobLinks({ jobs }: { jobs: { id: number; siteSlug: string | null }[] }) {
+  return (
+    <>
+      {jobs.map((other, i) => (
+        <span key={other.id}>
+          {i > 0 && (i === jobs.length - 1 ? ' and ' : ', ')}
+          <Link to={`/jobs/${other.id}`} className="font-medium hover:underline">
+            job #{other.id}
+            {other.siteSlug ? ` (${other.siteSlug})` : ''}
+          </Link>
+        </span>
+      ))}
+    </>
   );
 }
 

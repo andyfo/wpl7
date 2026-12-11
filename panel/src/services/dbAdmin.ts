@@ -20,6 +20,22 @@ export interface DbInventoryRow {
 }
 
 /** MariaDB admin operations, always executed ON the server that owns the database. */
+/**
+ * createExtraDb made the database, failed before it was the site's, and could not drop it again: it
+ * is still there, and the caller's to remove (restoreSiteOnServer arms that with the rest of its
+ * undoing). Any other error from createExtraDb means nothing of it is left: it was not made, or it
+ * was dropped again. Carries the first error's message.
+ */
+export class ExtraDbLeftError extends Error {
+  constructor(
+    readonly dbName: string,
+    cause: unknown,
+  ) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'ExtraDbLeftError';
+  }
+}
+
 export interface DbAdminPort {
   createSiteDb(dbName: string, dbUser: string, dbPassword: string): Promise<void>;
   dropSiteDb(dbName: string, dbUser: string): Promise<void>;
@@ -44,9 +60,15 @@ export interface DbAdminPort {
   inventory(): Promise<DbInventoryRow[]>;
   /**
    * Create another database of a site and grant it to the site's own user. Fails when the name
-   * is taken, like createSiteDb: a stray database must surface, not be adopted.
+   * is taken, like createSiteDb: a stray database must surface, not be adopted. A failure after the
+   * database was made drops it again; ExtraDbLeftError when that fails too.
    */
   createExtraDb(dbName: string, dbUser: string): Promise<void>;
+  /**
+   * Grant a database that is there already to a site's own user: a user made again (a recovery
+   * onto the site's own server) has lost the grants it had on the site's other databases.
+   */
+  grantDb(dbName: string, dbUser: string): Promise<void>;
   /** Drop a database; one already gone is fine. Quoted, so any name a server can hold is taken. */
   dropDb(dbName: string): Promise<void>;
   /** Drop a user (at any host it has); one already gone is fine. */
@@ -319,10 +341,27 @@ export class DbAdminService implements DbAdminPort {
         await conn.query('FLUSH PRIVILEGES');
       } catch (err) {
         // Made here, so undone here: a caller that gets the error owns nothing on the server, and
-        // never drops a database of that name that was there before.
-        await conn.query(`DROP DATABASE IF EXISTS \`${dbName}\``).catch(() => undefined);
+        // never drops a database of that name that was there before. One this can't undo, the
+        // caller is told of (ExtraDbLeftError).
+        const dropped = await conn.query(`DROP DATABASE IF EXISTS \`${dbName}\``).then(
+          () => true,
+          () => false,
+        );
+        if (!dropped) throw new ExtraDbLeftError(dbName, err);
         throw err;
       }
+    } finally {
+      conn.release();
+    }
+  }
+
+  async grantDb(dbName: string, dbUser: string): Promise<void> {
+    assertDbIdentifier(dbName);
+    assertDbIdentifier(dbUser);
+    const conn = await this.pool.getConnection();
+    try {
+      await conn.query(`GRANT ALL PRIVILEGES ON \`${grantPattern(dbName)}\`.* TO '${dbUser}'@'%'`);
+      await conn.query('FLUSH PRIVILEGES');
     } finally {
       conn.release();
     }
