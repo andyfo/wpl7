@@ -2644,7 +2644,7 @@ if (strpos($_SERVER['REQUEST_URI'] ?? '', '/t/login-late/') === 0) add_action('t
       expect(page.body).not.toMatch(/Performance optimized/i);
     });
 
-    it('Redis off leaves the site working, on the plugin’s own graceful path, and it comes back', async () => {
+    it('Redis off leaves the site working: its drop-in stands aside, and it comes back', async () => {
       await redisTo(false);
       expect((await inSite(['test', '-e', REDIS_SOCKET_IN_CONTAINER])).status).not.toBe(0);
       await clearCache();
@@ -2652,10 +2652,15 @@ if (strpos($_SERVER['REQUEST_URI'] ?? '', '/t/login-late/') === 0) add_action('t
       expect(page.status).toBe(200);
       expect(page.body).toContain('</html>');
       expect(await wp('option', 'get', 'blogname')).toContain('Engine test');
-      // `wp redis status` alone refuses to be graceful: it fails, so the panel's job can't take it for connected.
-      const status = await dockerCli('exec', '-u', '33:33', '-e', 'HOME=/tmp', '-w', '/var/www/html', SITE, 'wp', 'redis', 'status');
-      expect(status.status).not.toBe(0);
-      expect(status.stderr).toContain('Error establishing a Redis connection');
+      // `wp redis status` says so, and never Connected, so the panel's job can't take it for connected.
+      const status = await wp('redis', 'status');
+      expect(status).toMatch(/^Status:\s*Disabled/m);
+      expect(status).not.toMatch(/Connected/);
+      // Gone with its socket file left behind, as a Redis that was killed leaves it.
+      await writeInSite(REDIS_SOCKET_IN_CONTAINER, '');
+      await clearCache();
+      expect((await ask('/t/page/stale-socket/')).status).toBe(200);
+      await shell(`rm -f ${REDIS_SOCKET_IN_CONTAINER}`);
 
       await redisTo(true);
       expect(await wp('redis', 'status')).toMatch(/^Status:\s*Connected$/m);

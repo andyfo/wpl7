@@ -9,7 +9,8 @@ import { PAGE_CACHE_DIR_IN_CONTAINER, REDIS_SOCKET_IN_CONTAINER } from './siteSt
  * otherwise show every request of the environment, and putting right two things PHP-FPM does with
  * a page's headers:
  *
- *   - the Redis Object Cache plugin's settings, whether the plugin is there or not;
+ *   - the Redis Object Cache plugin's settings, whether the plugin is there or not, and that its
+ *     drop-in stands aside while Redis does not answer (redisDownCheck);
  *   - whether a page may be stored and for how long, which nginx is told by `X-Accel-Expires`:
  *     nginx has no default time, so a response without that header is never stored;
  *   - when the page cache has to be emptied, because something visitors can see has changed.
@@ -62,19 +63,36 @@ const HEADER = [
 ];
 
 /**
- * Checked against the plugin's code, 3.0.0: a socket through phpredis; a Redis that is down must
- * not take the site with it; a change the panel can't see heals by itself within 4 hours; and no
- * banners or HTML comment, because the comment would be frozen into stored pages.
+ * Checked against the plugin's code, 3.1.1: a socket through phpredis; a change the panel can't see
+ * heals by itself within 4 hours; and no banners or HTML comment, because the comment would be
+ * frozen into stored pages. A Redis that is down is redisDownCheck's.
  */
 const REDIS_CONSTANTS: Record<string, string | number | boolean> = {
   WP_REDIS_SCHEME: 'unix',
   WP_REDIS_PATH: REDIS_SOCKET_IN_CONTAINER,
   WP_REDIS_CLIENT: 'phpredis',
-  WP_REDIS_GRACEFUL: true,
   WP_REDIS_MAXTTL: 14_400,
   WP_REDIS_DISABLE_BANNERS: true,
   WP_REDIS_DISABLE_COMMENT: true,
 };
+
+/**
+ * A Redis that is down must not take the site with it. The plugin's own way, `WP_REDIS_GRACEFUL`,
+ * is gone since 3.1.0: its drop-in shows an error page instead, to visitors and to WP-CLI alike, so
+ * even `wp redis disable` would fail. So when nothing answers on the socket - Redis switched off,
+ * stopped, or gone with a socket file left behind - `WP_REDIS_DISABLED` is set, before WordPress
+ * loads the drop-in. The drop-in then defines nothing, and WordPress keeps its own cache for the
+ * request, as it would with no drop-in. Its own Redis empties when it stops, so nothing stale is
+ * waiting when it comes back. A site that set the constant itself keeps its own.
+ */
+export const redisDownCheck = (socket: string): string[] => [
+  "if (!defined('WP_REDIS_DISABLED')) {",
+  `    $wpl7_redis = @stream_socket_client(${phpLiteral(`unix://${socket}`)}, $wpl7_errno, $wpl7_error, 0.5);`,
+  "    if ($wpl7_redis === false) define('WP_REDIS_DISABLED', true);",
+  '    else fclose($wpl7_redis);',
+  '    unset($wpl7_redis, $wpl7_errno, $wpl7_error);',
+  '}',
+];
 
 /**
  * PHP-FPM with `clear_env = no` copies the whole environment into every request's $_SERVER, which
@@ -708,7 +726,7 @@ wpl7_cache_request_start();
  * and the file has nothing else to do. The panel clears the cache when it is switched back on.
  */
 export function renderWpCachePhp(opts: WpCacheOptions): string {
-  const lines = [...HEADER, '', FORGET_ENVIRONMENT, '', FIX_HEADERS, '', ...redisConstants()];
+  const lines = [...HEADER, '', FORGET_ENVIRONMENT, '', FIX_HEADERS, '', ...redisConstants(), ...redisDownCheck(REDIS_SOCKET_IN_CONTAINER)];
   if (opts.pageCache) {
     const rules = usableCacheRules(opts.rules, opts.warn);
     const keep = rules.filter((r) => r.kind === 'keep');
