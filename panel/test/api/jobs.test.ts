@@ -204,6 +204,11 @@ describe('GET /api/jobs/types', () => {
     expect(items.find((t) => t.type === 'backup.create')).toMatchObject({ timeoutMs: 3_600_000, external: { timeoutMs: 43_200_000 } });
     expect(items.find((t) => t.type === 'backup.create')!.external).not.toHaveProperty('timeoutWithBackupMs');
     expect(items.find((t) => t.type === 'wp.pluginTask')!.external).toEqual({ timeoutMs: 600_000, timeoutWithBackupMs: 43_800_000 });
+    // Jobs a site hosted elsewhere never runs list no limits for one.
+    for (const type of ['database.import', 'app.deploy'] as const) {
+      expect(items.find((t) => t.type === type), type).toMatchObject({ timeoutWithBackupMs: expect.any(Number) });
+      expect(items.find((t) => t.type === type)!.external, type).toBeUndefined();
+    }
   });
 });
 

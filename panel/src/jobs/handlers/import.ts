@@ -520,8 +520,13 @@ export async function pullFiles(
               if (outcome === 'padded') {
                 const tries = (cursor.retried[entry.id] ?? 0) + 1;
                 cursor.retried[entry.id] = tries;
-                if (tries <= MAX_REREADS) cursor.retry.push(entry.id);
-                else cursor.skipped.changed.push(entry.p);
+                if (tries <= MAX_REREADS) {
+                  cursor.retry.push(entry.id);
+                  // Filled out with zeros, it has the size and the time the site listed. Until it is
+                  // read again it is an empty file instead: a backup that stops before then must not
+                  // leave a copy that the next one takes as whole (services/externalBackup.ts).
+                  await tar.addFile({ name, mode: safeMode(entry.md, false), mtime: 0 }, Buffer.alloc(0));
+                } else cursor.skipped.changed.push(entry.p);
               }
               if (outcome !== 'missing' && !rereading) cursor.filesDone++;
               batchBytes += entry.s;

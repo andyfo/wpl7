@@ -42,6 +42,11 @@ import { listedGone } from '../jobs/handlers/importRefresh.js';
  * stopped is not started over: the next run lists the site from then on, as it would from a good
  * listing, and copies only what the copy lacks or the site changed. A copy that does not say so
  * is emptied before the first backup, since nothing says how old its files are.
+ *
+ * Nor does a file the stopped run left unfinished look whole. One cut off by the end of tar's
+ * input keeps its short size and the time it was written: GNU tar, which unpacks on every server
+ * (Ubuntu, and the panel's Debian image), exits there before it sets the time. A big file filled
+ * out with zeros where a part did not come back is written empty until it is read again (pullFiles).
  */
 
 /** Removes, in the copy's folder (`$1`), the regular files the rest of its arguments name, and prints how many. */
@@ -351,10 +356,11 @@ export class ExternalBackupService {
 
   /**
    * When the site's copy was started empty (STARTED_FILE), or null when the copy does not say,
-   * or says it of another site.
+   * or says it of another site. A server that cannot be asked fails the run: taken for "does not
+   * say", it would empty a copy that hours of copying went into.
    */
   private async startedAt(h: ServerHandle, root: string, site: SiteRow): Promise<number | null> {
-    const text = await h.files.readOptional(path.join(root, STARTED_FILE)).catch(() => null);
+    const text = await h.files.readOptional(path.join(root, STARTED_FILE));
     if (text === null) return null;
     try {
       const stamp = JSON.parse(text) as Partial<StartedCopy>;

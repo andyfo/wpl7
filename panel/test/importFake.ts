@@ -107,6 +107,11 @@ export class FakeSourceSite {
   /** The current snapshot's `since`: files not changed from then on are listed as unchanged. */
   private since: number | null = null;
 
+  /** The `since` the last listing was started with, if any. */
+  get listedSince(): number | null {
+    return this.since;
+  }
+
   /** The plugin's REST namespace and query variable, and the header its answers carry. */
   protected readonly plugin: { name: string; marker: string };
 

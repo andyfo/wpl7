@@ -123,6 +123,8 @@ describe('backups of a site hosted elsewhere', () => {
     fake.writeFile('index.php', '<?php // changed after the first try');
     const { job, log, result } = await backupOnce(w);
     expect(job.status, log.join('\n')).toBe('succeeded');
+    // Listed from when the first try's listing began, five minutes early for clocks.
+    expect(fake.listedSince).toBe(started.listedAt - 300);
     expect(log).toContain('info: First backup, continued: files an earlier try copied are copied again only if they changed.');
     expect(log).toContain('info: Kept 1 file an earlier try copied.');
     expect(log.join('\n')).toMatch(/Files: 5 new or changed/);
@@ -148,7 +150,8 @@ describe('backups of a site hosted elsewhere', () => {
     fs.mkdirSync(path.dirname(stale), { recursive: true });
     fs.writeFileSync(stale, version.replace('7.1.2', '6.9.9'));
     fs.utimesSync(stale, 1_700_000_000, 1_700_000_000);
-    fs.writeFileSync(path.join(root, 'started.json'), JSON.stringify({ siteId: siteRow(w).id + 1, listedAt: 1_600_000_000 }));
+    // Taken at its word, it would keep every file not changed for the last five minutes.
+    fs.writeFileSync(path.join(root, 'started.json'), JSON.stringify({ siteId: siteRow(w).id + 1, listedAt: Math.floor(Date.now() / 1000) }));
     // The first try fails before it reaches version.php.
     fake.pageSize = 10;
     fake.failNext('files', 'ok', 403);
@@ -159,6 +162,25 @@ describe('backups of a site hosted elsewhere', () => {
     const { job, log } = await backupOnce(w);
     expect(job.status, log.join('\n')).toBe('succeeded');
     expect(fs.readFileSync(stale, 'utf8')).toBe(version);
+  });
+
+  it('does not take a big file that a stopped try filled out with zeros for whole', async () => {
+    // A big file is read in parts. A part that does not come back leaves zeros in its place, until
+    // the file is read again at the end. A try that stops before then must not leave a copy of the
+    // file with the size and the time the site lists.
+    const big = Buffer.alloc(65 * 1024 * 1024, Buffer.from(Array.from({ length: 251 }, (_, i) => i)));
+    const { w, fake } = await externalWorld({ real: true, fake: { files: { ...shopFiles(), 'a-big.bin': big }, maxBytes: 8 * 1024 * 1024 } });
+    const { wordpress: mirror } = w.core.externalBackups.mirrorOf({ slug: 'shop' });
+    // The first page: the eight folders, a-big.bin and index.php. Its second part, then the second page, fail.
+    fake.pageSize = 10;
+    fake.failNext('range', 'ok', 404);
+    fake.failNext('files', 'ok', 403);
+    expect((await backupOnce(w)).job.status).toBe('failed');
+    expect(fs.statSync(path.join(mirror, 'a-big.bin')).size).toBe(0);
+
+    const { job, log } = await backupOnce(w);
+    expect(job.status, log.join('\n')).toBe('succeeded');
+    expect(fs.readFileSync(path.join(mirror, 'a-big.bin')).equals(big)).toBe(true);
   });
 
   it('drops what a failed run pulled, once the site no longer has it', async () => {
