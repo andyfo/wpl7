@@ -43,10 +43,10 @@ for a reason; remove one once there is nothing left to watch.
 | [Docker: a signal counts as stopping a container by hand](#docker-a-signal-counts-as-stopping-a-container-by-hand) | Medium | 2026-12-01 08:48 UTC | Unchanged up to Docker 29.10.1: any signal still sets the flag. 29.10.1 fixes `docker-default` denying signals inside a container on Ubuntu hosts that stack its profile, which the reload from inside needs |
 | [Traefik: a router on web beside the HTTPS redirect](#traefik-a-router-on-web-beside-the-https-redirect) | High | 2026-12-08 19:13 UTC | 3.7.21 and 3.8.1 (2026-12-07) change nothing on redirections, router priorities or HTTP-01; on 3.7.21 the engine test passes (item 1, 7 of 7) |
 | [Docker: an image's labels on its container](#docker-an-images-labels-on-its-container) | High | 2026-12-08 19:13 UTC | No Engine release since 29.10.1; Traefik 3.7.21 changes nothing on labels, `exposedByDefault` or the default rule; items 3 and 7 pass on Docker 28.1.1 with 3.7.21 |
-| [Docker: the names in an image archive](#docker-the-names-in-an-image-archive) | Medium | 2026-11-14 20:51 UTC | Docker 28.1.1 and 27.5.1: the classic store reads `manifest.json`, containerd's `index.json`; renamed in both, only the panel's name lands |
-| [Docker: the registry's distribution answer and pulls with a login](#docker-the-registrys-distribution-answer-and-pulls-with-a-login) | Medium | 2026-11-14 20:51 UTC | Docker 28.1.1 and 27.5.1: a digest without a pull, with the login; platforms for a list only on containerd's store |
+| [Docker: the names in an image archive](#docker-the-names-in-an-image-archive) | Medium | 2026-12-14 21:56 UTC | Nothing on loading or saving images up to Docker 29.10.2. Measured 2026-11-14 on 28.1.1 and 27.5.1: the classic store reads `manifest.json`, containerd's `index.json`; renamed in both, only the panel's name lands |
+| [Docker: the registry's distribution answer and pulls with a login](#docker-the-registrys-distribution-answer-and-pulls-with-a-login) | Medium | 2026-12-14 21:56 UTC | Up to Docker 29.10.2 the endpoint is unchanged; a pull's stream errors now carry an HTTP code, and a missing image is still 404. Measured 2026-11-14 on 28.1.1 and 27.5.1: a digest without a pull, with the login; platforms for a list only on containerd's store |
 | [Docker: unprivileged ports from 0](#docker-unprivileged-ports-from-0) | Low | 2026-11-14 20:51 UTC | Docker 28.1.1 sets `ip_unprivileged_port_start=0` in a container's namespace |
-| [Traefik's image: busybox wget, tar and unzip](#traefiks-image-busybox-wget-tar-and-unzip) | Medium | 2026-11-14 20:51 UTC | traefik:v3.7 (3.7.19): all three answer as the way in and the mount unpacker use them |
+| [Traefik's image: busybox wget, tar and unzip](#traefiks-image-busybox-wget-tar-and-unzip) | Medium | 2026-12-14 21:56 UTC | Changed: traefik:v3.7 (3.7.22) is on Alpine 3.25 and busybox 1.38; all three applets are there, items 8 and 11 of the engine test not run since. Measured 2026-11-14 on 3.7.19: all three answer as the way in and the mount unpacker use them |
 | [Docker: a container whose image a build deleted](#docker-a-container-whose-image-a-build-deleted) | Low | 2026-11-03 09:08 UTC | Docker 29.9.2: a build deletes the image on the containerd store, and keeps it on overlay2; the container still stops, renames and starts |
 | [boky/postfix: how the relay picks its hostname](#bokypostfix-how-the-relay-picks-its-hostname) | Medium | 2026-12-08 19:26 UTC | `latest` is still v5.2.1 (same digest); no release since; master's one later commit (#299) touches only the SASL build |
 | [wordpress.org's checksum lists](#wordpressorgs-checksum-lists) | Medium | 2026-12-03 16:53 UTC | Both answer as expected for WordPress 7.1.5 and Akismet 5.7.2; no panel's scans looked at in this check |
@@ -75,6 +75,7 @@ for a reason; remove one once there is nothing left to watch.
 | [sodium_compat for PHP 7.0 in CI](#sodium_compat-for-php-70-in-ci) | Low | 2026-10-09 15:55 UTC | 1.24.2 is the newest 1.x and takes PHP 7; 2.x needs 8.1 |
 | [WP-CLI 2.12 in the plugins' Docker tests](#wp-cli-212-in-the-plugins-docker-tests) | Low | 2026-12-03 17:25 UTC | 2.12.0 is the last 2.x; WP-CLI 3 needs PHP 7.2.24, and the oldest cases run 7.1 |
 | [GNU tar: its words for a file that changes while it is read](#gnu-tar-its-words-for-a-file-that-changes-while-it-is-read) | Low | 2026-11-25 10:47 UTC | 1.35 on Ubuntu 24.04 and 26.04: exit 1 and three messages for a file changed, removed or shorter while read; exit 2 for one it cannot read |
+| [GNU tar: a file cut off by the end of its input, as a backup going on from a stopped one relies on it](#gnu-tar-a-file-cut-off-by-the-end-of-its-input-as-a-backup-going-on-from-a-stopped-one-relies-on-it) | Medium | 2026-12-14 22:02 UTC | On master, tar exits at the end of its input before it sets a cut-off file's time, so the file stays short with the time it was written; 1.35's source not read; not measured on Ubuntu. macOS's bsdtar fills it out with zeros and gives it the archive's time |
 | [The MariaDB image's bash and client, as the database browser and imports rely on them](#the-mariadb-images-bash-and-client-as-the-database-browser-and-imports-rely-on-them) | Medium | 2026-11-19 08:16 UTC | `mariadb:11.4` (11.4.13 on Ubuntu 24.04, rebuilt 2026-11-11) has bash 5.2 with `/dev/tcp`, and its client refuses a dump's commands; the engine test passes |
 | [Adminer: the pinned build and its advisories](#adminer-the-pinned-build-and-its-advisories) | High | 2026-12-08 19:13 UTC | 6.3.2 (2026-12-04) is out, bug fixes only, no new advisory; still pinned at 6.3.1-wpl7.1, move proposed; hooks unchanged in its file; base still PHP 8.4.28 |
 | [wordpress.org's directory, as the panel's closed flag reads it](#wordpressorgs-directory-as-the-panels-closed-flag-reads-it) | Medium | 2026-11-19 11:43 UTC | The feed still calls `bbpress` and `bbpress-private-replies` closed and misses `captcha`; the directory answers as `wporgListing` reads them |
@@ -764,12 +765,16 @@ for a reason; remove one once there is nothing left to watch.
 ## Docker: the names in an image archive
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-14 20:51 UTC. `docker save` writes `manifest.json` (`RepoTags`), `index.json`
-  (`io.containerd.image.name`) and, on the classic store, `repositories`. A load of an archive that
-  carries a name the server has gives the name away. When the places disagree, the classic store goes
-  by `manifest.json` and containerd's by `index.json`. Renamed in all three places, only the new name
-  lands. The classic store refuses an archive whose entries carry extended attributes. Measured on
-  Docker 28.1.1 (containerd) and 27.5.1 (both stores).
+- **Last checked:** 2026-12-14 21:56 UTC. Docker Engine 29.10.2 (2026-12-10) is the newest, after
+  29.10.0 (2026-11-16) and 29.10.1 (2026-11-24). None of their notes mentions `docker load`, `docker
+  save`, the archive's files or `io.containerd.image.name`; API 1.57 only reorders `/images/load`'s
+  parameters. Not measured at this check: no Docker on the machine. Measured on 2026-11-14 20:51
+  UTC: `docker save` writes `manifest.json` (`RepoTags`), `index.json` (`io.containerd.image.name`)
+  and, on the classic store, `repositories`. A load of an archive that carries a name the server has
+  gives the name away. When the places disagree, the classic store goes by `manifest.json` and
+  containerd's by `index.json`. Renamed in all three places, only the new name lands. The classic
+  store refuses an archive whose entries carry extended attributes. Measured on Docker 28.1.1
+  (containerd) and 27.5.1 (both stores).
 - **The problem:** an uploaded archive could plant a name the server uses: a site image, or a name it
   takes later.
 - **What we do about it:** `panel/src/services/imageArchive.ts` reads every entry, refuses more than one
@@ -783,12 +788,16 @@ for a reason; remove one once there is nothing left to watch.
 ## Docker: the registry's distribution answer and pulls with a login
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-14 20:51 UTC. With a login (`registry:2`, bcrypt), the Engine API's
-  distribution endpoint gives a tag's digest without a pull, locally and over the SSH agent, on both
-  stores. A pull by digest leaves a local tag where it was. Before a pull, the answer lists a list's
-  platforms (with `unknown/unknown` attestation entries); for a single image it gives the platform on
-  the classic store and nothing on containerd's. A list without the server's platform fails the pull.
-  Docker 28.1.1 and 27.5.1.
+- **Last checked:** 2026-12-14 21:56 UTC. Up to Docker 29.10.2 (2026-12-10),
+  `/distribution/{name}/json` and its schemas are the same in API 1.57 as in 1.56. 29.10.0 adds an
+  HTTP code to the errors a pull's stream carries (moby#54133: an answer of 200, then `errorDetail`
+  with `code`, such as 429 from the containerd store), and maps 412 and 429; a missing image still
+  maps to 404. Not measured at this check: no Docker on the machine. Measured on 2026-11-14 20:51
+  UTC: with a login (`registry:2`, bcrypt), the Engine API's distribution endpoint gives a tag's
+  digest without a pull, locally and over the SSH agent, on both stores. A pull by digest leaves a
+  local tag where it was. Before a pull, the answer lists a list's platforms (with `unknown/unknown`
+  attestation entries); for a single image it gives the platform on the classic store and nothing on
+  containerd's. A list without the server's platform fails the pull. Docker 28.1.1 and 27.5.1.
 - **The problem:** app-updates asks the registry every interval instead of pulling, and the platform
   check rests on what the answer says. The PHP releases schedule asks it too, and tells a tag the
   registry does not have (a branch its release does not publish) from a registry it cannot reach or
@@ -823,9 +832,15 @@ for a reason; remove one once there is nothing left to watch.
 ## Traefik's image: busybox wget, tar and unzip
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-14 20:51 UTC. In `traefik:v3.7` (3.7.19), busybox `wget -S` prints each
-  answer's status line, a stopped app fails in about 200 ms ("bad address"), and `tar -xzf`, `tar -tzf`,
-  `unzip -l` and `unzip -q -o` work as a uid with no capability, no network and a read-only root.
+- **Last checked:** 2026-12-14 21:56 UTC. `traefik:v3.7` is 3.7.22 (2026-12-10), the first on Alpine
+  3.25.0, with busybox 1.38.0 (3.7.19 had Alpine 3.24.4 and busybox 1.37.0): `wget`, `tar` and
+  `unzip` are still its applets. BusyBox 1.38's tar strips unsafe parts of a hard link's target, and
+  Alpine turns its path traversal protection on for cpio, ar and rpm too. That only makes the
+  unpacker stricter: it refuses a `..` name before it unpacks, and has only the archive and a fresh
+  folder mounted. Nothing on wget. Not measured at this check: no Docker on the machine. Measured on
+  2026-11-14 20:51 UTC: in `traefik:v3.7` (3.7.19), busybox `wget -S` prints each answer's status
+  line, a stopped app fails in about 200 ms ("bad address"), and `tar -xzf`, `tar -tzf`, `unzip -l`
+  and `unzip -q -o` work as a uid with no capability, no network and a read-only root.
 - **The problem:** the way in to a container app (its health check and uptime check) and the mount
   unpacker run in a short-lived container of the image the server's Traefik runs, because every server
   has it.
@@ -1530,6 +1545,33 @@ for a reason; remove one once there is nothing left to watch.
   file truncated while `tar -czf` reads them.
 - **When it changes:** reworded messages go into `CHANGED_WHILE_READ_RE` and its test. Until then a
   backup of a busy site fails again on them, as it did before the change.
+
+## GNU tar: a file cut off by the end of its input, as a backup going on from a stopped one relies on it
+
+- **Priority:** Medium
+- **Last checked:** 2026-12-14 22:02 UTC. Read on master (savannah, `src/extract.c` and
+  `src/list.c`): when the input ends in a file's data, `extract_file` says "Unexpected EOF in
+  archive" and calls `skim_file`, which calls `paxfatal` at the same end of input, before
+  `set_stat`, where the header's time is set. So the file keeps the size it reached and the time it
+  was written. Not traced: that `paxfatal` exits. Not read: 1.35's source (savannah's old cgit
+  address answers 404). Not measured on Ubuntu: no GNU tar or Docker on the machine of this check.
+  Measured with macOS's bsdtar 3.5.3 (libarchive 3.7.4): a 200,000-byte file cut off after 60 KB
+  comes out 200,000 bytes long, ending in zeros, with the archive's time.
+- **The problem:** a backup of a site hosted elsewhere unpacks the files it copies into the site's
+  copy with `tar -xf -` on the server that keeps its backups. Until a backup has succeeded, the
+  next run keeps a file of the copy whose size and time match the site's listing. A run stopped in
+  the middle of a file must not leave one that looks whole.
+- **What we do about it:** nothing: every server has GNU tar (Ubuntu), and so does the panel's
+  Debian image. The class comment of `panel/src/services/externalBackup.ts` says so. A big file
+  filled out with zeros by the panel itself is written empty until it is read again (`pullFiles`
+  in `panel/src/jobs/handlers/import.ts`).
+- **Check:** GNU tar's NEWS for a release after 1.35, and the end-of-input path of `extract_file`
+  and `skim_file`. To measure on Ubuntu: `head -c` a tar of one big file to part of its length,
+  pipe that into `tar -xf -`, and check the file is short and has the current time.
+- **When it changes:** if tar sets a cut-off file's time, or fills it out, a stopped backup's next
+  run keeps it. Then unpack each batch into a folder of its own and move it into the copy once tar
+  has it all, or have the next run copy again the files the stopped run wrote last.
+
 ## RDAP: registry endpoints and bootstrap
 
 - **Priority:** Medium
