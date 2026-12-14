@@ -14,7 +14,7 @@ import type { JobContext } from '../jobs/context.js';
 import { initialCursor } from './imports.js';
 import { ImportListings } from './importListing.js';
 import { DUMP_PREAMBLE, DUMP_TRAILER, checkSqlPage } from './importSql.js';
-import type { PingAnswer, PluginClient } from './pluginClient.js';
+import type { FileEntry, PingAnswer, PluginClient } from './pluginClient.js';
 import type { BackupService } from './backup.js';
 import type { ConnectionsService } from './connections.js';
 import type { Logger } from './index.js';
@@ -36,6 +36,12 @@ import { listedGone } from '../jobs/handlers/importRefresh.js';
  * leaves it as it was, and the next run copies everything changed since the last good one. What
  * the copy holds is read from the copy itself, at the start of every run: a run that failed after
  * copying or removing files leaves it unlike any listing.
+ *
+ * Until a backup has succeeded, the copy says itself when it was started empty (STARTED_FILE):
+ * every file in it was read after that. So a first backup that failed, ran out of time or was
+ * stopped is not started over: the next run lists the site from then on, as it would from a good
+ * listing, and copies only what the copy lacks or the site changed. A copy that does not say so
+ * is emptied before the first backup, since nothing says how old its files are.
  */
 
 /** Removes, in the copy's folder (`$1`), the regular files the rest of its arguments name, and prints how many. */
@@ -53,6 +59,19 @@ true`;
 
 /** A copy whose site is gone is kept this long after it last changed. */
 const ORPHAN_KEEP_MS = 7 * 24 * 3600_000;
+
+/**
+ * Beside the copy's `wordpress` folder: when the copy was started empty, by the site's clock, as
+ * StartedCopy. Kept with the copy, so it goes wherever the copy goes, and with its site's id, so a
+ * copy left behind by a deleted site of the same name never counts.
+ */
+const STARTED_FILE = 'started.json';
+
+interface StartedCopy {
+  siteId: number;
+  /** When the listing of the run that started the copy began (unix seconds, the site's clock). */
+  listedAt: number;
+}
 
 /** The flags of a folder the site listed without looking inside it. */
 const NOT_LOOKED_INTO = ['unreadable', 'too_deep', 'cycle'];
@@ -144,7 +163,7 @@ export class ExternalBackupService {
       await h.files.mkdirp(path.dirname(mirror.root), { mode: 0o700 });
       await h.files.mkdirp(mirror.root, { mode: 0o700 });
       await h.files.mkdirp(mirror.wordpress, { mode: 0o755 });
-      await this.refreshMirror(ctx, client, ping, h, site, mirror.wordpress);
+      await this.refreshMirror(ctx, client, ping, h, site, mirror);
       ctx.checkCanceled();
 
       const claimed = await this.s.backup.claimBackupDir(h, site.slug);
@@ -245,28 +264,63 @@ export class ExternalBackupService {
   /**
    * The copy brought up to date: listed from when the last good listing began (by the site's
    * clock, five minutes early for clocks that differ), what changed copied in, what is gone
-   * removed. The first backup copies everything.
+   * removed. Before any backup has succeeded, from when the copy was started instead; a copy that
+   * does not say when is emptied, and every file copied.
    */
-  private async refreshMirror(ctx: JobContext<unknown>, client: PluginClient, ping: PingAnswer, h: ServerHandle, site: SiteRow, wordpress: string): Promise<void> {
+  private async refreshMirror(
+    ctx: JobContext<unknown>,
+    client: PluginClient,
+    ping: PingAnswer,
+    h: ServerHandle,
+    site: SiteRow,
+    mirror: { root: string; wordpress: string },
+  ): Promise<void> {
+    const { wordpress } = mirror;
     const before = this.listings.read(site.id);
-    const since = before?.listedAt != null ? before.listedAt - 300 : undefined;
+    const started = before?.listedAt == null ? await this.startedAt(h, mirror.root, site) : null;
+    const from = before?.listedAt ?? started;
+    if (from === null) {
+      // Nothing says when the files in the copy were read: it starts empty, so that whatever this
+      // run copies is known to be read after its listing began, and a next run can build on it.
+      await h.files.rm(path.join(mirror.root, STARTED_FILE));
+      await h.files.rm(wordpress);
+      await h.files.mkdirp(wordpress, { mode: 0o755 });
+    }
+    const since = from !== null ? from - 300 : undefined;
     const inCopy = await h.files.tree(wordpress);
     const listedNow = new Map<string, 'folder' | 'other'>();
     let unreadableListed = 0;
+    let kept = 0;
     // Nothing is left behind: wp-config.php is the site's, and a backup restored by hand needs it.
     const cursor = initialCursor([]);
     const nothing = async () => undefined;
     if (since === undefined) ctx.info(before ? 'The last listing has no time on it: every file is copied again.' : 'First backup: every file is copied.');
+    else if (started !== null) ctx.info('First backup, continued: files an earlier try copied are copied again only if they changed.');
     const listing = await listFiles(ctx, client, cursor, nothing, since === undefined ? {} : { since });
-    // Progress counts what is copied: the listing has every file, changed or not.
-    cursor.filesTotal = 0;
-    cursor.bytesTotal = 0;
+    // Before the first file is copied. A listing that began without a time (never, from a new
+    // cursor) leaves it unsaid, and the next run starts over.
+    if (from === null && cursor.listedAt !== undefined) {
+      const stamp: StartedCopy = { siteId: site.id, listedAt: cursor.listedAt };
+      await h.files.writeFile(path.join(mirror.root, STARTED_FILE), `${JSON.stringify(stamp)}\n`, { atomic: true, mode: 0o600 });
+    }
+    // Progress counts what is copied. From scratch that is every file listed; otherwise the
+    // listing has every file, changed or not, and how many changed is not known before the end.
+    cursor.filesTotal = from === null ? (listing.files ?? 0) : 0;
+    cursor.bytesTotal = cursor.filesTotal > 0 ? listing.bytes : 0;
     this.listings.reset(site.id, 'next', cursor.listedAt);
+    // Unchanged by its times is not enough: the files of a folder renamed on the site keep
+    // theirs, and are new at their path. Nor is the last good listing: a run that failed since
+    // may have removed the file from the copy, or copied in another version. The copy is asked.
+    const alreadyThere = (e: FileEntry): boolean => {
+      const there = e.t === 'f' && !e.pb ? inCopy.files.get(e.p) : undefined;
+      return there !== undefined && there.sizeBytes === e.s && there.mtimeS === e.m;
+    };
     await pullFiles(ctx, client, ping, h, wordpress, cursor, nothing, {
       onPage: async (entries) => {
         for (const e of entries) {
           const flags = e.f ?? [];
           if (flags.includes('unreadable')) unreadableListed++;
+          if (flags.includes('unchanged') && alreadyThere(e)) kept++;
           if (e.pb) continue;
           listedNow.set(e.p, e.t === 'd' && !flags.some((f) => NOT_LOOKED_INTO.includes(f)) ? 'folder' : 'other');
           // tar cannot put a file over a folder that is not empty: where the site has a file in a
@@ -279,13 +333,7 @@ export class ExternalBackupService {
           }
         }
       },
-      // Unchanged by its times is not enough: the files of a folder renamed on the site keep
-      // theirs, and are new at their path. Nor is the last good listing: a run that failed since
-      // may have removed the file from the copy, or copied in another version. The copy is asked.
-      alreadyThere: (e) => {
-        const there = e.t === 'f' && !e.pb ? inCopy.files.get(e.p) : undefined;
-        return there !== undefined && there.sizeBytes === e.s && there.mtimeS === e.m;
-      },
+      alreadyThere,
     });
     if ((listing.warnings?.find((w) => w.code === 'unreadable')?.count ?? 0) > unreadableListed) {
       throw new Error("The site's own folder could not be listed in full. Check its permissions on the host.");
@@ -297,7 +345,23 @@ export class ExternalBackupService {
     if (changed.length > 0) {
       ctx.warn(`${changed.length} file${changed.length === 1 ? '' : 's'} kept changing while being copied: ${changed.slice(0, 5).join(', ')}${changed.length > 5 ? ', …' : ''}.`);
     }
+    if (started !== null && kept > 0) ctx.info(`Kept ${kept.toLocaleString('en-US')} file${kept === 1 ? '' : 's'} an earlier try copied.`);
     ctx.info(`Files: ${cursor.filesDone.toLocaleString('en-US')} new or changed, ${bytesText(cursor.bytesDone)}.`);
+  }
+
+  /**
+   * When the site's copy was started empty (STARTED_FILE), or null when the copy does not say,
+   * or says it of another site.
+   */
+  private async startedAt(h: ServerHandle, root: string, site: SiteRow): Promise<number | null> {
+    const text = await h.files.readOptional(path.join(root, STARTED_FILE)).catch(() => null);
+    if (text === null) return null;
+    try {
+      const stamp = JSON.parse(text) as Partial<StartedCopy>;
+      return stamp.siteId === site.id && Number.isSafeInteger(stamp.listedAt) ? stamp.listedAt! : null;
+    } catch {
+      return null;
+    }
   }
 
   /**

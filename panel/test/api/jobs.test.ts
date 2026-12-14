@@ -200,6 +200,10 @@ describe('GET /api/jobs/types', () => {
     expect(items.find((t) => t.type === 'demo')!.internal).toBe(true);
     // An update that backs the site up first gets the backup's hour on top.
     expect(items.find((t) => t.type === 'wp.pluginTask')).toMatchObject({ timeoutMs: 600_000, timeoutWithBackupMs: 4_200_000 });
+    // For a site hosted elsewhere, a backup's time is twelve hours, also on top of an update's.
+    expect(items.find((t) => t.type === 'backup.create')).toMatchObject({ timeoutMs: 3_600_000, external: { timeoutMs: 43_200_000 } });
+    expect(items.find((t) => t.type === 'backup.create')!.external).not.toHaveProperty('timeoutWithBackupMs');
+    expect(items.find((t) => t.type === 'wp.pluginTask')!.external).toEqual({ timeoutMs: 600_000, timeoutWithBackupMs: 43_800_000 });
   });
 });
 

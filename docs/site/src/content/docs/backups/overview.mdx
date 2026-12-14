@@ -141,6 +141,11 @@ folder, `wp-config.php` included. `db.sql.gz` is read in pages while the site ke
 one transaction. Such a backup is restored by hand, as
 [Restore and download](/docs/backups/restore/#restore-a-site-hosted-elsewhere) shows.
 
+The first backup copies every file, which can take hours for a big site on a slow host. If it
+fails, is canceled or runs past its [time limit](/docs/automations/jobs/#stuck-and-timed-out-jobs),
+the files it copied stay in the copy. The next backup copies the rest, and the files that changed
+since.
+
 ## Limits
 
 - A backup reads the files while the site serves visitors. A file changed meanwhile may not match

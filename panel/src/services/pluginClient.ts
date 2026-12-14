@@ -163,8 +163,12 @@ export interface PingAnswer {
 export interface SnapshotAnswer {
   snapshot_id: string;
   done: boolean;
+  /** Everything listed, folders and links included. */
   entries: number;
+  /** The regular files' sizes, added up. */
   bytes: number;
+  /** The regular files. */
+  files?: number;
   dirs_pending?: number;
   warnings?: { code: string; count?: number; detail?: string }[];
 }

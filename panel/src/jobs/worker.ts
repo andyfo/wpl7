@@ -11,7 +11,7 @@ import type { CoreServices } from '../services/index.js';
 import { readSitePhp } from '../services/phpReleases.js';
 import { currentActor, withoutActor } from './actor.js';
 import { JobContext } from './context.js';
-import { SECRET_PAYLOAD_KEYS, SITE_INTERRUPTING_JOBS, getRegistry, jobDeadline } from './registry.js';
+import { SECRET_PAYLOAD_KEYS, SITE_INTERRUPTING_JOBS, getRegistry, jobDeadline, type JobFacts } from './registry.js';
 import { clearAfterChange, wpCliOnlyReads } from '../services/siteCaches.js';
 import { migrateArrivedFiles } from '../services/siteMigration.js';
 import { isContainerApp, isExternal, isPhpSite } from '../lib/siteKind.js';
@@ -844,6 +844,13 @@ export class JobWorker {
     for (const id of ids) this.services.databases.kick(id);
   }
 
+  /** What the job's deadline depends on besides its payload (registry.ts, JobFacts): its site's kind. */
+  private deadlineFacts(job: JobRow): JobFacts {
+    if (job.siteId === null) return {};
+    const site = this.db.select({ kind: sites.kind }).from(sites).where(eq(sites.id, job.siteId)).get();
+    return { external: site !== undefined && isExternal(site) };
+  }
+
   private async execute(job: JobRow, ctx: JobContext): Promise<void> {
     const registry = getRegistry();
     const entry = registry[job.type as JobType];
@@ -860,7 +867,7 @@ export class JobWorker {
       if (!parsed.success) throw new Error(`Invalid job payload: ${parsed.error.message}`);
       (ctx as { payload: unknown }).payload = parsed.data;
 
-      const timeoutMs = jobDeadline(entry, parsed.data);
+      const timeoutMs = jobDeadline(entry, parsed.data, this.deadlineFacts(job));
       if (job.siteId !== null && SITE_INTERRUPTING_JOBS.has(job.type as JobType)) {
         release = this.services.monitor.holdChecks(job.siteId);
       }

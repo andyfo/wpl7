@@ -4,7 +4,8 @@ import { jobs } from '../../src/db/schema.js';
 import { getRegistry, jobDeadline, type RegistryEntry } from '../../src/jobs/registry.js';
 import type { JobType } from '../../shared/schemas.js';
 import { offsiteLane } from '../../src/services/offsite.js';
-import { makeWorld, waitFor, type TestWorld } from '../helpers.js';
+import { addPhpSite, makeWorld, waitFor, type TestWorld } from '../helpers.js';
+import { externalWorld } from '../connectWorld.js';
 
 /** demo jobs here sleep 50ms per step - long enough to observe scheduling order. */
 function enqueueDemo(
@@ -159,6 +160,41 @@ describe('job deadlines', () => {
     ] as const) {
       expect(minutes(type, { backupFirst: false }), type).toBe(own);
       expect(minutes(type, { backupFirst: true }), type).toBe(own + 60);
+    }
+  });
+
+  it('gives a backup of a site hosted elsewhere twelve hours, also on top of an update that backs one up first', () => {
+    const registry = getRegistry();
+    const minutes = (type: JobType, payload: Record<string, unknown>, external: boolean) => jobDeadline(registry[type], payload, { external }) / 60_000;
+    expect(minutes('backup.create', {}, true)).toBe(720);
+    expect(minutes('backup.create', {}, false)).toBe(60);
+    expect(minutes('wp.pluginTask', { backupFirst: false }, true)).toBe(10);
+    expect(minutes('wp.pluginTask', { backupFirst: true }, true)).toBe(10 + 720);
+    expect(minutes('wp.coreUpdate', { backupFirst: true }, false)).toBe(20 + 60);
+  });
+
+  it("reads the job's site for its deadline: hosted elsewhere or not", async () => {
+    const registry = getRegistry();
+    const original = registry.demo!;
+    // A site hosted elsewhere: 10 s, which the handler's 300 ms fits in. A hosted one: 100 ms.
+    registry.demo = {
+      payloadSchema: original.payloadSchema,
+      timeoutMs: (_payload: unknown, facts: { external?: boolean }) => (facts.external ? 10_000 : 100),
+      handler: async () => {
+        await new Promise((r) => setTimeout(r, 300));
+      },
+    } as unknown as RegistryEntry;
+    try {
+      const { w, site } = await externalWorld();
+      const hosted = addPhpSite(w, 'blog');
+      const ext = w.deps.worker.enqueue('demo', { steps: 1, stepMs: 0 }, { id: site.id, slug: site.slug });
+      const own = w.deps.worker.enqueue('demo', { steps: 1, stepMs: 0 }, { id: hosted.id, slug: hosted.slug });
+      const [re, ro] = await runAll(w, [ext.id, own.id]);
+      expect(re!.status).toBe('succeeded');
+      expect(ro!.status).toBe('failed');
+      expect(ro!.error).toMatch(/timed out/);
+    } finally {
+      registry.demo = original;
     }
   });
 

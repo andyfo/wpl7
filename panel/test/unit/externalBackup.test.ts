@@ -105,6 +105,62 @@ describe('backups of a site hosted elsewhere', () => {
     expect(w.core.externalBackups.listings.read(siteRow(w).id)?.listedAt).toBe(listedBefore?.listedAt);
   });
 
+  it('goes on from the files a first backup copied before it failed, and copies again only what changed since', async () => {
+    const { w, fake } = await externalWorld({ real: true });
+    const { root, wordpress: mirror } = w.core.externalBackups.mirrorOf({ slug: 'shop' });
+    // Ten entries a page: the eight folders, index.php and wp-config.php. The second page fails.
+    fake.pageSize = 10;
+    fake.failNext('files', 'ok', 403);
+    const first = await backupOnce(w);
+    expect(first.job.status).toBe('failed');
+    expect(first.log).toContain('info: First backup: every file is copied.');
+    expect(w.db.select().from(backups).all()).toEqual([]);
+    expect(fs.readdirSync(mirror).sort()).toEqual(['index.php', 'wp-config.php', 'wp-content', 'wp-includes']);
+    const started = JSON.parse(fs.readFileSync(path.join(root, 'started.json'), 'utf8')) as { siteId: number; listedAt: number };
+    expect(started).toEqual({ siteId: siteRow(w).id, listedAt: expect.any(Number) });
+    expect(w.core.externalBackups.listings.read(siteRow(w).id)).toBeNull();
+
+    fake.writeFile('index.php', '<?php // changed after the first try');
+    const { job, log, result } = await backupOnce(w);
+    expect(job.status, log.join('\n')).toBe('succeeded');
+    expect(log).toContain('info: First backup, continued: files an earlier try copied are copied again only if they changed.');
+    expect(log).toContain('info: Kept 1 file an earlier try copied.');
+    expect(log.join('\n')).toMatch(/Files: 5 new or changed/);
+    // wp-config.php was read once, by the first try; index.php changed since, and was read again.
+    expect(fake.readsOf('wp-config.php')).toBe(1);
+    expect(fake.readsOf('index.php')).toBe(2);
+    expect(fs.readFileSync(path.join(mirror, 'index.php'), 'utf8')).toBe('<?php // changed after the first try');
+    const row = w.db.select().from(backups).where(eq(backups.id, result!.backupId as number)).get()!;
+    expect(tarList(path.join(row.path, 'files.tar.gz'))).toEqual(
+      expect.arrayContaining(['wordpress/wp-config.php', 'wordpress/wp-includes/version.php', 'wordpress/wp-content/uploads/2026/10/photo.jpg']),
+    );
+    // From here on, the good backup's listing is what the next one goes from.
+    expect(w.core.externalBackups.listings.read(siteRow(w).id)?.listedAt).toBeGreaterThanOrEqual(started.listedAt);
+  });
+
+  it('empties a copy that does not say when it was started before a first backup: none of its files count', async () => {
+    const { w, fake } = await externalWorld({ real: true });
+    const { root, wordpress: mirror } = w.core.externalBackups.mirrorOf({ slug: 'shop' });
+    // Left by a deleted site of the same name: a file with the size and the time the site lists, but
+    // other contents, and a note that names that site.
+    const version = shopFiles()['wp-includes/version.php'] as string;
+    const stale = path.join(mirror, 'wp-includes/version.php');
+    fs.mkdirSync(path.dirname(stale), { recursive: true });
+    fs.writeFileSync(stale, version.replace('7.1.2', '6.9.9'));
+    fs.utimesSync(stale, 1_700_000_000, 1_700_000_000);
+    fs.writeFileSync(path.join(root, 'started.json'), JSON.stringify({ siteId: siteRow(w).id + 1, listedAt: 1_600_000_000 }));
+    // The first try fails before it reaches version.php.
+    fake.pageSize = 10;
+    fake.failNext('files', 'ok', 403);
+    expect((await backupOnce(w)).job.status).toBe('failed');
+    expect(fs.existsSync(stale)).toBe(false);
+    expect(JSON.parse(fs.readFileSync(path.join(root, 'started.json'), 'utf8')).siteId).toBe(siteRow(w).id);
+
+    const { job, log } = await backupOnce(w);
+    expect(job.status, log.join('\n')).toBe('succeeded');
+    expect(fs.readFileSync(stale, 'utf8')).toBe(version);
+  });
+
   it('drops what a failed run pulled, once the site no longer has it', async () => {
     const { w, fake } = await externalWorld({ real: true });
     await backupOnce(w);

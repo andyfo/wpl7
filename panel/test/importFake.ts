@@ -61,8 +61,8 @@ export class FakeSourceSite {
   readonly endpoint: string;
   /** Every action asked for, in order. */
   requests: string[] = [];
-  /** Answer the next call of an action with this status (a 503, a network error). */
-  private failures = new Map<string, (number | 'network')[]>();
+  /** Answer the next call of an action with this status (a 503, a network error), or as usual ('ok'). */
+  private failures = new Map<string, (number | 'network' | 'ok')[]>();
   /** The REST route answers like a host that blocks /wp-json/: a 404 page without the protocol header. */
   blockRest = false;
   /** Raw range bodies come back altered, as a host's output filter would. */
@@ -127,7 +127,8 @@ export class FakeSourceSite {
     this.endpoint = `${this.home}/wp-json/${plugin.name}/v1/`;
   }
 
-  failNext(action: string, ...how: (number | 'network')[]): void {
+  /** `'ok'` answers that call as usual: failNext('files', 'ok', 403) fails the second call only. */
+  failNext(action: string, ...how: (number | 'network' | 'ok')[]): void {
     this.failures.set(action, [...(this.failures.get(action) ?? []), ...how]);
   }
 
@@ -165,6 +166,11 @@ export class FakeSourceSite {
 
   count(action: string): number {
     return this.requests.filter((a) => a === action).length;
+  }
+
+  /** How many times the panel read a file's contents (a range of it, or the file in a bundle). */
+  readsOf(path: string): number {
+    return this.reads.get(path) ?? 0;
   }
 
   get maxBytes(): number {
@@ -315,6 +321,7 @@ export class FakeSourceSite {
           done,
           entries: done ? this.files.length : Math.floor(this.files.length / 2),
           bytes: this.files.reduce((n, f) => n + (f.data?.length ?? 0), 0),
+          files: this.files.filter((f) => f.type === 'f').length,
           dirs_pending: done ? 0 : 1,
           warnings: done ? [...this.snapshotWarnings, ...(unreadable > 0 ? [{ code: 'unreadable', count: unreadable }] : [])] : [],
         });
