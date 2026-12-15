@@ -202,6 +202,10 @@ All POST with a JSON object as the body. Parameters of the wrong type or out of 
 - `files`, `bundle` and `sql` take `budget_ms` as `snapshot` does: a positive integer that
   shortens the request's time (section 9), else **422** with `detail: "budget_ms"`;
 - the excludes are Connect's (section 7);
+- from 1.2.0, a regular file's `files` entry has `c`: when the file last changed, its mtime or its
+  ctime, whichever is later, unix seconds, read as the page is built; missing when the file cannot
+  be looked at. A backup keeps a file it copied earlier only when `c` is older than when it read
+  it, five minutes early for clocks;
 - `sql` and `tables` leave out the plugin's own three tables, and `sql` keeps every row of
   `{prefix}options`, the plugin's own options included (section 7).
 

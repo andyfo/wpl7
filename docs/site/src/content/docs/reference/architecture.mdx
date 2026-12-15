@@ -116,7 +116,7 @@ at the same path, so every path the panel hands to Docker is valid on the host.
 | `/srv/panel/app-uploads/` | Image archives uploaded for container apps, on the panel's server, until a deploy loads them |
 | `/srv/backups/<slug>/<timestamp>/` | Backups, unless the server's backup location was moved |
 | `/srv/backups/panel/<timestamp>/` | Nightly copies of the panel's database, on the panel's server |
-| `/srv/external/<slug>/wordpress/` | The copy of a [site hosted elsewhere](/docs/sites/external/) that its next backup builds on, on the server that keeps its backups |
+| `/srv/external/<slug>/wordpress/` | The copy of a [site hosted elsewhere](/docs/sites/external/) that its next backup builds on, on the server that keeps its backups. `copy.json` beside it names the site it belongs to |
 | `/srv/plugins/` | Uploaded plugin zips, mounted read-only into every WordPress site |
 | `/srv/mysql/` | MariaDB's data |
 | `/srv/mail/` | The relay's sender maps and logins, and the DKIM keys and settings |

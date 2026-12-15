@@ -785,6 +785,12 @@ final class WPL7_Connect_Manifest
         if ($flags) {
             $e['f'] = self::flag_names($flags);
         }
+        if ($type === self::TYPE_FILE) {
+            $changed = self::changed_at($ctx['root'] . '/' . $path);
+            if ($changed !== null) {
+                $e['c'] = $changed;
+            }
+        }
         if ($row['target'] !== null) {
             $e['l'] = WPL7_Connect_Plugin::utf8_display($row['target']);
             if (!WPL7_Connect_Plugin::is_utf8($row['target'])) {
@@ -879,6 +885,18 @@ final class WPL7_Connect_Manifest
             fclose($fh);
         }
         return 'missing';
+    }
+
+    /**
+     * When a file last changed, as it is now: its mtime or its ctime, whichever is later. The ctime
+     * moves with every write and with a time set back by hand, so the panel can tell a file it
+     * copied since from one that changed since. Null when the file cannot be looked at.
+     */
+    public static function changed_at($abs)
+    {
+        clearstatcache(true, $abs);
+        $st = @lstat($abs);
+        return $st === false ? null : max((int) $st['mtime'], (int) $st['ctime']);
     }
 
     private static function same_file($a, $b)

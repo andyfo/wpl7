@@ -349,6 +349,8 @@ export async function pullFiles(
   opts: {
     onPage?: (entries: FileEntry[]) => void | Promise<void>;
     alreadyThere?: (entry: FileEntry) => boolean;
+    /** A file the caller has as it is on the site, which is not copied. In place of the rule above: listed unchanged, and not refused by alreadyThere. */
+    keep?: (entry: FileEntry) => boolean;
     /** Before the files of a page, or the files read again, are written: those files. */
     onWrite?: (entries: FileEntry[]) => void | Promise<void>;
     /**
@@ -583,7 +585,8 @@ export async function pullFiles(
       throw err;
     }
     await opts.onPage?.(page.entries);
-    const fresh = page.entries.filter((e) => !((e.f ?? []).includes('unchanged') && (opts.alreadyThere?.(e) ?? true)));
+    const kept = opts.keep ?? ((e: FileEntry) => (e.f ?? []).includes('unchanged') && (opts.alreadyThere?.(e) ?? true));
+    const fresh = page.entries.filter((e) => !kept(e));
     if (fresh.length > 0) {
       await opts.onWrite?.(fresh);
       await writePage(fresh, false);

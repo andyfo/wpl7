@@ -95,17 +95,18 @@ describe('backups of a site hosted elsewhere', () => {
   it('leaves no backup when a run fails after copying the files, and the next one builds on them', async () => {
     const { w, fake } = await externalWorld({ real: true });
     await backupOnce(w);
-    const before = w.core.externalBackups.records.read(siteRow(w).id)!;
+    const before = (await w.core.externalBackups.records.read(siteRow(w).id))!;
     fake.failNext('sql', 403, 403);
     const { job } = await backupOnce(w);
     expect(job.status).toBe('failed');
     const rows = w.db.select().from(backups).all();
     expect(rows.map((r) => r.status)).toEqual(['complete', 'failed']);
     expect(fs.existsSync(rows[1]!.path)).toBe(false);
-    // It saw every file: the record is its own, from when its listing began.
-    const after = w.core.externalBackups.records.read(siteRow(w).id)!;
-    expect(after.at).toBeGreaterThanOrEqual(before.at);
+    // It saw every file: each is vouched for from when its listing began.
+    const after = (await w.core.externalBackups.records.read(siteRow(w).id))!;
+    expect(after.copy).toBe(before.copy);
     expect([...after.files.keys()].sort()).toEqual([...before.files.keys()].sort());
+    for (const [p, f] of after.files) expect(f.t, p).toBeGreaterThanOrEqual(before.files.get(p)!.t);
   });
 
   it('goes on from the files a first backup copied before it failed, and copies again only what changed since', async () => {
@@ -119,14 +120,12 @@ describe('backups of a site hosted elsewhere', () => {
     expect(first.log).toContain('info: First backup: every file is copied.');
     expect(w.db.select().from(backups).all()).toEqual([]);
     expect(fs.readdirSync(mirror).sort()).toEqual(['index.php', 'wp-config.php', 'wp-content', 'wp-includes']);
-    const record = w.core.externalBackups.records.read(siteRow(w).id)!;
+    const record = (await w.core.externalBackups.records.read(siteRow(w).id))!;
     expect([...record.files.keys()].sort()).toEqual(['index.php', 'wp-config.php']);
 
     fake.writeFile('index.php', '<?php // changed after the first try');
     const { job, log, result } = await backupOnce(w);
     expect(job.status, log.join('\n')).toBe('succeeded');
-    // Listed from when the first try's listing began, five minutes early for clocks.
-    expect(fake.listedSince).toBe(record.at - 300);
     expect(log).toContain('info: First backup, continued: files an earlier try copied are copied again only if they changed.');
     expect(log).toContain('info: Kept 1 file an earlier try copied.');
     expect(log.join('\n')).toMatch(/Files: 5 new or changed/);
@@ -140,25 +139,21 @@ describe('backups of a site hosted elsewhere', () => {
     );
   });
 
-  it('copies again a file the record does not vouch for, though the copy has it with the size and the time the site lists', async () => {
+  it("empties a copy that does not name the site's record before anything is copied: none of its files reach a backup", async () => {
     const { w, fake } = await externalWorld({ real: true });
-    const { wordpress: mirror } = w.core.externalBackups.mirrorOf({ slug: 'shop' });
-    // Left in the copy by something else, a deleted site of the same name: the size and the time
-    // the site lists, other contents.
-    const version = shopFiles()['wp-includes/version.php'] as string;
-    const stale = path.join(mirror, 'wp-includes/version.php');
-    fs.mkdirSync(path.dirname(stale), { recursive: true });
-    fs.writeFileSync(stale, version.replace('7.1.2', '6.9.9'));
-    fs.utimesSync(stale, 1_700_000_000, 1_700_000_000);
-    // A first try that fails before it reaches version.php: the record has the two files it copied.
-    fake.pageSize = 10;
-    fake.failNext('files', 'ok', 403);
-    expect((await backupOnce(w)).job.status).toBe('failed');
-    expect(fs.readFileSync(stale, 'utf8')).not.toBe(version);
-
-    const { job, log } = await backupOnce(w);
+    const { root, wordpress: mirror } = w.core.externalBackups.mirrorOf({ slug: 'shop' });
+    // Left by a deleted site of the same name: its own wp-config.php, and its own name for the copy.
+    fs.mkdirSync(mirror, { recursive: true });
+    fs.writeFileSync(path.join(mirror, 'wp-config.php'), "<?php define('DB_PASSWORD', 'the-other-site');");
+    fs.writeFileSync(path.join(root, 'copy.json'), JSON.stringify({ siteId: siteRow(w).id + 1, copy: 'theirs' }));
+    // The site's own wp-config.php cannot be read: nothing is written over the other one.
+    fake.unreadable.add('wp-config.php');
+    const { job, log, result } = await backupOnce(w);
     expect(job.status, log.join('\n')).toBe('succeeded');
-    expect(fs.readFileSync(stale, 'utf8')).toBe(version);
+    expect(log).toContain('warn: 1 file could not be read on the site and is not in the backup.');
+    const row = w.db.select().from(backups).where(eq(backups.id, result!.backupId as number)).get()!;
+    expect(tarList(path.join(row.path, 'files.tar.gz'))).not.toContain('wordpress/wp-config.php');
+    expect(JSON.parse(fs.readFileSync(path.join(root, 'copy.json'), 'utf8'))).toEqual({ siteId: siteRow(w).id, copy: expect.any(String) });
   });
 
   it('copies again a big file that came back short every time, after a try that then failed', async () => {
@@ -175,32 +170,62 @@ describe('backups of a site hosted elsewhere', () => {
     expect(first.log).toContain('warn: 1 file kept changing while being copied: a-big.bin.');
     expect(fs.statSync(path.join(mirror, 'a-big.bin')).size).toBe(big.length);
     expect(fs.readFileSync(path.join(mirror, 'a-big.bin')).equals(big)).toBe(false);
-    expect(w.core.externalBackups.records.read(siteRow(w).id)!.files.has('a-big.bin')).toBe(false);
+    expect((await w.core.externalBackups.records.read(siteRow(w).id))!.files.has('a-big.bin')).toBe(false);
 
     const { job, log } = await backupOnce(w);
     expect(job.status, log.join('\n')).toBe('succeeded');
     expect(fs.readFileSync(path.join(mirror, 'a-big.bin')).equals(big)).toBe(true);
   });
 
-  it('lists from when the last try began: a file changed just before the first try is not copied a third time', async () => {
+  it('copies a file once that changed after the files the record vouched for, however many tries stop after it', async () => {
     const { w, fake } = await externalWorld({ real: true });
-    // Changed just before the first try, as the files of a site moved to its host minutes before are.
-    fake.writeFile('index.php', '<?php // just moved here');
+    // A whole backup three hours ago by the site's clock, then index.php changed two hours ago.
+    fake.clockSkewS = -3 * 3600;
+    expect((await backupOnce(w)).job.status).toBe('succeeded');
+    fake.clockSkewS = -2 * 3600;
+    fake.writeFile('index.php', '<?php // changed two hours ago');
+    // Now, and an hour later: tries that copy index.php and stop on the next page of the listing.
+    fake.pageSize = 10;
+    for (const hours of [0, 1]) {
+      fake.clockSkewS = hours * 3600;
+      fake.failNext('files', 'ok', 403);
+      expect((await backupOnce(w)).job.status).toBe('failed');
+    }
+    fake.clockSkewS = 2 * 3600;
+    const { job, log } = await backupOnce(w);
+    expect(job.status, log.join('\n')).toBe('succeeded');
+    // Read by the whole backup, and once after it changed.
+    expect(fake.readsOf('index.php')).toBe(2);
+    expect(fake.readsOf('wp-config.php')).toBe(1);
+  });
+
+  it('copies again a file changed with its size and time kept, as an unpacked archive leaves one', async () => {
+    const { w, fake } = await externalWorld({ real: true });
+    const { wordpress: mirror } = w.core.externalBackups.mirrorOf({ slug: 'shop' });
+    fake.clockSkewS = -3600;
+    expect((await backupOnce(w)).job.status).toBe('succeeded');
+    fake.clockSkewS = 0;
+    const version = shopFiles()['wp-includes/version.php'] as string;
+    fake.setFile('wp-includes/version.php', version.replace('7.1.2', '7.1.3'), 1_700_000_000);
+    const { job, log } = await backupOnce(w);
+    expect(job.status, log.join('\n')).toBe('succeeded');
+    expect(fs.readFileSync(path.join(mirror, 'wp-includes/version.php'), 'utf8')).toBe(version.replace('7.1.2', '7.1.3'));
+  });
+
+  it('keeps by the listing a file a try copied, for a plugin that does not say when files changed', async () => {
+    const { w, fake } = await externalWorld({ real: true });
+    // WPL7 Connect before 1.2.0.
+    fake.changeTimes = false;
     fake.pageSize = 10;
     fake.failNext('files', 'ok', 403);
     expect((await backupOnce(w)).job.status).toBe('failed');
-    expect(fake.readsOf('index.php')).toBe(1);
-    // An hour later by the site's clock, the second try lists from the first one's start, five
-    // minutes early: index.php changed after that, and is read again. Then the database fails.
-    fake.clockSkewS = 3600;
-    fake.failNext('sql', 403);
-    expect((await backupOnce(w)).job.status).toBe('failed');
-    expect(fake.readsOf('index.php')).toBe(2);
-    // The third lists from the second's start: index.php did not change since, and is kept.
-    const record = w.core.externalBackups.records.read(siteRow(w).id)!;
+    const record = (await w.core.externalBackups.records.read(siteRow(w).id))!;
+    fake.writeFile('index.php', '<?php // changed after the first try');
     const { job, log } = await backupOnce(w);
     expect(job.status, log.join('\n')).toBe('succeeded');
-    expect(fake.listedSince).toBe(record.at - 300);
+    // Listed from the time the record gives its files, five minutes early for clocks.
+    expect(fake.listedSince).toBe(Math.min(...[...record.files.values()].map((f) => f.t)) - 300);
+    expect(fake.readsOf('wp-config.php')).toBe(1);
     expect(fake.readsOf('index.php')).toBe(2);
   });
 
@@ -208,16 +233,15 @@ describe('backups of a site hosted elsewhere', () => {
     const { w, fake } = await externalWorld({ real: true });
     fake.failNext('sql', 403);
     expect((await backupOnce(w)).job.status).toBe('failed');
-    const before = w.core.externalBackups.records.read(siteRow(w).id)!;
+    const before = (await w.core.externalBackups.records.read(siteRow(w).id))!;
     const reads = () => ['index.php', 'wp-config.php', 'wp-includes/version.php'].map((p) => fake.readsOf(p));
     const afterFirst = reads();
     // An hour later, a try that stops at its first page of files: it saw none of them.
     fake.clockSkewS = 3600;
     fake.failNext('files', 403);
     expect((await backupOnce(w)).job.status).toBe('failed');
-    const after = w.core.externalBackups.records.read(siteRow(w).id)!;
-    expect(after.at).toBe(before.at);
-    expect([...after.files.keys()].sort()).toEqual([...before.files.keys()].sort());
+    const after = (await w.core.externalBackups.records.read(siteRow(w).id))!;
+    expect(after.files).toEqual(before.files);
     // So the next one builds on the first, and copies nothing again.
     const { job, log } = await backupOnce(w);
     expect(job.status, log.join('\n')).toBe('succeeded');

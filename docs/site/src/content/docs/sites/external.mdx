@@ -110,6 +110,8 @@ Every change is in the plugin's log on **Settings → WPL7 Connect**.
 - Multisite networks and sites on Windows cannot be connected.
 - A backup is restored by hand. See [Restore and download](/docs/backups/restore/#restore-a-site-hosted-elsewhere).
 - A backup is not a copy of one instant: the site keeps changing while it is copied.
+- Before WPL7 Connect 1.2.0, a backup that goes on from one that stopped can copy again files the
+  stopped one copied.
 - Only `help` and the commands that a plugin
   [registered with WPL7 Connect](/docs/integrations/connect-commands/) run. WP-CLI's other commands
   do not.

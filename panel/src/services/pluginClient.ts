@@ -179,6 +179,8 @@ export interface FileEntry {
   p: string;
   s: number;
   m: number;
+  /** WPL7 Connect 1.2.0 on: when a regular file last changed, its mtime or ctime, whichever is later, as the page was read. */
+  c?: number;
   md: string;
   t: 'f' | 'd' | 'l';
   f?: string[];

@@ -1,4 +1,5 @@
 // @docs backups/overview, backups/restore, sites/external
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -33,11 +34,15 @@ import { listedGone } from '../jobs/handlers/importRefresh.js';
  * so retention, offsite copies, downloads and relocation treat it like any other.
  *
  * Which files of the copy a backup can build on is the panel's record of them (CopyRecords, kept
- * by site id): each holds what the site's file held at the record's time or later. A run lists
- * the site from that time on (by the site's clock, five minutes early for clocks that differ), and
- * copies every file the site changed since, or the record does not vouch for, or the copy has with
- * another size or time. The run's own record is written as it goes, so a backup that fails, runs
- * out of time or is stopped is not started over: the next goes on from the files it copied.
+ * by site id): each holds what the site's file held at the time the record gives it. A run copies
+ * every file the record does not vouch for, or the copy has with another size or time, or the site
+ * changed since a little before that time (five minutes, for clocks that differ). The run's own
+ * record is written as it goes, so a backup that fails, runs out of time or is stopped is not
+ * started over: the next goes on from the files it copied.
+ *
+ * The copy names itself (OWNER_FILE), as the record names it. A copy that does not name the
+ * record's copy - left by a deleted site of the same name, or from before the record - is emptied
+ * before anything is copied: nothing says whose its files are, nor when they were read.
  */
 
 /** Removes, in the copy's folder (`$1`), the regular files the rest of its arguments name, and prints how many. */
@@ -55,6 +60,9 @@ true`;
 
 /** A copy whose site is gone is kept this long after it last changed. */
 const ORPHAN_KEEP_MS = 7 * 24 * 3600_000;
+
+/** Beside the copy's `wordpress` folder: the site it belongs to, and the name the site's record knows it by. */
+const OWNER_FILE = 'copy.json';
 
 /** The flags of a folder the site listed without looking inside it. */
 const NOT_LOOKED_INTO = ['unreadable', 'too_deep', 'cycle'];
@@ -147,7 +155,7 @@ export class ExternalBackupService {
       await h.files.mkdirp(path.dirname(mirror.root), { mode: 0o700 });
       await h.files.mkdirp(mirror.root, { mode: 0o700 });
       await h.files.mkdirp(mirror.wordpress, { mode: 0o755 });
-      await this.refreshMirror(ctx, client, ping, h, site, mirror.wordpress);
+      await this.refreshMirror(ctx, client, ping, h, site, mirror);
       ctx.checkCanceled();
 
       const claimed = await this.s.backup.claimBackupDir(h, site.slug);
@@ -236,11 +244,7 @@ export class ExternalBackupService {
       if (row) this.s.db.update(backups).set({ status: 'failed' }).where(eq(backups.id, row.id)).run();
       if (dir) await h.files.rm(dir).catch(() => undefined);
       // A pull that stopped: what it copied counts for the next run. Failing that, the next run settles it.
-      try {
-        this.records.settle(site.id);
-      } catch {
-        // Settled when the next run reads the record.
-      }
+      await this.records.settle(site.id).catch(() => undefined);
       this.s.connections.remember(site, client, { ok: false, error: errMsg(err) });
       throw err;
     } finally {
@@ -249,16 +253,38 @@ export class ExternalBackupService {
   }
 
   /**
-   * The copy brought up to date: listed from the record's time on (by the site's clock, five
-   * minutes early for clocks that differ), what the site changed or the record does not vouch for
-   * copied in, what is gone removed. Without a record, every file is copied. The run's own record
-   * is written as it goes, and settled once every file was seen; a run that stops is settled by
+   * The copy brought up to date: what the site changed or the record does not vouch for copied in,
+   * what is gone removed. A copy whose owner is not known is emptied first. The run's own record is
+   * written as it goes, and settled once every file was seen; a run that stops is settled by
    * create(), or by the next run.
    */
-  private async refreshMirror(ctx: JobContext<unknown>, client: PluginClient, ping: PingAnswer, h: ServerHandle, site: SiteRow, wordpress: string): Promise<void> {
-    const record = this.records.read(site.id);
+  private async refreshMirror(
+    ctx: JobContext<unknown>,
+    client: PluginClient,
+    ping: PingAnswer,
+    h: ServerHandle,
+    site: SiteRow,
+    mirror: { root: string; wordpress: string },
+  ): Promise<void> {
+    const { wordpress } = mirror;
+    let record = await this.records.read(site.id);
+    const owner = await this.copyOwner(h, mirror.root);
+    if (record === null || owner === null || owner.siteId !== site.id || owner.copy !== record.copy) {
+      // Whose files the copy holds, or when they were read, is not known: it starts empty.
+      const copy = crypto.randomBytes(8).toString('hex');
+      await h.files.rm(path.join(mirror.root, OWNER_FILE));
+      await h.files.rm(wordpress);
+      await h.files.mkdirp(wordpress, { mode: 0o755 });
+      await h.files.writeFile(path.join(mirror.root, OWNER_FILE), `${JSON.stringify({ siteId: site.id, copy })}\n`, { atomic: true, mode: 0o600 });
+      record = await this.records.reset(site.id, copy);
+    }
+    const vouched = record.files;
     const backedUp = (this.s.connections.findForSite(site.id)?.lastBackupAt ?? null) !== null;
-    const since = record !== null ? record.at - 300 : undefined;
+    // For a plugin that does not say when each file changed: listed unchanged from the oldest time
+    // the record gives a file, which every file it vouches for was read after.
+    let oldest = Infinity;
+    for (const f of vouched.values()) oldest = Math.min(oldest, f.t);
+    const since = Number.isFinite(oldest) ? oldest - 300 : undefined;
     const inCopy = await h.files.tree(wordpress);
     const listedNow = new Map<string, 'folder' | 'other'>();
     let unreadableListed = 0;
@@ -266,24 +292,27 @@ export class ExternalBackupService {
     // Nothing is left behind: wp-config.php is the site's, and a backup restored by hand needs it.
     const cursor = initialCursor([]);
     const nothing = async () => undefined;
-    if (record === null) ctx.info(backedUp ? "No record of the copy's files: every file is copied again." : 'First backup: every file is copied.');
+    if (vouched.size === 0) ctx.info(backedUp ? "No record of the copy's files: every file is copied again." : 'First backup: every file is copied.');
     else if (!backedUp) ctx.info('First backup, continued: files an earlier try copied are copied again only if they changed.');
     const listing = await listFiles(ctx, client, cursor, nothing, since === undefined ? {} : { since });
     if (cursor.listedAt === undefined) throw new Error('The listing of the site has no start time');
     // Before the first file is written.
-    this.records.begin(site.id, cursor.listedAt, record?.at ?? null);
-    // Progress counts what is copied. Without a record that is every file listed; otherwise the
+    this.records.begin(site.id, crypto.randomBytes(8).toString('hex'), cursor.listedAt, record.copy);
+    // Progress counts what is copied. From an empty record that is every file listed; otherwise the
     // listing has every file, changed or not, and how many changed is not known before the end.
-    cursor.filesTotal = record === null ? (listing.files ?? 0) : 0;
+    cursor.filesTotal = vouched.size === 0 ? (listing.files ?? 0) : 0;
     cursor.bytesTotal = cursor.filesTotal > 0 ? listing.bytes : 0;
-    // Unchanged by its times is not enough. The files of a folder renamed on the site keep theirs,
-    // and are new at their path. A file a run cut off, or filled out with zeros, has the size and
-    // the time the site lists. Only a file the record vouches for, as the copy still has it, is kept.
+    // A file is kept only as the record vouches for it, with the size and the time both the listing
+    // and the copy have, and not changed on the site since a little before the record's time for
+    // it. A file a run cut off, or filled out with zeros, has the size and the time the site lists;
+    // so do the files of a folder renamed on the site, new at their path.
     const trusted = (e: FileEntry): boolean => {
-      if (record === null || e.t !== 'f' || e.pb) return false;
-      const vouched = record.files.get(e.p);
+      if (e.t !== 'f' || e.pb) return false;
+      const v = vouched.get(e.p);
       const there = inCopy.files.get(e.p);
-      return vouched !== undefined && there !== undefined && vouched.s === e.s && vouched.m === e.m && there.sizeBytes === e.s && there.mtimeS === e.m;
+      if (!v || !there || v.s !== e.s || v.m !== e.m || there.sizeBytes !== e.s || there.mtimeS !== e.m) return false;
+      // By its own change time where the site says it, else by the listing's word.
+      return e.c !== undefined ? e.c < v.t - 300 : (e.f ?? []).includes('unchanged');
     };
     await pullFiles(ctx, client, ping, h, wordpress, cursor, nothing, {
       onPage: async (entries) => {
@@ -301,17 +330,17 @@ export class ExternalBackupService {
             for (const folder of [...inCopy.folders]) if (folder === e.p || folder.startsWith(`${e.p}/`)) inCopy.folders.delete(folder);
             ctx.info(`"${e.p}" is a file on the site now, not a folder: removed the folder from the copy.`);
           }
-          if (flags.includes('unchanged') && trusted(e)) same.push([e.p, e.s, e.m]);
+          if (trusted(e)) same.push([e.p, e.s, e.m]);
         }
         kept += same.length;
         this.records.vouch(site.id, same);
       },
-      alreadyThere: trusted,
+      keep: trusted,
       onWrite: (entries) => this.records.touch(site.id, entries.filter((e) => e.t === 'f' && !e.pb).map((e) => e.p)),
       onCopied: (files: CopiedFile[]) => this.records.vouch(site.id, files.filter((f) => !f.entry.pb).map((f) => [f.entry.p, f.size, f.mtime])),
     });
     this.records.finish(site.id);
-    this.records.settle(site.id);
+    await this.records.settle(site.id);
     if ((listing.warnings?.find((w) => w.code === 'unreadable')?.count ?? 0) > unreadableListed) {
       throw new Error("The site's own folder could not be listed in full. Check its permissions on the host.");
     }
@@ -322,8 +351,23 @@ export class ExternalBackupService {
     if (changed.length > 0) {
       ctx.warn(`${changed.length} file${changed.length === 1 ? '' : 's'} kept changing while being copied: ${changed.slice(0, 5).join(', ')}${changed.length > 5 ? ', …' : ''}.`);
     }
-    if (record !== null && !backedUp && kept > 0) ctx.info(`Kept ${kept.toLocaleString('en-US')} file${kept === 1 ? '' : 's'} an earlier try copied.`);
+    if (vouched.size > 0 && !backedUp && kept > 0) ctx.info(`Kept ${kept.toLocaleString('en-US')} file${kept === 1 ? '' : 's'} an earlier try copied.`);
     ctx.info(`Files: ${cursor.filesDone.toLocaleString('en-US')} new or changed, ${bytesText(cursor.bytesDone)}.`);
+  }
+
+  /**
+   * Whose copy the folder holds (OWNER_FILE), or null when it does not say. A server that cannot
+   * be asked fails the run: taken for "does not say", it would empty a copy hours of copying went into.
+   */
+  private async copyOwner(h: ServerHandle, root: string): Promise<{ siteId: number; copy: string } | null> {
+    const text = await h.files.readOptional(path.join(root, OWNER_FILE));
+    if (text === null) return null;
+    try {
+      const owner = JSON.parse(text) as { siteId?: unknown; copy?: unknown };
+      return typeof owner.siteId === 'number' && typeof owner.copy === 'string' ? { siteId: owner.siteId, copy: owner.copy } : null;
+    } catch {
+      return null;
+    }
   }
 
   /**

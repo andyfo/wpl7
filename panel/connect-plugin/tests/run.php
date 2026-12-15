@@ -244,6 +244,12 @@ same(WPL7_Connect_Manifest::patterns(['*.bak', '.git/**']), array_merge(WPL7_Con
 same(WPL7_Connect_Manifest::flag_names(1 | 16 | 64), ['link', 'dangling', 'unchanged'], 'flag names');
 same(WPL7_Connect_Manifest::relative('/srv/www/a/b', '/srv/www'), 'a/b', 'relative: inside');
 same(WPL7_Connect_Manifest::relative('/srv/wwwx/a', '/srv/www'), null, 'relative: a sibling with the same start');
+$changed = tempnam(sys_get_temp_dir(), 'wpl7c');
+touch($changed, 1700000000);
+same(WPL7_Connect_Manifest::changed_at($changed), max(1700000000, filectime($changed)), 'changed_at: the later of mtime and ctime');
+same(WPL7_Connect_Manifest::changed_at($changed) > 1700000000, true, 'changed_at: a time set back still shows the change');
+unlink($changed);
+same(WPL7_Connect_Manifest::changed_at($changed), null, 'changed_at: a file that is gone');
 
 // -- SQL, the same as WPL7 Migrate's ----------------------------------------------------------
 
