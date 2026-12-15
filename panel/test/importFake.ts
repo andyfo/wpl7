@@ -62,7 +62,7 @@ export class FakeSourceSite {
   /** Every action asked for, in order. */
   requests: string[] = [];
   /** Answer the next call of an action with this status (a 503, a network error), or as usual ('ok'). */
-  private failures = new Map<string, (number | 'network' | 'ok')[]>();
+  private failures = new Map<string, (number | 'network' | 'ok' | 'changed')[]>();
   /** The REST route answers like a host that blocks /wp-json/: a 404 page without the protocol header. */
   blockRest = false;
   /** Raw range bodies come back altered, as a host's output filter would. */
@@ -132,8 +132,11 @@ export class FakeSourceSite {
     this.endpoint = `${this.home}/wp-json/${plugin.name}/v1/`;
   }
 
-  /** `'ok'` answers that call as usual: failNext('files', 'ok', 403) fails the second call only. */
-  failNext(action: string, ...how: (number | 'network' | 'ok')[]): void {
+  /**
+   * `'ok'` answers that call as usual: failNext('files', 'ok', 403) fails the second call only.
+   * `'changed'` answers it as a file that changed while it was read (`range`).
+   */
+  failNext(action: string, ...how: (number | 'network' | 'ok' | 'changed')[]): void {
     this.failures.set(action, [...(this.failures.get(action) ?? []), ...how]);
   }
 
@@ -198,6 +201,7 @@ export class FakeSourceSite {
     this.requests.push(action);
     const failure = this.failures.get(action)?.shift();
     if (failure === 'network') throw new Error('socket hang up');
+    if (failure === 'changed') return this.error(409, 'changed', { size: 0, mtime: 0 });
     if (typeof failure === 'number') return this.error(failure, 'internal');
     const before = this.beforeSignature(action, req, via);
     if (before) return before;

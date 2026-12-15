@@ -1,4 +1,5 @@
 // @docs backups/overview, backups/restore, sites/external
+import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { eq } from 'drizzle-orm';
@@ -12,13 +13,13 @@ import { externalSites } from '../lib/siteKind.js';
 import type { ServerHandle, ServerRegistry } from '../servers/registry.js';
 import type { JobContext } from '../jobs/context.js';
 import { initialCursor } from './imports.js';
-import { ImportListings } from './importListing.js';
+import { CopyRecords } from './copyRecord.js';
 import { DUMP_PREAMBLE, DUMP_TRAILER, checkSqlPage } from './importSql.js';
 import type { FileEntry, PingAnswer, PluginClient } from './pluginClient.js';
 import type { BackupService } from './backup.js';
 import type { ConnectionsService } from './connections.js';
 import type { Logger } from './index.js';
-import { bytesText, importPathProblem, listFiles, pullFiles, shq } from '../jobs/handlers/import.js';
+import { bytesText, importPathProblem, listFiles, pullFiles, shq, type CopiedFile } from '../jobs/handlers/import.js';
 import { listedGone } from '../jobs/handlers/importRefresh.js';
 
 /**
@@ -31,22 +32,12 @@ import { listedGone } from '../jobs/handlers/importRefresh.js';
  * ordinary WPL7 backup is packed - `files.tar.gz`, `db.sql.gz`, `manifest.json`, `sha256sums` -
  * so retention, offsite copies, downloads and relocation treat it like any other.
  *
- * When the last good listing began is written down on the panel (the import's ImportListings, a
- * folder of its own, keyed by site id), and advances only when a backup succeeds: a failed one
- * leaves it as it was, and the next run copies everything changed since the last good one. What
- * the copy holds is read from the copy itself, at the start of every run: a run that failed after
- * copying or removing files leaves it unlike any listing.
- *
- * Until a backup has succeeded, the copy says itself when it was started empty (STARTED_FILE):
- * every file in it was read after that. So a first backup that failed, ran out of time or was
- * stopped is not started over: the next run lists the site from then on, as it would from a good
- * listing, and copies only what the copy lacks or the site changed. A copy that does not say so
- * is emptied before the first backup, since nothing says how old its files are.
- *
- * Nor does a file the stopped run left unfinished look whole. One cut off by the end of tar's
- * input keeps its short size and the time it was written: GNU tar, which unpacks on every server
- * (Ubuntu, and the panel's Debian image), exits there before it sets the time. A big file filled
- * out with zeros where a part did not come back is written empty until it is read again (pullFiles).
+ * Which files of the copy a backup can build on is the panel's record of them (CopyRecords, kept
+ * by site id): each holds what the site's file held at the record's time or later. A run lists
+ * the site from that time on (by the site's clock, five minutes early for clocks that differ), and
+ * copies every file the site changed since, or the record does not vouch for, or the copy has with
+ * another size or time. The run's own record is written as it goes, so a backup that fails, runs
+ * out of time or is stopped is not started over: the next goes on from the files it copied.
  */
 
 /** Removes, in the copy's folder (`$1`), the regular files the rest of its arguments name, and prints how many. */
@@ -65,19 +56,6 @@ true`;
 /** A copy whose site is gone is kept this long after it last changed. */
 const ORPHAN_KEEP_MS = 7 * 24 * 3600_000;
 
-/**
- * Beside the copy's `wordpress` folder: when the copy was started empty, by the site's clock, as
- * StartedCopy. Kept with the copy, so it goes wherever the copy goes, and with its site's id, so a
- * copy left behind by a deleted site of the same name never counts.
- */
-const STARTED_FILE = 'started.json';
-
-interface StartedCopy {
-  siteId: number;
-  /** When the listing of the run that started the copy began (unix seconds, the site's clock). */
-  listedAt: number;
-}
-
 /** The flags of a folder the site listed without looking inside it. */
 const NOT_LOOKED_INTO = ['unreadable', 'too_deep', 'cycle'];
 
@@ -93,11 +71,11 @@ export interface ExternalBackupDeps {
 }
 
 export class ExternalBackupService {
-  /** When the last good backup's listing began: the next lists what changed from then on. */
-  readonly listings: ImportListings;
+  /** Which files of each site's copy the next backup can build on. */
+  readonly records: CopyRecords;
 
   constructor(private readonly s: ExternalBackupDeps) {
-    this.listings = new ImportListings(path.join(s.config.paths.panel, 'external', 'listings'));
+    this.records = new CopyRecords(path.join(s.config.paths.panel, 'external', 'copies'));
   }
 
   /** Where the site's copy is kept on its storage server. */
@@ -109,7 +87,7 @@ export class ExternalBackupService {
 
   /** Remove the site's copy and its record: the next backup starts over. */
   async forgetMirror(site: SiteRow): Promise<void> {
-    this.listings.drop(site.id);
+    this.records.drop(site.id);
     if (!this.s.servers.rowById(site.serverId)) return;
     await this.s.servers.handleFor(site.serverId).files.rm(this.mirrorOf(site).root);
   }
@@ -137,10 +115,11 @@ export class ExternalBackupService {
         log(`Removed the copy of "${slug}" on "${server.name}": no site hosted elsewhere keeps its backups there any more.`);
       }
     }
-    // The records of sites that are gone.
-    for (const id of this.listings.ids()) {
-      if (!owners.some((o) => o.id === id)) this.listings.drop(id);
+    // The records of sites that are gone, and the listings that panels before the records kept.
+    for (const id of this.records.ids()) {
+      if (!owners.some((o) => o.id === id)) this.records.drop(id);
     }
+    fs.rmSync(path.join(this.s.config.paths.panel, 'external', 'listings'), { recursive: true, force: true });
     return removed;
   }
 
@@ -168,7 +147,7 @@ export class ExternalBackupService {
       await h.files.mkdirp(path.dirname(mirror.root), { mode: 0o700 });
       await h.files.mkdirp(mirror.root, { mode: 0o700 });
       await h.files.mkdirp(mirror.wordpress, { mode: 0o755 });
-      await this.refreshMirror(ctx, client, ping, h, site, mirror);
+      await this.refreshMirror(ctx, client, ping, h, site, mirror.wordpress);
       ctx.checkCanceled();
 
       const claimed = await this.s.backup.claimBackupDir(h, site.slug);
@@ -241,8 +220,6 @@ export class ExternalBackupService {
         .returning()
         .get();
 
-      // The record advances only now: the backup it describes is whole.
-      this.listings.promote(site.id);
       const mirrorBytes = await this.mirrorBytes(h, mirror.wordpress);
       const done = Date.now();
       this.s.db
@@ -258,7 +235,12 @@ export class ExternalBackupService {
     } catch (err) {
       if (row) this.s.db.update(backups).set({ status: 'failed' }).where(eq(backups.id, row.id)).run();
       if (dir) await h.files.rm(dir).catch(() => undefined);
-      this.listings.reset(site.id, 'next');
+      // A pull that stopped: what it copied counts for the next run. Failing that, the next run settles it.
+      try {
+        this.records.settle(site.id);
+      } catch {
+        // Settled when the next run reads the record.
+      }
       this.s.connections.remember(site, client, { ok: false, error: errMsg(err) });
       throw err;
     } finally {
@@ -267,31 +249,16 @@ export class ExternalBackupService {
   }
 
   /**
-   * The copy brought up to date: listed from when the last good listing began (by the site's
-   * clock, five minutes early for clocks that differ), what changed copied in, what is gone
-   * removed. Before any backup has succeeded, from when the copy was started instead; a copy that
-   * does not say when is emptied, and every file copied.
+   * The copy brought up to date: listed from the record's time on (by the site's clock, five
+   * minutes early for clocks that differ), what the site changed or the record does not vouch for
+   * copied in, what is gone removed. Without a record, every file is copied. The run's own record
+   * is written as it goes, and settled once every file was seen; a run that stops is settled by
+   * create(), or by the next run.
    */
-  private async refreshMirror(
-    ctx: JobContext<unknown>,
-    client: PluginClient,
-    ping: PingAnswer,
-    h: ServerHandle,
-    site: SiteRow,
-    mirror: { root: string; wordpress: string },
-  ): Promise<void> {
-    const { wordpress } = mirror;
-    const before = this.listings.read(site.id);
-    const started = before?.listedAt == null ? await this.startedAt(h, mirror.root, site) : null;
-    const from = before?.listedAt ?? started;
-    if (from === null) {
-      // Nothing says when the files in the copy were read: it starts empty, so that whatever this
-      // run copies is known to be read after its listing began, and a next run can build on it.
-      await h.files.rm(path.join(mirror.root, STARTED_FILE));
-      await h.files.rm(wordpress);
-      await h.files.mkdirp(wordpress, { mode: 0o755 });
-    }
-    const since = from !== null ? from - 300 : undefined;
+  private async refreshMirror(ctx: JobContext<unknown>, client: PluginClient, ping: PingAnswer, h: ServerHandle, site: SiteRow, wordpress: string): Promise<void> {
+    const record = this.records.read(site.id);
+    const backedUp = (this.s.connections.findForSite(site.id)?.lastBackupAt ?? null) !== null;
+    const since = record !== null ? record.at - 300 : undefined;
     const inCopy = await h.files.tree(wordpress);
     const listedNow = new Map<string, 'folder' | 'other'>();
     let unreadableListed = 0;
@@ -299,33 +266,31 @@ export class ExternalBackupService {
     // Nothing is left behind: wp-config.php is the site's, and a backup restored by hand needs it.
     const cursor = initialCursor([]);
     const nothing = async () => undefined;
-    if (since === undefined) ctx.info(before ? 'The last listing has no time on it: every file is copied again.' : 'First backup: every file is copied.');
-    else if (started !== null) ctx.info('First backup, continued: files an earlier try copied are copied again only if they changed.');
+    if (record === null) ctx.info(backedUp ? "No record of the copy's files: every file is copied again." : 'First backup: every file is copied.');
+    else if (!backedUp) ctx.info('First backup, continued: files an earlier try copied are copied again only if they changed.');
     const listing = await listFiles(ctx, client, cursor, nothing, since === undefined ? {} : { since });
-    // Before the first file is copied. A listing that began without a time (never, from a new
-    // cursor) leaves it unsaid, and the next run starts over.
-    if (from === null && cursor.listedAt !== undefined) {
-      const stamp: StartedCopy = { siteId: site.id, listedAt: cursor.listedAt };
-      await h.files.writeFile(path.join(mirror.root, STARTED_FILE), `${JSON.stringify(stamp)}\n`, { atomic: true, mode: 0o600 });
-    }
-    // Progress counts what is copied. From scratch that is every file listed; otherwise the
+    if (cursor.listedAt === undefined) throw new Error('The listing of the site has no start time');
+    // Before the first file is written.
+    this.records.begin(site.id, cursor.listedAt, record?.at ?? null);
+    // Progress counts what is copied. Without a record that is every file listed; otherwise the
     // listing has every file, changed or not, and how many changed is not known before the end.
-    cursor.filesTotal = from === null ? (listing.files ?? 0) : 0;
+    cursor.filesTotal = record === null ? (listing.files ?? 0) : 0;
     cursor.bytesTotal = cursor.filesTotal > 0 ? listing.bytes : 0;
-    this.listings.reset(site.id, 'next', cursor.listedAt);
-    // Unchanged by its times is not enough: the files of a folder renamed on the site keep
-    // theirs, and are new at their path. Nor is the last good listing: a run that failed since
-    // may have removed the file from the copy, or copied in another version. The copy is asked.
-    const alreadyThere = (e: FileEntry): boolean => {
-      const there = e.t === 'f' && !e.pb ? inCopy.files.get(e.p) : undefined;
-      return there !== undefined && there.sizeBytes === e.s && there.mtimeS === e.m;
+    // Unchanged by its times is not enough. The files of a folder renamed on the site keep theirs,
+    // and are new at their path. A file a run cut off, or filled out with zeros, has the size and
+    // the time the site lists. Only a file the record vouches for, as the copy still has it, is kept.
+    const trusted = (e: FileEntry): boolean => {
+      if (record === null || e.t !== 'f' || e.pb) return false;
+      const vouched = record.files.get(e.p);
+      const there = inCopy.files.get(e.p);
+      return vouched !== undefined && there !== undefined && vouched.s === e.s && vouched.m === e.m && there.sizeBytes === e.s && there.mtimeS === e.m;
     };
     await pullFiles(ctx, client, ping, h, wordpress, cursor, nothing, {
       onPage: async (entries) => {
+        const same: [string, number, number][] = [];
         for (const e of entries) {
           const flags = e.f ?? [];
           if (flags.includes('unreadable')) unreadableListed++;
-          if (flags.includes('unchanged') && alreadyThere(e)) kept++;
           if (e.pb) continue;
           listedNow.set(e.p, e.t === 'd' && !flags.some((f) => NOT_LOOKED_INTO.includes(f)) ? 'folder' : 'other');
           // tar cannot put a file over a folder that is not empty: where the site has a file in a
@@ -336,10 +301,17 @@ export class ExternalBackupService {
             for (const folder of [...inCopy.folders]) if (folder === e.p || folder.startsWith(`${e.p}/`)) inCopy.folders.delete(folder);
             ctx.info(`"${e.p}" is a file on the site now, not a folder: removed the folder from the copy.`);
           }
+          if (flags.includes('unchanged') && trusted(e)) same.push([e.p, e.s, e.m]);
         }
+        kept += same.length;
+        this.records.vouch(site.id, same);
       },
-      alreadyThere,
+      alreadyThere: trusted,
+      onWrite: (entries) => this.records.touch(site.id, entries.filter((e) => e.t === 'f' && !e.pb).map((e) => e.p)),
+      onCopied: (files: CopiedFile[]) => this.records.vouch(site.id, files.filter((f) => !f.entry.pb).map((f) => [f.entry.p, f.size, f.mtime])),
     });
+    this.records.finish(site.id);
+    this.records.settle(site.id);
     if ((listing.warnings?.find((w) => w.code === 'unreadable')?.count ?? 0) > unreadableListed) {
       throw new Error("The site's own folder could not be listed in full. Check its permissions on the host.");
     }
@@ -350,24 +322,8 @@ export class ExternalBackupService {
     if (changed.length > 0) {
       ctx.warn(`${changed.length} file${changed.length === 1 ? '' : 's'} kept changing while being copied: ${changed.slice(0, 5).join(', ')}${changed.length > 5 ? ', …' : ''}.`);
     }
-    if (started !== null && kept > 0) ctx.info(`Kept ${kept.toLocaleString('en-US')} file${kept === 1 ? '' : 's'} an earlier try copied.`);
+    if (record !== null && !backedUp && kept > 0) ctx.info(`Kept ${kept.toLocaleString('en-US')} file${kept === 1 ? '' : 's'} an earlier try copied.`);
     ctx.info(`Files: ${cursor.filesDone.toLocaleString('en-US')} new or changed, ${bytesText(cursor.bytesDone)}.`);
-  }
-
-  /**
-   * When the site's copy was started empty (STARTED_FILE), or null when the copy does not say,
-   * or says it of another site. A server that cannot be asked fails the run: taken for "does not
-   * say", it would empty a copy that hours of copying went into.
-   */
-  private async startedAt(h: ServerHandle, root: string, site: SiteRow): Promise<number | null> {
-    const text = await h.files.readOptional(path.join(root, STARTED_FILE));
-    if (text === null) return null;
-    try {
-      const stamp = JSON.parse(text) as Partial<StartedCopy>;
-      return stamp.siteId === site.id && Number.isSafeInteger(stamp.listedAt) ? stamp.listedAt! : null;
-    } catch {
-      return null;
-    }
   }
 
   /**

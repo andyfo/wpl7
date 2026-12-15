@@ -22,6 +22,7 @@ sources:
   - panel/src/services/ftpConfig.ts
   - panel/src/lib/slug.ts
   - panel/src/jobs/lanes.ts
+  - panel/src/services/copyRecord.ts
   - panel/src/server.ts
 ---
 
@@ -127,7 +128,7 @@ at the same path, so every path the panel hands to Docker is valid on the host.
 | `/srv/panel/panel.db` | The panel's state, in SQLite, mode 600 |
 | `/srv/panel/ssh/id_ed25519` | The panel's SSH key, on the panel's server |
 | `/srv/panel/geoip/` | The internet registries' country tables, refreshed weekly |
-| `/srv/panel/external/listings/` | What the last backup of each site hosted elsewhere found, file by file |
+| `/srv/panel/external/copies/` | Which files in the copy of each site hosted elsewhere are up to date, for its next backup |
 | `/srv/panel/update/` | The state and log of the last update |
 
 ## Site containers

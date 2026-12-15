@@ -75,7 +75,6 @@ for a reason; remove one once there is nothing left to watch.
 | [sodium_compat for PHP 7.0 in CI](#sodium_compat-for-php-70-in-ci) | Low | 2026-10-09 15:55 UTC | 1.24.2 is the newest 1.x and takes PHP 7; 2.x needs 8.1 |
 | [WP-CLI 2.12 in the plugins' Docker tests](#wp-cli-212-in-the-plugins-docker-tests) | Low | 2026-12-03 17:25 UTC | 2.12.0 is the last 2.x; WP-CLI 3 needs PHP 7.2.24, and the oldest cases run 7.1 |
 | [GNU tar: its words for a file that changes while it is read](#gnu-tar-its-words-for-a-file-that-changes-while-it-is-read) | Low | 2026-11-25 10:47 UTC | 1.35 on Ubuntu 24.04 and 26.04: exit 1 and three messages for a file changed, removed or shorter while read; exit 2 for one it cannot read |
-| [GNU tar: a file cut off by the end of its input, as a backup going on from a stopped one relies on it](#gnu-tar-a-file-cut-off-by-the-end-of-its-input-as-a-backup-going-on-from-a-stopped-one-relies-on-it) | Medium | 2026-12-14 22:02 UTC | On master, tar exits at the end of its input before it sets a cut-off file's time, so the file stays short with the time it was written; 1.35's source not read; not measured on Ubuntu. macOS's bsdtar fills it out with zeros and gives it the archive's time |
 | [The MariaDB image's bash and client, as the database browser and imports rely on them](#the-mariadb-images-bash-and-client-as-the-database-browser-and-imports-rely-on-them) | Medium | 2026-11-19 08:16 UTC | `mariadb:11.4` (11.4.13 on Ubuntu 24.04, rebuilt 2026-11-11) has bash 5.2 with `/dev/tcp`, and its client refuses a dump's commands; the engine test passes |
 | [Adminer: the pinned build and its advisories](#adminer-the-pinned-build-and-its-advisories) | High | 2026-12-08 19:13 UTC | 6.3.2 (2026-12-04) is out, bug fixes only, no new advisory; still pinned at 6.3.1-wpl7.1, move proposed; hooks unchanged in its file; base still PHP 8.4.28 |
 | [wordpress.org's directory, as the panel's closed flag reads it](#wordpressorgs-directory-as-the-panels-closed-flag-reads-it) | Medium | 2026-11-19 11:43 UTC | The feed still calls `bbpress` and `bbpress-private-replies` closed and misses `captcha`; the directory answers as `wporgListing` reads them |
@@ -1545,33 +1544,6 @@ for a reason; remove one once there is nothing left to watch.
   file truncated while `tar -czf` reads them.
 - **When it changes:** reworded messages go into `CHANGED_WHILE_READ_RE` and its test. Until then a
   backup of a busy site fails again on them, as it did before the change.
-
-## GNU tar: a file cut off by the end of its input, as a backup going on from a stopped one relies on it
-
-- **Priority:** Medium
-- **Last checked:** 2026-12-14 22:02 UTC. Read on master (savannah, `src/extract.c` and
-  `src/list.c`): when the input ends in a file's data, `extract_file` says "Unexpected EOF in
-  archive" and calls `skim_file`, which calls `paxfatal` at the same end of input, before
-  `set_stat`, where the header's time is set. So the file keeps the size it reached and the time it
-  was written. Not traced: that `paxfatal` exits. Not read: 1.35's source (savannah's old cgit
-  address answers 404). Not measured on Ubuntu: no GNU tar or Docker on the machine of this check.
-  Measured with macOS's bsdtar 3.5.3 (libarchive 3.7.4): a 200,000-byte file cut off after 60 KB
-  comes out 200,000 bytes long, ending in zeros, with the archive's time.
-- **The problem:** a backup of a site hosted elsewhere unpacks the files it copies into the site's
-  copy with `tar -xf -` on the server that keeps its backups. Until a backup has succeeded, the
-  next run keeps a file of the copy whose size and time match the site's listing. A run stopped in
-  the middle of a file must not leave one that looks whole.
-- **What we do about it:** nothing: every server has GNU tar (Ubuntu), and so does the panel's
-  Debian image. The class comment of `panel/src/services/externalBackup.ts` says so. A big file
-  filled out with zeros by the panel itself is written empty until it is read again (`pullFiles`
-  in `panel/src/jobs/handlers/import.ts`).
-- **Check:** GNU tar's NEWS for a release after 1.35, and the end-of-input path of `extract_file`
-  and `skim_file`. To measure on Ubuntu: `head -c` a tar of one big file to part of its length,
-  pipe that into `tar -xf -`, and check the file is short and has the current time.
-- **When it changes:** if tar sets a cut-off file's time, or fills it out, a stopped backup's next
-  run keeps it. Then unpack each batch into a folder of its own and move it into the copy once tar
-  has it all, or have the next run copy again the files the stopped run wrote last.
-
 ## RDAP: registry endpoints and bootstrap
 
 - **Priority:** Medium
