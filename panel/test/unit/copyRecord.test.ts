@@ -1,14 +1,16 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { CopyRecords } from '../../src/services/copyRecord.js';
+import { failNextRead } from '../failReads.js';
 
 /** The record of what a site's copy holds, and the logs of the runs that change it (services/copyRecord.ts). */
 
 function fresh() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'copy-record-'));
-  return { r: new CopyRecords(dir), log: path.join(dir, '1.run.gz') };
+  return { r: new CopyRecords(dir), log: path.join(dir, '1.run.gz'), record: path.join(dir, '1.record.gz') };
 }
 
 const files = async (r: CopyRecords) => Object.fromEntries([...((await r.read(1))?.files ?? [])].sort(([a], [b]) => a.localeCompare(b)));
@@ -92,6 +94,44 @@ describe('the record of a copy', () => {
     r.finish(1);
     await r.settle(1);
     expect(Object.keys(await files(r))).toEqual(['a', 'b', 'c']);
+  });
+
+  it('fails a read the disk does not answer, and has the record for the next one', async () => {
+    const { r } = fresh();
+    await threeFiles(r);
+    const failing = failNextRead('1.record.gz');
+    try {
+      await expect(r.read(1)).rejects.toThrow(/could not read its record.*EIO/);
+    } finally {
+      failing.mockRestore();
+    }
+    expect(Object.keys(await files(r))).toEqual(['a', 'b', 'c']);
+  });
+
+  it('leaves the log of a run and the record as they were when the log cannot be read for a moment', async () => {
+    const { r, log } = fresh();
+    await threeFiles(r);
+    r.begin(1, 'run-2', 2000, 'copy-a');
+    r.touch(1, ['b']);
+    const failing = failNextRead('1.run.gz');
+    try {
+      await expect(r.read(1)).rejects.toThrow(/EIO/);
+    } finally {
+      failing.mockRestore();
+    }
+    expect(fs.existsSync(log)).toBe(true);
+    // Settled on the next read: b was touched and not vouched for.
+    expect(Object.keys(await files(r))).toEqual(['a', 'c']);
+  });
+
+  it('takes a record that does not unpack, or does not read as one, for none: the copy starts over', async () => {
+    const { r, record } = fresh();
+    await threeFiles(r);
+    fs.writeFileSync(record, 'not gzip');
+    expect(await r.read(1)).toBeNull();
+    await threeFiles(r);
+    fs.writeFileSync(record, zlib.gzipSync('{"copy":"copy-a","applied":"run-1"}\n["a",1]\n'));
+    expect(await r.read(1)).toBeNull();
   });
 
   it('drops the record when a log does not unpack: nothing says which files the run touched', async () => {

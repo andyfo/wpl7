@@ -23,6 +23,11 @@ import zlib from 'node:zlib';
  * record's other files, without those it touched, and adds those it vouched for, with the time its
  * listing began. The record names the last run settled into it, so settling a log twice changes
  * nothing.
+ *
+ * A record or a log that is there but does not read as one says nothing, and goes: the next backup
+ * starts the copy over. A disk that cannot be read is no such answer. The read fails, and the
+ * caller's run with it, and the record and the log stay as they were for the next run: taken for
+ * no record, one bad read would empty a copy that hours of copying went into.
  */
 
 /** A file as the record vouches for it: its size and modification time in the copy, and since when (unix seconds). */
@@ -102,13 +107,12 @@ export class CopyRecords {
     let log: RunLog | null;
     try {
       log = await this.readRun(id);
-    } catch {
+    } catch (err) {
+      if (!(err instanceof NotARecord)) throw err;
       // A log that does not unpack says nothing of what the run touched: nothing it touched is vouched for.
-      log = null;
-      if (fs.existsSync(this.file(id, 'run'))) {
-        await this.writeRecordOrDrop(id, null);
-        fs.rmSync(this.file(id, 'run'), { force: true });
-      }
+      await this.writeRecordOrDrop(id, null);
+      fs.rmSync(this.file(id, 'run'), { force: true });
+      return;
     }
     if (log === null) return;
     const before = await this.readRecord(id);
@@ -165,26 +169,19 @@ export class CopyRecords {
     fs.appendFileSync(this.file(id, 'run'), zlib.gzipSync(`${lines.join('\n')}\n`), { mode: 0o600 });
   }
 
-  /** The record, or null when there is none, or none that can be read: then the next backup starts the copy over. */
+  /**
+   * The record, or null when there is none, or what is there does not read as one: then the next
+   * backup starts the copy over. A disk that cannot be read throws.
+   */
   private async readRecord(id: number): Promise<CopyRecord | null> {
+    let text: string | null;
     try {
-      const text = await readGzip(this.file(id, 'record'), false);
-      if (text === null) return null;
-      const lines = text.split('\n');
-      const header = JSON.parse(lines[0] ?? '') as { copy?: unknown; applied?: unknown };
-      if (typeof header.copy !== 'string') return null;
-      const files = new Map<string, VouchedFile>();
-      for (let i = 1; i < lines.length; i++) {
-        const line = lines[i]!;
-        if (!line) continue;
-        const [p, s, m, t] = JSON.parse(line) as [string, number, number, number];
-        files.set(p, { s, m, t });
-        if (i % LINES_PER_TURN === 0) await turn();
-      }
-      return { copy: header.copy, applied: typeof header.applied === 'string' ? header.applied : null, files };
-    } catch {
-      return null;
+      text = await readGzip(this.file(id, 'record'), false);
+    } catch (err) {
+      if (err instanceof NotARecord) return null;
+      throw err;
     }
+    return text === null ? null : parseRecord(text);
   }
 
   private async writeRecordOrDrop(id: number, record: CopyRecord | null): Promise<void> {
@@ -238,15 +235,53 @@ export class CopyRecords {
   }
 }
 
-/** A gzip file's text, or null when it is not there. `lenient` reads one cut off as far as it goes. */
+/** A file of the record, or of a run's log, that is there but does not unpack. */
+class NotARecord extends Error {}
+
+/**
+ * A gzip file's text, or null when it is not there. `lenient` reads one cut off as far as it goes.
+ * Content that does not unpack is NotARecord; a disk that cannot be read throws its own error.
+ */
 async function readGzip(file: string, lenient: boolean): Promise<string | null> {
   let data: Buffer;
   try {
     data = await fsp.readFile(file);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw err;
+    throw new Error(`The panel could not read its record of the site's copy, which is kept: ${err instanceof Error ? err.message : String(err)}`, { cause: err });
   }
   const opts = lenient ? { finishFlush: zlib.constants.Z_SYNC_FLUSH } : {};
-  return (await gunzip(data, opts)).toString('utf8');
+  try {
+    return (await gunzip(data, opts)).toString('utf8');
+  } catch (err) {
+    throw new NotARecord(`${path.basename(file)} does not unpack: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/** A record's text as a record, or null when it does not read as one. */
+async function parseRecord(text: string): Promise<CopyRecord | null> {
+  const lines = text.split('\n');
+  let header: unknown;
+  try {
+    header = JSON.parse(lines[0] ?? '');
+  } catch {
+    return null;
+  }
+  const { copy, applied } = (header ?? {}) as { copy?: unknown; applied?: unknown };
+  if (typeof copy !== 'string') return null;
+  const files = new Map<string, VouchedFile>();
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (!line) continue;
+    let f: unknown;
+    try {
+      f = JSON.parse(line);
+    } catch {
+      return null;
+    }
+    if (!Array.isArray(f) || typeof f[0] !== 'string' || typeof f[1] !== 'number' || typeof f[2] !== 'number' || typeof f[3] !== 'number') return null;
+    files.set(f[0], { s: f[1], m: f[2], t: f[3] });
+    if (i % LINES_PER_TURN === 0) await turn();
+  }
+  return { copy, applied: typeof applied === 'string' ? applied : null, files };
 }

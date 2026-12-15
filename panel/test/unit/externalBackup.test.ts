@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { backups } from '../../src/db/schema.js';
 import { makeApp } from '../helpers.js';
 import { connectionRow, externalWorld, runJob, shopFiles, siteRow } from '../connectWorld.js';
+import { failNextRead } from '../failReads.js';
 
 /** Backups of a site hosted elsewhere: a copy kept up to date, and an ordinary backup packed from it. */
 
@@ -154,6 +155,31 @@ describe('backups of a site hosted elsewhere', () => {
     const row = w.db.select().from(backups).where(eq(backups.id, result!.backupId as number)).get()!;
     expect(tarList(path.join(row.path, 'files.tar.gz'))).not.toContain('wordpress/wp-config.php');
     expect(JSON.parse(fs.readFileSync(path.join(root, 'copy.json'), 'utf8'))).toEqual({ siteId: siteRow(w).id, copy: expect.any(String) });
+  });
+
+  it('fails, and keeps the copy, when the record of the copy cannot be read for a moment', async () => {
+    const { w, fake } = await externalWorld({ real: true });
+    expect((await backupOnce(w)).job.status).toBe('succeeded');
+    const { wordpress: mirror } = w.core.externalBackups.mirrorOf({ slug: 'shop' });
+    const config = shopFiles()['wp-config.php'] as string;
+    // From now on the site's wp-config.php cannot be read: the copy has the only one.
+    fake.unreadable.add('wp-config.php');
+    const failing = failNextRead(`${siteRow(w).id}.record.gz`);
+    let failed: Awaited<ReturnType<typeof backupOnce>>;
+    try {
+      failed = await backupOnce(w);
+    } finally {
+      failing.mockRestore();
+    }
+    expect(failed.job.status).toBe('failed');
+    expect(failed.job.error).toMatch(/could not read its record.*EIO/);
+    expect(fs.readFileSync(path.join(mirror, 'wp-config.php'), 'utf8')).toBe(config);
+
+    const { job, log, result } = await backupOnce(w);
+    expect(job.status, log.join('\n')).toBe('succeeded');
+    const row = w.db.select().from(backups).where(eq(backups.id, result!.backupId as number)).get()!;
+    expect(tarList(path.join(row.path, 'files.tar.gz'))).toContain('wordpress/wp-config.php');
+    expect(fs.readFileSync(path.join(mirror, 'wp-config.php'), 'utf8')).toBe(config);
   });
 
   it('copies again a big file that came back short every time, after a try that then failed', async () => {
