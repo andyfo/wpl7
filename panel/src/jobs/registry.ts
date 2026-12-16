@@ -95,9 +95,10 @@ export interface RegistryEntry<TSchema extends z.ZodType = z.ZodType> {
   handler: (ctx: JobContext<z.infer<TSchema>>, services: CoreServices) => Promise<void>;
   /**
    * How long one job may run (jobDeadline): 30 minutes when left out. A function works it out from
-   * the job's payload, for a job that is asked to do more than its usual work - a backup first.
+   * the job's payload, for a job that is asked to do more than its usual work - a backup first -
+   * and from its site (JobFacts).
    */
-  timeoutMs?: number | ((payload: z.infer<TSchema>) => number);
+  timeoutMs?: number | ((payload: z.infer<TSchema>, facts: JobFacts) => number);
   /** Synchronous undo of state the enqueueing request reserved, when the job is canceled before it ran. */
   onQueuedCancel?: (payload: z.infer<TSchema>, services: CoreServices) => void;
   /**
@@ -124,12 +125,18 @@ const entry = <TSchema extends z.ZodType>(
 /** The longest delay a timer takes (about 24.8 days): Node fires a longer one at once. */
 const MAX_DEADLINE_MS = 2 ** 31 - 1;
 
+/** What a job's deadline may depend on besides its payload: the worker reads it from the job's site. */
+export interface JobFacts {
+  /** The job's site is hosted elsewhere: its backup copies the files over the web. */
+  external?: boolean;
+}
+
 /**
- * One job's deadline: its type's, worked out from its payload where the type says how, and 30
- * minutes for a type that sets none, and never more than a timer takes.
+ * One job's deadline: its type's, worked out from its payload and its site where the type says
+ * how, and 30 minutes for a type that sets none, and never more than a timer takes.
  */
-export function jobDeadline(entry: Pick<RegistryEntry, 'timeoutMs'> | undefined, payload: unknown): number {
-  const ms = typeof entry?.timeoutMs === 'function' ? entry.timeoutMs(payload) : entry?.timeoutMs;
+export function jobDeadline(entry: Pick<RegistryEntry, 'timeoutMs'> | undefined, payload: unknown, facts: JobFacts = {}): number {
+  const ms = typeof entry?.timeoutMs === 'function' ? entry.timeoutMs(payload, facts) : entry?.timeoutMs;
   return Math.min(ms ?? 30 * 60_000, MAX_DEADLINE_MS);
 }
 
@@ -139,10 +146,19 @@ export function jobDeadline(entry: Pick<RegistryEntry, 'timeoutMs'> | undefined,
  * and an update whose deadline ran out during the backup would fail without updating anything.
  */
 const BACKUP_TIME_MS = 60 * 60_000;
+/**
+ * A site hosted elsewhere's: its files come through its own web server, a request at a time, and
+ * the first backup of a big site on a slow host takes hours. One that runs out of time is not
+ * lost: the next goes on from the files it copied (services/externalBackup.ts).
+ */
+const EXTERNAL_BACKUP_TIME_MS = 12 * 3600_000;
+const backupTime = (facts: JobFacts): number => (facts.external ? EXTERNAL_BACKUP_TIME_MS : BACKUP_TIME_MS);
 const plusBackup =
   (ms: number) =>
-  (payload: { backupFirst?: boolean }): number =>
-    ms + (payload.backupFirst ? BACKUP_TIME_MS : 0);
+  (payload: { backupFirst?: boolean }, facts: JobFacts): number =>
+    ms + (payload.backupFirst ? backupTime(facts) : 0);
+/** The same for a job a site hosted elsewhere never runs (it is refused): a hosted site's backup. */
+const plusHostedBackup = (ms: number) => (payload: { backupFirst?: boolean }) => plusBackup(ms)(payload, {});
 
 /**
  * A recovery (jobs/handlers/recover.ts) fetches a backup and restores it, for each site it brings back
@@ -180,7 +196,7 @@ const registry: Partial<Record<JobType, RegistryEntry>> = {
   'site.reconcile': entry(siteReconcilePayload, siteReconcile, 20 * 60_000) as RegistryEntry,
   'site.objectCache': entry(siteObjectCachePayload, siteObjectCache, 10 * 60_000) as RegistryEntry,
   'site.updateDomains': entry(siteUpdateDomainsPayload, siteUpdateDomains, 20 * 60_000) as RegistryEntry,
-  'backup.create': entry(backupCreatePayload, backupCreate, BACKUP_TIME_MS) as RegistryEntry,
+  'backup.create': entry(backupCreatePayload, backupCreate, (_payload, facts) => backupTime(facts)) as RegistryEntry,
   'backup.restore': entry(backupRestorePayload, backupRestore, 60 * 60_000) as RegistryEntry,
   // Twelve hours: a first backfill of a year of backups over a domestic uplink is a real
   // thing to ask for, and the lane means nothing else is waiting on it.
@@ -211,7 +227,7 @@ const registry: Partial<Record<JobType, RegistryEntry>> = {
   'database.delete': entry(databaseDeletePayload, databaseDelete),
   'database.password': entry(databasePasswordPayload, databasePassword),
   // Two hours for the dump itself (a gigabyte loads in minutes, not hours), and a backup's time when one goes first.
-  'database.import': entry(databaseImportPayload, databaseImport, plusBackup(2 * 3600_000)),
+  'database.import': entry(databaseImportPayload, databaseImport, plusHostedBackup(2 * 3600_000)),
   // An ALTER copies a big table row by row: it can take a while, and MariaDB is not hurried.
   'database.alter': entry(databaseAlterPayload, databaseAlter, 2 * 3600_000),
   'database.deleteUnused': entry(databaseDeleteUnusedPayload, databaseDeleteUnused),
@@ -252,7 +268,7 @@ const registry: Partial<Record<JobType, RegistryEntry>> = {
   // A pull of a big image over a slow link, or an 8 GB upload streamed to a worker; its health
   // gate has its own limit (ten minutes at most). A backup first gets its time on top.
   // A deploy canceled while it waits lets go of its upload, which is used up all the same.
-  'app.deploy': entry(appDeployPayload, appDeploy, plusBackup(60 * 60_000), appDeployQueuedCancel) as RegistryEntry,
+  'app.deploy': entry(appDeployPayload, appDeploy, plusHostedBackup(60 * 60_000), appDeployQueuedCancel) as RegistryEntry,
   // Two runs of half an hour at most each (list, unpack), and a restart.
   'app.mountUpload': entry(appMountUploadPayload, appMountUpload, 65 * 60_000, appMountUploadQueuedCancel) as RegistryEntry,
 };

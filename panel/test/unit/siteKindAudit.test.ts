@@ -57,6 +57,7 @@ const SITE_QUERY_REVIEW: Record<string, Record<string, Verdict>> = {
   },
   'jobs/worker.ts': {
     clearCaches: both('clearAfterChange leaves a site hosted elsewhere alone'),
+    deadlineFacts: both("reads the kind: a backup of a site hosted elsewhere gets longer"),
     enqueue: both("reads the kind, to put an external site's jobs in the external lanes"),
     rereadDatabases: both("reads the server of a site whose job changed a database; an external site's kick reads its backup server, which harms nothing"),
   },
@@ -246,6 +247,7 @@ const SITE_APP_REVIEW: Record<string, Record<string, AppVerdict>> = {
   },
   'jobs/worker.ts': {
     clearCaches: apps('clearAfterChange leaves a PHP site alone itself'),
+    deadlineFacts: apps('reads the kind only, for how long a job may run'),
     enqueue: apps('reads the kind, for the lanes'),
     rereadDatabases: ANY_SITE,
   },
@@ -420,6 +422,7 @@ const SITE_IMAGE_REVIEW: Record<string, Record<string, ImageVerdict>> = {
   },
   'jobs/worker.ts': {
     clearCaches: siteImage('isContainerApp('),
+    deadlineFacts: images('reads the kind only, for how long a job may run'),
     enqueue: images('reads the kind, for the lanes: a container app is hosted, so its jobs take its server\'s lanes'),
     rereadDatabases: images('reads the server of a site whose job changed a database; a container app\'s database is on the shared MariaDB too'),
   },

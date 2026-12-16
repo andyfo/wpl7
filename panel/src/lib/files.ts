@@ -288,6 +288,24 @@ export class LocalFiles implements FilesPort {
  */
 const NOT_THERE = 3;
 
+/**
+ * Prints the file `$1`, or exits NOT_THERE when cat finds no such file, or a file where a folder
+ * should be on the way: what LocalFiles takes for "not there" (isAbsent). A failed look at anything
+ * else - a disk that did not answer, a link that loops, a folder it may not enter - is not "not
+ * there", and fails with cat's words. `test -e` cannot tell the two apart: it says no to both. In
+ * the C locale, so the words are the same on every server.
+ */
+const READ_OPTIONAL = `LC_ALL=C; export LC_ALL
+exec 3>&1
+err=$(cat -- "$1" 2>&1 >&3 3>&-)
+rc=$?
+[ "$rc" -eq 0 ] && exit 0
+case $err in
+  *": No such file or directory"*|*": Not a directory"*) exit ${NOT_THERE} ;;
+esac
+printf '%s\n' "$err" >&2
+exit "$rc"`;
+
 export class ExecFiles implements FilesPort {
   constructor(private readonly exec: ExecPort) {}
 
@@ -366,7 +384,7 @@ export class ExecFiles implements FilesPort {
   }
 
   async readOptional(path: string): Promise<string | null> {
-    const res = await this.exec.run('sh', ['-c', `[ -e "$1" ] || exit ${NOT_THERE}; exec cat -- "$1"`, 'sh', path]);
+    const res = await this.exec.run('sh', ['-c', READ_OPTIONAL, 'sh', path]);
     if (res.exitCode === NOT_THERE) return null;
     if (res.exitCode !== 0) throw new Error(`read ${path} failed (exit ${res.exitCode}): ${res.stderr.trim()}`);
     return res.stdout;

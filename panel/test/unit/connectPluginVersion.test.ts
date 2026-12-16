@@ -15,7 +15,7 @@ import { pluginFolderEntries, pluginHeaderVersion } from '../../src/lib/zipWrite
  * its version - the header of wpl7-connect.php, WPL7_CONNECT_VERSION in the same file, and the
  * Stable tag in readme.txt - then pin the new version and hash here.
  */
-const PINNED = { version: '1.1.0', sha256: '2f6b4e05efb8e36850710cc1a8c8085ddc826398c3608d2512f733b66b0d8af7' };
+const PINNED = { version: '1.2.0', sha256: '4d09ccccab4aa1e4ee8b1fa62bcf0cbb4dfdaafe4fe3e2e97e4265bd6ffde288' };
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../connect-plugin/wpl7-connect');
 

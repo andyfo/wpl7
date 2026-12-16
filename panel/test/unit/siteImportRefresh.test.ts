@@ -109,6 +109,24 @@ describe('refreshing an imported site from the old site', () => {
     expect(fs.readFileSync(path.join(wordpress, 'wp-content', 'uploads', 'after.txt'), 'utf8')).toBe('written after the import');
   });
 
+  it('keeps the copy of a big file that changed every time it was read, rather than an empty one', async () => {
+    const huge = Buffer.alloc(65 * 1024 * 1024, 3);
+    const world = await connected({ fake: { files: { ...oldSiteFiles(), 'wp-content/uploads/huge.bin': huge }, maxBytes: 8 * 1024 * 1024 } });
+    const { w, id, fake } = world;
+    w.core.imports.start(id, CHOICES);
+    expect((await settle(w, id)).status).toBe('done');
+    const wordpress = sitePaths(w.config, 'willow').wordpress;
+    // Changed on the old site since, and changing again under each of the three reads of it.
+    fake.writeFile('wp-content/uploads/huge.bin', Buffer.alloc(65 * 1024 * 1024, 4));
+    fake.failNext('range', 'changed', 'changed', 'changed');
+    const job = w.core.imports.refresh(id);
+    await settle(w, id);
+    const log = logOf(w, job.id);
+    expect(jobStatus(w, job.id), log.join('\n')).toBe('succeeded');
+    expect(log.join('\n')).toContain('wp-content/uploads/huge.bin');
+    expect(fs.readFileSync(path.join(wordpress, 'wp-content', 'uploads', 'huge.bin')).equals(huge)).toBe(true);
+  });
+
   it('leaves the site as it was when the old site stops answering before anything is replaced', async () => {
     const { w, id, fake, site, wordpress } = await imported();
     const before = fs.readFileSync(path.join(wordpress, 'index.php'), 'utf8');

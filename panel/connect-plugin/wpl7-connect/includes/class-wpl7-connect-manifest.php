@@ -785,6 +785,12 @@ final class WPL7_Connect_Manifest
         if ($flags) {
             $e['f'] = self::flag_names($flags);
         }
+        if ($type === self::TYPE_FILE) {
+            $changed = self::changed_at($row, $ctx);
+            if ($changed !== null) {
+                $e['c'] = $changed;
+            }
+        }
         if ($row['target'] !== null) {
             $e['l'] = WPL7_Connect_Plugin::utf8_display($row['target']);
             if (!WPL7_Connect_Plugin::is_utf8($row['target'])) {
@@ -879,6 +885,30 @@ final class WPL7_Connect_Manifest
             fclose($fh);
         }
         return 'missing';
+    }
+
+    /**
+     * When a listed file last changed, as it is now: its mtime or its ctime, whichever is later,
+     * of the file a read of the entry finds (resolve), so a followed link's target. The ctime moves
+     * with every write and with a time set back by hand, so the panel can tell a file it copied
+     * since from one that changed since. A followed link's own times count too: pointed at another
+     * file, it shows as changed. Null when the entry no longer leads to a file.
+     */
+    public static function changed_at($row, $ctx)
+    {
+        $found = self::resolve($row, $ctx);
+        if (!is_array($found)) {
+            return null;
+        }
+        $at = max((int) $found['st']['mtime'], (int) $found['st']['ctime']);
+        if ((int) $row['flags'] & self::FLAG_LINK) {
+            $own = @lstat($found['abs']);
+            if ($own === false) {
+                return null;
+            }
+            $at = max($at, (int) $own['mtime'], (int) $own['ctime']);
+        }
+        return $at;
     }
 
     private static function same_file($a, $b)

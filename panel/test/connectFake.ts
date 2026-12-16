@@ -138,6 +138,8 @@ export class FakeConnectedSite extends FakeSourceSite {
     );
     this.connection = { id: opts.connectionId, publicKey: opts.publicKey };
     this.currentHome = this.home;
+    // As WPL7 Connect 1.2.0 lists files: with when each last changed.
+    this.changeTimes = true;
     // A statement that runs until it is stopped: the batch waits for db_kill, and ends interrupted.
     const inner = this.transport;
     this.transport = async (req) => {

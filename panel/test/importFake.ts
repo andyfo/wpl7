@@ -61,8 +61,8 @@ export class FakeSourceSite {
   readonly endpoint: string;
   /** Every action asked for, in order. */
   requests: string[] = [];
-  /** Answer the next call of an action with this status (a 503, a network error). */
-  private failures = new Map<string, (number | 'network')[]>();
+  /** Answer the next call of an action with this status (a 503, a network error), or as usual ('ok'). */
+  private failures = new Map<string, (number | 'network' | 'ok' | 'changed')[]>();
   /** The REST route answers like a host that blocks /wp-json/: a 404 page without the protocol header. */
   blockRest = false;
   /** Raw range bodies come back altered, as a host's output filter would. */
@@ -104,8 +104,17 @@ export class FakeSourceSite {
   private pendingChanges = new Map<string, Buffer>();
   /** The modification time of a file changed by `writeFile`; every other file is from 2023. */
   private mtimes = new Map<string, number>();
+  /** When a file last changed, mtime aside: its ctime, moved by `writeFile` and `setMtime`. */
+  private ctimes = new Map<string, number>();
+  /** The files' change times in the listing (`c`), as WPL7 Connect 1.2.0 gives them. */
+  changeTimes = false;
   /** The current snapshot's `since`: files not changed from then on are listed as unchanged. */
   private since: number | null = null;
+
+  /** The `since` the last listing was started with, if any. */
+  get listedSince(): number | null {
+    return this.since;
+  }
 
   /** The plugin's REST namespace and query variable, and the header its answers carry. */
   protected readonly plugin: { name: string; marker: string };
@@ -127,7 +136,11 @@ export class FakeSourceSite {
     this.endpoint = `${this.home}/wp-json/${plugin.name}/v1/`;
   }
 
-  failNext(action: string, ...how: (number | 'network')[]): void {
+  /**
+   * `'ok'` answers that call as usual: failNext('files', 'ok', 403) fails the second call only.
+   * `'changed'` answers it as a file that changed while it was read (`range`).
+   */
+  failNext(action: string, ...how: (number | 'network' | 'ok' | 'changed')[]): void {
     this.failures.set(action, [...(this.failures.get(action) ?? []), ...how]);
   }
 
@@ -135,12 +148,26 @@ export class FakeSourceSite {
   writeFile(path: string, content: string | Buffer): void {
     this.opts.files[path] = Buffer.from(content);
     this.mtimes.set(path, Math.floor(Date.now() / 1000) + this.clockSkewS);
+    this.ctimes.set(path, Math.floor(Date.now() / 1000) + this.clockSkewS);
+  }
+
+  /** A file's contents and modification time set as given, as an unpacked archive or `touch -d` leaves them: its ctime moves all the same. */
+  setFile(path: string, content: string | Buffer, mtime: number): void {
+    this.opts.files[path] = Buffer.from(content);
+    this.mtimes.set(path, mtime);
+    this.ctimes.set(path, Math.floor(Date.now() / 1000) + this.clockSkewS);
+  }
+
+  /** When the file last changed: its mtime or its ctime, whichever is later. */
+  private changedAt(path: string, mtime: number): number {
+    return Math.max(mtime, this.ctimes.get(path) ?? 0);
   }
 
   /** A file deleted on the old site between pulls. */
   deleteFile(path: string): void {
     delete this.opts.files[path];
     this.mtimes.delete(path);
+    this.ctimes.delete(path);
   }
 
   /** A file moved on the old site between pulls, its times kept: what renaming its folder does. */
@@ -151,6 +178,10 @@ export class FakeSourceSite {
     if (mtime !== undefined) this.mtimes.set(to, mtime);
     else this.mtimes.delete(to);
     this.mtimes.delete(from);
+    const ctime = this.ctimes.get(from);
+    if (ctime !== undefined) this.ctimes.set(to, ctime);
+    else this.ctimes.delete(to);
+    this.ctimes.delete(from);
   }
 
   /** The file changes on the old site once the snapshot has it: its next read sees the new content. */
@@ -165,6 +196,11 @@ export class FakeSourceSite {
 
   count(action: string): number {
     return this.requests.filter((a) => a === action).length;
+  }
+
+  /** How many times the panel read a file's contents (a range of it, or the file in a bundle). */
+  readsOf(path: string): number {
+    return this.reads.get(path) ?? 0;
   }
 
   get maxBytes(): number {
@@ -187,6 +223,7 @@ export class FakeSourceSite {
     this.requests.push(action);
     const failure = this.failures.get(action)?.shift();
     if (failure === 'network') throw new Error('socket hang up');
+    if (failure === 'changed') return this.error(409, 'changed', { size: 0, mtime: 0 });
     if (typeof failure === 'number') return this.error(failure, 'internal');
     const before = this.beforeSignature(action, req, via);
     if (before) return before;
@@ -315,6 +352,7 @@ export class FakeSourceSite {
           done,
           entries: done ? this.files.length : Math.floor(this.files.length / 2),
           bytes: this.files.reduce((n, f) => n + (f.data?.length ?? 0), 0),
+          files: this.files.filter((f) => f.type === 'f').length,
           dirs_pending: done ? 0 : 1,
           warnings: done ? [...this.snapshotWarnings, ...(unreadable > 0 ? [{ code: 'unreadable', count: unreadable }] : [])] : [],
         });
@@ -338,7 +376,8 @@ export class FakeSourceSite {
               md: f.type === 'd' ? '755' : '644',
               t: f.type,
               ...(f.link ? { l: f.link } : {}),
-              ...(f.flags ? { f: f.flags } : this.since !== null && f.type === 'f' && f.mtime < this.since ? { f: ['unchanged'] } : {}),
+              ...(f.flags ? { f: f.flags } : this.since !== null && f.type === 'f' && this.changedAt(f.path, f.mtime) < this.since ? { f: ['unchanged'] } : {}),
+              ...(this.changeTimes && f.type === 'f' && this.opts.files[f.path] !== undefined ? { c: this.changedAt(f.path, this.mtimes.get(f.path) ?? 1_700_000_000) } : {}),
               ...(utf8.toString('utf8') === f.path ? {} : { pb: utf8.toString('base64') }),
               ...(f.data && f.data.length <= 1024 * 1024 ? { h: sha256(f.data) } : {}),
             };

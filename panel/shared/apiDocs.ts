@@ -2350,7 +2350,7 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
         method: 'GET',
         path: '/api/jobs/types',
         summary: 'Every job type with its name, description, category and time limit',
-        returns: '{items: [{type, label, description, category, internal, timeoutMs, timeoutWithBackupMs?}]}',
+        returns: '{items: [{type, label, description, category, internal, timeoutMs, timeoutWithBackupMs?, external?: {timeoutMs, timeoutWithBackupMs?}}]}',
         level: 'read',
       },
       {

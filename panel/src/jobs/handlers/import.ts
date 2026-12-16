@@ -325,6 +325,13 @@ function listingNote(w: { code: string; count?: number; detail?: string }): { le
   }
 }
 
+/** A file read whole and written into a batch: the size and the modification time it was written with. */
+export interface CopiedFile {
+  entry: FileEntry;
+  size: number;
+  mtime: number;
+}
+
 /**
  * The files, page by page of the listing, into the staging folder. `onPage` sees every page of the
  * listing as it arrives, before any of it is copied, files left unchanged since a refresh's
@@ -339,7 +346,19 @@ export async function pullFiles(
   wordpressDir: string,
   cursor: ImportCursor,
   commit: () => Promise<void>,
-  opts: { onPage?: (entries: FileEntry[]) => void | Promise<void>; alreadyThere?: (entry: FileEntry) => boolean } = {},
+  opts: {
+    onPage?: (entries: FileEntry[]) => void | Promise<void>;
+    alreadyThere?: (entry: FileEntry) => boolean;
+    /** A file the caller has as it is on the site, which is not copied. In place of the rule above: listed unchanged, and not refused by alreadyThere. */
+    keep?: (entry: FileEntry) => boolean;
+    /** Before the files of a page, or the files read again, are written: those files. */
+    onWrite?: (entries: FileEntry[]) => void | Promise<void>;
+    /**
+     * Once tar has a batch on disk: the files in it that were read whole, with the size and the
+     * modification time they were written with. A file filled out with zeros is not among them.
+     */
+    onCopied?: (files: CopiedFile[]) => void | Promise<void>;
+  } = {},
 ): Promise<void> {
   ctx.info(cursor.filesAfterId > 0 ? 'Copying the files, from where the last run stopped…' : 'Copying the files…');
   const maxBytes = Math.max(64 * 1024, ping.limits.max_bytes);
@@ -389,12 +408,16 @@ export async function pullFiles(
     return null;
   };
 
-  /** Stream a big file into the open tar; false when it changed under the read and was padded. */
-  const streamLarge = async (tar: TarWriter, entry: FileEntry, name: Buffer): Promise<'done' | 'padded' | 'missing'> => {
+  /**
+   * Stream a big file into the open tar, and say how it went: `padded` when it changed under the
+   * read and was filled out with zeros, or changed before anything of it was written. `done` comes
+   * with the size and the time it was written with.
+   */
+  const streamLarge = async (tar: TarWriter, entry: FileEntry, name: Buffer): Promise<{ outcome: 'done' | 'padded' | 'missing'; size: number; mtime: number }> => {
     const started = Date.now();
     const first = await client.range(entry.id, 0, chunk, 'refresh');
-    if (first.kind === 'missing') return 'missing';
-    if (first.kind === 'changed') return 'padded';
+    if (first.kind === 'missing') return { outcome: 'missing', size: 0, mtime: 0 };
+    if (first.kind === 'changed') return { outcome: 'padded', size: 0, mtime: 0 };
     chunk = nextChunkSize(Math.max(first.data.length, 1), Date.now() - started, maxBytes);
     await tar.beginFile({ name, mode: safeMode(entry.md, false), mtime: first.mtime }, first.size);
     await tar.writeFileData(first.data);
@@ -416,7 +439,7 @@ export async function pullFiles(
     }
     await tar.endFile();
     cursor.bytesDone += first.data.length;
-    return result;
+    return { outcome: result, size: first.size, mtime: first.mtime };
   };
 
   /** Write one page of the listing, in as many tar batches as its sizes ask for. */
@@ -436,6 +459,7 @@ export async function pullFiles(
         retried: cursor.retried,
       });
       const startedAt = i;
+      const copied: CopiedFile[] = [];
       try {
         await extractInto(server, wordpressDir, async (tar) => {
           while (i < entries.length && batchBytes < BATCH_BYTES && batchEntries < BATCH_ENTRIES) {
@@ -494,6 +518,7 @@ export async function pullFiles(
                     if (got.error !== 'missing') cursor.skipped.unreadable++;
                   } else {
                     await tar.addFile({ name: entryPath(e).bytes, mode: safeMode(e.md, false), mtime: got.mtime }, got.data);
+                    copied.push({ entry: e, size: got.data.length, mtime: got.mtime });
                     cursor.filesDone++;
                     cursor.bytesDone += got.data.length;
                     batchBytes += got.data.length;
@@ -511,19 +536,20 @@ export async function pullFiles(
               const whole = await readWhole(entry);
               if (whole) {
                 await tar.addFile({ name, mode: safeMode(entry.md, false), mtime: whole.mtime }, whole.data);
+                copied.push({ entry, size: whole.data.length, mtime: whole.mtime });
                 if (!rereading) cursor.filesDone++;
                 cursor.bytesDone += whole.data.length;
                 batchBytes += whole.data.length;
               }
             } else {
-              const outcome = await streamLarge(tar, entry, name);
-              if (outcome === 'padded') {
+              const streamed = await streamLarge(tar, entry, name);
+              if (streamed.outcome === 'padded') {
                 const tries = (cursor.retried[entry.id] ?? 0) + 1;
                 cursor.retried[entry.id] = tries;
                 if (tries <= MAX_REREADS) cursor.retry.push(entry.id);
                 else cursor.skipped.changed.push(entry.p);
-              }
-              if (outcome !== 'missing' && !rereading) cursor.filesDone++;
+              } else if (streamed.outcome === 'done') copied.push({ entry, size: streamed.size, mtime: streamed.mtime });
+              if (streamed.outcome !== 'missing' && !rereading) cursor.filesDone++;
               batchBytes += entry.s;
             }
             i++;
@@ -539,6 +565,7 @@ export async function pullFiles(
       // Written down only once tar has the whole batch on disk.
       if (!rereading) cursor.filesAfterId = lastId;
       await commit();
+      if (copied.length > 0) await opts.onCopied?.(copied);
       if (i === startedAt) break;
     }
   };
@@ -558,8 +585,12 @@ export async function pullFiles(
       throw err;
     }
     await opts.onPage?.(page.entries);
-    const fresh = page.entries.filter((e) => !((e.f ?? []).includes('unchanged') && (opts.alreadyThere?.(e) ?? true)));
-    if (fresh.length > 0) await writePage(fresh, false);
+    const kept = opts.keep ?? ((e: FileEntry) => (e.f ?? []).includes('unchanged') && (opts.alreadyThere?.(e) ?? true));
+    const fresh = page.entries.filter((e) => !kept(e));
+    if (fresh.length > 0) {
+      await opts.onWrite?.(fresh);
+      await writePage(fresh, false);
+    }
     // Unchanged files after the last one copied are done with too.
     const last = page.entries.at(-1);
     if (last && last.id > cursor.filesAfterId && (fresh.length === 0 || cursor.filesAfterId === fresh.at(-1)!.id)) {
@@ -578,6 +609,7 @@ export async function pullFiles(
       const page = await client.files(cursorSnapshot(cursor), id - 1, 1);
       if (page.entries[0]?.id === id) entries.push(page.entries[0]);
     }
+    await opts.onWrite?.(entries);
     await writePage(entries, true);
     // Read again: off the list. One that changed yet again was put back at its end.
     cursor.retry = cursor.retry.slice(ids.length);

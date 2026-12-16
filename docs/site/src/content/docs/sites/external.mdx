@@ -18,6 +18,7 @@ sources:
   - panel/src/services/connectFiles.ts
   - panel/src/services/connectDb.ts
   - panel/src/services/externalBackup.ts
+  - panel/src/services/copyRecord.ts
   - panel/src/services/alerts.ts
   - panel/src/lib/siteKind.ts
   - panel/src/lib/httpProbe.ts
@@ -94,6 +95,8 @@ A backup copies the site's files and database to the server that keeps its backu
 them as every backup is packed. Each backup after the first copies only what changed.
 `wp-config.php` is in it. The first backup copies every file, which takes a while on a large site.
 <Since v="0.6.0" /> **Stop backup** stops it. See [Stop a backup](/docs/backups/overview/#stop-a-backup).
+A first backup that is stopped, fails or runs out of time is not started over: the next one goes on
+from the files it copied.
 
 The **Files** and **Database** tabs ask the plugin for each step, as the site's own PHP user. A
 change made twice by a retry is made once: the plugin keeps each change's answer for ten minutes.
@@ -111,6 +114,8 @@ Every change is in the plugin's log on **Settings → WPL7 Connect**.
 - Multisite networks and sites on Windows cannot be connected.
 - A backup is restored by hand. See [Restore and download](/docs/backups/restore/#restore-a-site-hosted-elsewhere).
 - A backup is not a copy of one instant: the site keeps changing while it is copied.
+- Before WPL7 Connect 1.2.0, a backup that goes on from one that stopped can copy again files the
+  stopped one copied.
 - Only `help` and the commands that a plugin
   [registered with WPL7 Connect](/docs/integrations/connect-commands/) run. WP-CLI's other commands
   do not.

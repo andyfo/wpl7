@@ -12,7 +12,7 @@ import { COMMAND_JOBS, jobToDto, liveJobToDto, ofASite, seesCommands, viewerOf }
 import { requireAccess } from '../plugins/auth.js';
 import type { JobRow } from '../db/schema.js';
 import { backupPolicyPart } from '../../shared/scheduleActions.js';
-import { getRegistry, jobDeadline } from '../jobs/registry.js';
+import { getRegistry, jobDeadline, type JobFacts } from '../jobs/registry.js';
 import type { AppDeps } from './deps.js';
 
 const idParams = z.object({ id: z.coerce.number().int().positive() });
@@ -105,17 +105,23 @@ export function registerJobRoutes(app: FastifyInstance, deps: AppDeps): void {
     const info: Record<string, JobTypeInfo> = JOB_TYPE_INFO;
     return {
       items: (Object.keys(JOB_TYPE_INFO) as JobType[]).map((type) => {
-        // As usually queued, and - for an update - when it backs the site up first.
-        const timeoutMs = jobDeadline(registry[type], {});
-        const withBackup = jobDeadline(registry[type], { backupFirst: true });
+        // As usually queued, and - for an update - when it backs the site up first; for a site the
+        // panel hosts, and for one hosted elsewhere, whose backup takes longer.
+        const limits = (facts: JobFacts) => {
+          const timeoutMs = jobDeadline(registry[type], {}, facts);
+          const withBackup = jobDeadline(registry[type], { backupFirst: true }, facts);
+          return { timeoutMs, ...(withBackup !== timeoutMs ? { timeoutWithBackupMs: withBackup } : {}) };
+        };
+        const hosted = limits({});
+        const external = limits({ external: true });
         return {
           type,
           label: info[type]!.label,
           description: info[type]!.description,
           category: info[type]!.category,
           internal: info[type]!.internal === true,
-          timeoutMs,
-          ...(withBackup !== timeoutMs ? { timeoutWithBackupMs: withBackup } : {}),
+          ...hosted,
+          ...(external.timeoutMs !== hosted.timeoutMs || external.timeoutWithBackupMs !== hosted.timeoutWithBackupMs ? { external } : {}),
         };
       }),
     };

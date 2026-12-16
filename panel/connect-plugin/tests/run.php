@@ -244,6 +244,30 @@ same(WPL7_Connect_Manifest::patterns(['*.bak', '.git/**']), array_merge(WPL7_Con
 same(WPL7_Connect_Manifest::flag_names(1 | 16 | 64), ['link', 'dangling', 'unchanged'], 'flag names');
 same(WPL7_Connect_Manifest::relative('/srv/www/a/b', '/srv/www'), 'a/b', 'relative: inside');
 same(WPL7_Connect_Manifest::relative('/srv/wwwx/a', '/srv/www'), null, 'relative: a sibling with the same start');
+$root = realpath(sys_get_temp_dir()) . '/wpl7c-' . getmypid();
+mkdir($root);
+$ctx = function ($follow) use ($root) {
+    return ['root' => $root, 'patterns' => WPL7_Connect_Manifest::patterns([]), 'follow' => $follow];
+};
+file_put_contents("$root/f.txt", 'file');
+touch("$root/f.txt", 1700000000);
+clearstatcache();
+$file = ['path' => 'f.txt', 'flags' => 0];
+same(WPL7_Connect_Manifest::changed_at($file, $ctx('none')), max(1700000000, filectime("$root/f.txt")), 'changed_at: the later of mtime and ctime');
+same(WPL7_Connect_Manifest::changed_at($file, $ctx('none')) > 1700000000, true, 'changed_at: a time set back still shows the change');
+// A link the listing followed: its target's times, which a change to the target moves.
+file_put_contents("$root/t.txt", 'target');
+symlink('t.txt', "$root/l.txt");
+touch("$root/t.txt", time() + 100000);
+clearstatcache();
+$link = ['path' => 'l.txt', 'flags' => WPL7_Connect_Manifest::FLAG_LINK];
+same(WPL7_Connect_Manifest::changed_at($link, $ctx('inside')), filemtime("$root/t.txt"), "changed_at: a followed link's target");
+same(WPL7_Connect_Manifest::changed_at($link, $ctx('none')), null, 'changed_at: a link, without links followed');
+unlink("$root/f.txt");
+same(WPL7_Connect_Manifest::changed_at($file, $ctx('none')), null, 'changed_at: a file that is gone');
+unlink("$root/l.txt");
+unlink("$root/t.txt");
+rmdir($root);
 
 // -- SQL, the same as WPL7 Migrate's ----------------------------------------------------------
 

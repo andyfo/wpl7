@@ -695,6 +695,8 @@ export interface JobTypeInfoDto {
   timeoutMs: number;
   /** An update's, when it backs the site up first: the backup's time on top. */
   timeoutWithBackupMs?: number;
+  /** The same for a site hosted elsewhere, where it differs: its backup takes longer. */
+  external?: { timeoutMs: number; timeoutWithBackupMs?: number };
 }
 
 // ---------------------------------------------------------------------------

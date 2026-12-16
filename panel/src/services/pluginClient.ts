@@ -163,8 +163,12 @@ export interface PingAnswer {
 export interface SnapshotAnswer {
   snapshot_id: string;
   done: boolean;
+  /** Everything listed, folders and links included. */
   entries: number;
+  /** The regular files' sizes, added up. */
   bytes: number;
+  /** The regular files. */
+  files?: number;
   dirs_pending?: number;
   warnings?: { code: string; count?: number; detail?: string }[];
 }
@@ -175,6 +179,8 @@ export interface FileEntry {
   p: string;
   s: number;
   m: number;
+  /** WPL7 Connect 1.2.0 on: when a regular file last changed, its mtime or ctime, whichever is later, as the page was read. */
+  c?: number;
   md: string;
   t: 'f' | 'd' | 'l';
   f?: string[];
