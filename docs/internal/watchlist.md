@@ -20,10 +20,10 @@ for a reason; remove one once there is nothing left to watch.
 | [RDAP: registry endpoints and bootstrap](#rdap-registry-endpoints-and-bootstrap) | Medium | 2026-11-13 13:08 UTC | .co, .io, .me and .us still absent from IANA; all four supplement endpoints publish `expiration`; RFC 8056 and ICANN's profile unchanged |
 | [Reminders: PHP and OS support dates](#reminders-php-and-os-support-dates) | Medium | 2026-11-13 13:02 UTC | All dates match; PHP 8.6 not out (GA due 2026-11-19); the interim Ubuntu 26.10 is not in the map |
 | [Reminders: Cloudflare token lifetime](#reminders-cloudflare-token-lifetime) | Medium | 2026-11-13 13:15 UTC | Contracts unchanged; neither verify endpoint is documented to take `cfoat_` OAuth tokens, so one would get no date |
-| [Traefik: an idle visitor's rate limit refills](#traefik-an-idle-visitors-rate-limit-refills) | High | 2026-12-08 19:13 UTC | Open upstream; 3.7.21, 3.8.1 and 2.11.65 have no fix; #13958 and #14329 still wait for review on `v3.7`; #14328 now links #13705, a memory fix that leaves the race; worked around |
-| [AMWScan: the pinned image and its signatures](#amwscan-the-pinned-image-and-its-signatures) | High | 2026-12-08 19:13 UTC | 0.21.20 is still the latest, pinned; engine test not run at this check |
+| [Traefik: an idle visitor's rate limit refills](#traefik-an-idle-visitors-rate-limit-refills) | High | 2026-12-16 09:22 UTC | Open upstream; 3.7.22, 3.8.2 and 2.11.66 have no fix; #13958 and #14329 still wait for review on `v3.7`; four new advisories, all fixed in 3.7.21, reach nothing WPL7 uses; worked around |
+| [AMWScan: the pinned image and its signatures](#amwscan-the-pinned-image-and-its-signatures) | High | 2026-12-16 09:22 UTC | 0.21.20 is still the latest, pinned; engine test not run at this check |
 | [AMWScan: WPL7's tuning of it](#amwscan-wpl7s-tuning-of-it) | Medium | 2026-12-01 14:45 UTC | 0.21.20 is still the latest; both overrides apply, `@preg_replace` is still dropped, and the probe signature `b694cdd3` is dropped only on a complete `sleep(…);` call alone on an indented line; engine test passes |
-| [SFTPGo: our build and its overwrite patch](#sftpgo-our-build-and-its-overwrite-patch) | High | 2026-12-08 19:13 UTC | 2.8.0 (2026-12-08) fixes four medium advisories, none of which WPL7's settings expose (one judged from the code only), and carries upstream's overwrite fix, which still leaves out the old mode and untruncated uploads; the patch no longer applies and 2.8.0 needs Go 1.27; still on 2.7.6, move proposed |
+| [SFTPGo: our build and its overwrite patch](#sftpgo-our-build-and-its-overwrite-patch) | High | 2026-12-16 09:22 UTC | No release or advisory since 2.8.0 (2026-12-08); `main` has 41 unreleased commits, none changing how an upload replaces a file, one in three files the patch touches; still on 2.7.6, move to 2.8.0 proposed |
 | [PHP security releases and the site image's floor](#php-security-releases-and-the-site-images-floor) | High | 2026-12-07 08:41 UTC | No release since 2026-11-19; 8.4.29, 8.5.14 and 8.6.1 are at RC1, due 2026-12-17. The bases, 0.5.0's and edge's images carry the floors; a notice's "between 14:00 and 14:30 UTC" is still read as its date alone; the 30-minute refresh starts 4 to 27 hours apart, every run passing |
 | [phpredis: the pinned 6.3.0](#phpredis-the-pinned-630) | Medium | 2026-12-01 14:58 UTC | 6.3.0 is the latest stable; 6.4.0 is at RC2, the first to build on PHP 8.6, which the panel does not offer yet |
 | [Redis in the site image](#redis-in-the-site-image) | Medium | 2026-12-01 14:58 UTC | Debian's 5:8.0.2-3+deb13u3, unchanged; three issues open on trixie. CVE-2026-82631 needs no module, but only the site's own PHP reaches it, which gains nothing; `LICENSE.txt` still offers AGPLv3 |
@@ -41,12 +41,12 @@ for a reason; remove one once there is nothing left to watch.
 | [Docker: the build cache and image names, as the nightly clean-up reads them](#docker-the-build-cache-and-image-names-as-the-nightly-clean-up-reads-them) | Medium | 2026-11-28 18:22 UTC | Docker 29.10.1: both prune parameters trim, oldest first; `all` would still remove shared layers first; GC policy and image listing unchanged |
 | [Docker: a CPU cap stays on a running container](#docker-a-cpu-cap-stays-on-a-running-container) | Low | 2026-10-19 16:22 UTC | Open upstream; worked around by a new container |
 | [Docker: a signal counts as stopping a container by hand](#docker-a-signal-counts-as-stopping-a-container-by-hand) | Medium | 2026-12-01 08:48 UTC | Unchanged up to Docker 29.10.1: any signal still sets the flag. 29.10.1 fixes `docker-default` denying signals inside a container on Ubuntu hosts that stack its profile, which the reload from inside needs |
-| [Traefik: a router on web beside the HTTPS redirect](#traefik-a-router-on-web-beside-the-https-redirect) | High | 2026-12-08 19:13 UTC | 3.7.21 and 3.8.1 (2026-12-07) change nothing on redirections, router priorities or HTTP-01; on 3.7.21 the engine test passes (item 1, 7 of 7) |
-| [Docker: an image's labels on its container](#docker-an-images-labels-on-its-container) | High | 2026-12-08 19:13 UTC | No Engine release since 29.10.1; Traefik 3.7.21 changes nothing on labels, `exposedByDefault` or the default rule; items 3 and 7 pass on Docker 28.1.1 with 3.7.21 |
+| [Traefik: a router on web beside the HTTPS redirect](#traefik-a-router-on-web-beside-the-https-redirect) | High | 2026-12-16 09:22 UTC | 3.7.22, 3.8.2 and 2.11.66 (2026-12-10) change nothing on redirections, router priorities or HTTP-01; on 3.7.22 the engine test passes (item 1, 7 of 7); unreleased on `v3.7`: lego v5.10.3, with HTTP-01 changes |
+| [Docker: an image's labels on its container](#docker-an-images-labels-on-its-container) | High | 2026-12-16 09:22 UTC | Docker 29.10.2 (2026-12-10) and Traefik 3.7.22 change nothing on labels, `exposedByDefault` or the default rule; items 3 and 7 pass on Docker 28.1.1 with Traefik 3.7.22 |
 | [Docker: the names in an image archive](#docker-the-names-in-an-image-archive) | Medium | 2026-12-14 21:56 UTC | Nothing on loading or saving images up to Docker 29.10.2. Measured 2026-11-14 on 28.1.1 and 27.5.1: the classic store reads `manifest.json`, containerd's `index.json`; renamed in both, only the panel's name lands |
 | [Docker: the registry's distribution answer and pulls with a login](#docker-the-registrys-distribution-answer-and-pulls-with-a-login) | Medium | 2026-12-14 21:56 UTC | Up to Docker 29.10.2 the endpoint is unchanged; a pull's stream errors now carry an HTTP code, and a missing image is still 404. Measured 2026-11-14 on 28.1.1 and 27.5.1: a digest without a pull, with the login; platforms for a list only on containerd's store |
 | [Docker: unprivileged ports from 0](#docker-unprivileged-ports-from-0) | Low | 2026-11-14 20:51 UTC | Docker 28.1.1 sets `ip_unprivileged_port_start=0` in a container's namespace |
-| [Traefik's image: busybox wget, tar and unzip](#traefiks-image-busybox-wget-tar-and-unzip) | Medium | 2026-12-14 21:56 UTC | Changed: traefik:v3.7 (3.7.22) is on Alpine 3.25 and busybox 1.38; all three applets are there, items 8 and 11 of the engine test not run since. Measured 2026-11-14 on 3.7.19: all three answer as the way in and the mount unpacker use them |
+| [Traefik's image: busybox wget, tar and unzip](#traefiks-image-busybox-wget-tar-and-unzip) | Medium | 2026-12-16 09:22 UTC | Changed: traefik:v3.7 (3.7.22) is on Alpine 3.25 and busybox 1.38; all three applets are there, and items 8 and 11 of the engine test pass on it, 9 of 9 |
 | [Docker: a container whose image a build deleted](#docker-a-container-whose-image-a-build-deleted) | Low | 2026-11-03 09:08 UTC | Docker 29.9.2: a build deletes the image on the containerd store, and keeps it on overlay2; the container still stops, renames and starts |
 | [boky/postfix: how the relay picks its hostname](#bokypostfix-how-the-relay-picks-its-hostname) | Medium | 2026-12-08 19:26 UTC | `latest` is still v5.2.1 (same digest); no release since; master's one later commit (#299) touches only the SASL build |
 | [wordpress.org's checksum lists](#wordpressorgs-checksum-lists) | Medium | 2026-12-03 16:53 UTC | Both answer as expected for WordPress 7.1.5 and Akismet 5.7.2; no panel's scans looked at in this check |
@@ -76,7 +76,7 @@ for a reason; remove one once there is nothing left to watch.
 | [WP-CLI 2.12 in the plugins' Docker tests](#wp-cli-212-in-the-plugins-docker-tests) | Low | 2026-12-03 17:25 UTC | 2.12.0 is the last 2.x; WP-CLI 3 needs PHP 7.2.24, and the oldest cases run 7.1 |
 | [GNU tar: its words for a file that changes while it is read](#gnu-tar-its-words-for-a-file-that-changes-while-it-is-read) | Low | 2026-11-25 10:47 UTC | 1.35 on Ubuntu 24.04 and 26.04: exit 1 and three messages for a file changed, removed or shorter while read; exit 2 for one it cannot read |
 | [The MariaDB image's bash and client, as the database browser and imports rely on them](#the-mariadb-images-bash-and-client-as-the-database-browser-and-imports-rely-on-them) | Medium | 2026-11-19 08:16 UTC | `mariadb:11.4` (11.4.13 on Ubuntu 24.04, rebuilt 2026-11-11) has bash 5.2 with `/dev/tcp`, and its client refuses a dump's commands; the engine test passes |
-| [Adminer: the pinned build and its advisories](#adminer-the-pinned-build-and-its-advisories) | High | 2026-12-08 19:13 UTC | 6.3.2 (2026-12-04) is out, bug fixes only, no new advisory; still pinned at 6.3.1-wpl7.1, move proposed; hooks unchanged in its file; base still PHP 8.4.28 |
+| [Adminer: the pinned build and its advisories](#adminer-the-pinned-build-and-its-advisories) | High | 2026-12-16 09:22 UTC | No release or advisory since 6.3.2 (2026-12-04); still pinned at 6.3.1-wpl7.1, move proposed; PHP 8.4.29 not out yet (RC1, due 2026-12-17), base image still 8.4.28 |
 | [wordpress.org's directory, as the panel's closed flag reads it](#wordpressorgs-directory-as-the-panels-closed-flag-reads-it) | Medium | 2026-11-19 11:43 UTC | The feed still calls `bbpress` and `bbpress-private-replies` closed and misses `captcha`; the directory answers as `wporgListing` reads them |
 | [Google's crawler address lists](#googles-crawler-address-lists) | Medium | 2026-12-03 16:52 UTC | Both answer: 589 prefixes, none wider than a /27 or a /64; Google's page names no new list |
 | [ssh2: how a channel closes, as the panel's SSH channels rely on it](#ssh2-how-a-channel-closes-as-the-panels-ssh-channels-rely-on-it) | Low | 2026-11-15 10:57 UTC | 1.17.0 is the latest; channels half-open by default, `destroy()` never marks one destroyed, `'close'` waits for `'end'` or an unreadable stream |
@@ -96,20 +96,22 @@ for a reason; remove one once there is nothing left to watch.
 ## Traefik: an idle visitor's rate limit refills
 
 - **Priority:** High
-- **Last checked:** 2026-12-08 19:13 UTC. v3.7.21, v3.8.1 and v2.11.65 came out on 2026-12-07;
-  `traefik:v3.7` is 3.7.21. None of their notes mention rate limits, and nothing under
+- **Last checked:** 2026-12-16 09:22 UTC. v3.7.22, v3.8.2 and v2.11.66 came out on 2026-12-10;
+  `traefik:v3.7` is 3.7.22. None of their notes mention rate limits, and nothing under
   `pkg/middlewares/ratelimiter` has changed on any branch since 2026-09-24.
-  [traefik#13957](https://github.com/traefik/traefik/issues/13957) is still open, with nothing from
-  the Traefik team since 2026-09-28; its fix
-  [traefik#13958](https://github.com/traefik/traefik/pull/13958) and the fix for
-  [traefik#14328](https://github.com/traefik/traefik/issues/14328),
-  [traefik#14329](https://github.com/traefik/traefik/pull/14329), still wait for review on `v3.7`.
-  New: on 2026-12-03 a maintainer linked
-  [traefik#13705](https://github.com/traefik/traefik/pull/13705) to #14328. It fixes the limiter's
-  memory (#13704), not the race or the expiry time, and it is now #14328's only closing reference:
-  merged, it would close #14328 with the race unfixed. 3.7's active support ended on 2026-11-23
-  (traefik#14370); security support has no end date. No Traefik advisory since the three of
-  2026-11-24.
+  [traefik#13957](https://github.com/traefik/traefik/issues/13957),
+  [traefik#14328](https://github.com/traefik/traefik/issues/14328) and the fixes
+  [traefik#13958](https://github.com/traefik/traefik/pull/13958) and
+  [traefik#14329](https://github.com/traefik/traefik/pull/14329) have had no activity since the last
+  check: both fixes still wait for review on `v3.7`.
+  [traefik#13705](https://github.com/traefik/traefik/pull/13705), a memory fix that leaves the race,
+  is still unmerged and still #14328's only closing reference. 3.7's active support ended on
+  2026-11-23 (traefik#14370); security support has no end date. Four high advisories came out on
+  2026-12-09 and 2026-12-11, all patched in 3.7.21, 3.8.1 and 2.11.65: GHSA-h422-c34x-hh7w (an entry
+  point's mTLS option replaced by another provider's), GHSA-wggr-xpvg-397w (Kubernetes providers),
+  GHSA-mr26-95m4-7g93 (WASM plugins) and GHSA-m3gr-xf9r-m4pm (a CA file that cannot be read turns
+  client certificates off). WPL7 runs the Docker and file providers only, and sets no client
+  certificates, CA files or plugins.
 - **The problem:** Traefik drops a visitor's rate-limit bucket after `1 + 1/rate` seconds without
   a request - 2 seconds for limits of one a second or more, 4 for 20 a minute - and starts the
   next request on a full burst. With logins at 20 a minute in bursts of 30, a guesser who paused
@@ -136,10 +138,10 @@ for a reason; remove one once there is nothing left to watch.
 ## AMWScan: the pinned image and its signatures
 
 - **Priority:** High
-- **Last checked:** 2026-12-08 19:13 UTC. 0.21.20 is still the latest release, and pinned:
-  Docker Hub's `latest`, `0.21` and `0.21.20` are the pinned digest. Upstream has merged only #196
-  since, unreleased, which changes the WordPress checksum check that `--disable-checksum` leaves
-  out. Engine test not run at this check.
+- **Last checked:** 2026-12-16 09:22 UTC. 0.21.20 (2026-11-15) is still the latest release, and
+  pinned: Docker Hub's `latest`, `0.21` and `0.21.20` are still the pinned digest. Upstream's last
+  commit is still #196 (2026-12-04), unreleased, which changes the WordPress checksum check that
+  `--disable-checksum` leaves out. Engine test not run at this check.
 - **Pinned at 0.21.20** on 2026-11-24, released 2026-11-15. Its image,
   `sha256:430618977f11050678535ea591417e157d2c9f70b2fe42f9370ac09afdcd5b22` (amd64 and arm64),
   bundles the same definitions as 0.21.12, 2026.09.08.1. 0.21.12 crashed on an
@@ -211,24 +213,30 @@ for a reason; remove one once there is nothing left to watch.
 ## SFTPGo: our build and its overwrite patch
 
 - **Priority:** High
-- **Last checked:** 2026-12-08 19:13 UTC. **v2.8.0 came out on 2026-12-08**, a security release:
-  four medium advisories, all for 2.7.6 and earlier, fixed only in 2.8.0 (the `2.7.x` branch has
-  not moved since 2026-09-26). By how WPL7 configures the gateway, none reaches it in practice:
-  GHSA-c7j5-h2cq-669m (cross-account renames) needs virtual folders, which its logins have none of;
-  GHSA-45rg-f8hj-c522 (a link that gets around per-path permissions) finds none to get around:
-  every login has full access to `/`, and its file server holds that one site's files
-  (`ftpConfig.ts`). `symlink_mode: 0` only stops links being made through SFTPGo; links the site's
-  own PHP plants are still followed, by 2.8.0 too. GHSA-wf98-wwjr-v6ff is Windows and macOS storage
-  only; GHSA-584q-9x7r-xpwp (an SSH connection
-  with no session outlives a revocation) would, but every login change rotates the site's key and
-  makes its file server again, so a late session is refused - read from `ftp.ts`, not tested.
-  2.8.0 carries upstream's overwrite fix (ff463115), which still leaves out the old file's mode and
-  an upload without truncation (a resume, `APPE`, OpenSSH's SFTP `scp`); our patch no longer
-  applies to it (`ftpd/handler.go`, `sftpd/handler.go`, `sftpd/scp.go`, `sftpd/sftpd_test.go`).
-  2.8.0 needs Go 1.27 (the image builds on `golang:1.26-trixie`; `golang:1.27-trixie` exists), and
-  changes three settings WPL7 sets: `idle_timeout` must be above 0 (15), `max_per_host_connections`
-  now counts SSH channels (20), symlinks can no longer be made (already off). Its dump format is
-  still 17, as the panel's `DUMP_VERSION`. Still on 2.7.6: the move is proposed, not done.
+- **Last checked:** 2026-12-16 09:22 UTC. No release or advisory since v2.8.0 (2026-12-08), and the
+  `2.7.x` branch has not moved since 2026-09-26. `main` has 41 commits after v2.8.0, 18 of them
+  citing scanner findings or security, none released. None of them changes how an upload replaces an
+  existing file. One, [19889a91d4](https://github.com/drakkan/sftpgo/commit/19889a91d4) (2026-12-11,
+  control characters refused in new file names), changes a line in each of `ftpd/handler.go`,
+  `sftpd/handler.go` and `sftpd/scp.go`, which the patch touches: a rebase onto the next release
+  conflicts there. Still on 2.7.6: the move to 2.8.0 stays proposed, not done. At the check of
+  2026-12-08 19:13 UTC: **v2.8.0 came out on 2026-12-08**, a security release: four medium
+  advisories, all for 2.7.6 and earlier, fixed only in 2.8.0 (the `2.7.x` branch has not moved since
+  2026-09-26). By how WPL7 configures the gateway, none reaches it in practice: GHSA-c7j5-h2cq-669m
+  (cross-account renames) needs virtual folders, which its logins have none of; GHSA-45rg-f8hj-c522
+  (a link that gets around per-path permissions) finds none to get around: every login has full
+  access to `/`, and its file server holds that one site's files (`ftpConfig.ts`). `symlink_mode: 0`
+  only stops links being made through SFTPGo; links the site's own PHP plants are still followed, by
+  2.8.0 too. GHSA-wf98-wwjr-v6ff is Windows and macOS storage only; GHSA-584q-9x7r-xpwp (an SSH
+  connection with no session outlives a revocation) would, but every login change rotates the site's
+  key and makes its file server again, so a late session is refused - read from `ftp.ts`, not
+  tested. 2.8.0 carries upstream's overwrite fix (ff463115), which still leaves out the old file's
+  mode and an upload without truncation (a resume, `APPE`, OpenSSH's SFTP `scp`); our patch no
+  longer applies to it (`ftpd/handler.go`, `sftpd/handler.go`, `sftpd/scp.go`,
+  `sftpd/sftpd_test.go`). 2.8.0 needs Go 1.27 (the image builds on `golang:1.26-trixie`;
+  `golang:1.27-trixie` exists), and changes three settings WPL7 sets: `idle_timeout` must be above 0
+  (15), `max_per_host_connections` now counts SSH channels (20), symlinks can no longer be made
+  (already off). Its dump format is still 17, as the panel's `DUMP_VERSION`.
 - **The problem:** SFTPGo is on the internet (FTP and SFTP). Upstream's `upload_mode: 1` renames
   an existing file to a temporary name before an overwrite, so the file is missing for the whole
   transfer - WordPress without its `wp-config.php` shows the installer - and is deleted if the
@@ -710,17 +718,20 @@ for a reason; remove one once there is nothing left to watch.
 ## Traefik: a router on web beside the HTTPS redirect
 
 - **Priority:** High
-- **Last checked:** 2026-12-08 19:13 UTC. v3.7.21 and v3.8.1 (2026-12-07) say nothing about entry
-  point redirections, router priorities or the HTTP challenge; `traefik:v3.7` is 3.7.21. 3.7.21's
-  #14421 only touches routers that take TLS settings from their entry point, which WPL7 does not
-  set, and its CA file, curve and WASM changes are settings WPL7 does not use; 3.8.1's lego v5.8.2
-  was checked last time. Nothing has changed on `v3.7` since 2026-11-17 in the redirect provider,
-  ACME, the entry point options, the HTTP muxer or router building. The engine test, run as the
-  image moved: item 1 passes, 7 of 7, on Traefik 3.7.21 with Docker 28.1.1. With the flag, the
-  app's plain-http route answers and every other request on port 80 still redirects (308 for
-  non-GET), the ACME router stays on top, and Pebble issues over HTTP-01; without it, the redirect
-  wins. 3.7 lost active support on 2026-11-23, so a move to `traefik:v3.8` runs this test on 3.8
-  first.
+- **Last checked:** 2026-12-16 09:22 UTC. v3.7.22 and v2.11.66 (2026-12-10) carry only
+  servers-transport TLS fixes (#14468, #14504); v3.8.2's one ACME line moves lego to v5.9.0, which
+  adds DNS providers and changes nothing on HTTP-01. No commit since the last check touches
+  `pkg/muxer`, `pkg/middlewares/redirect` or the entry point options, and on `v3.7` and `v3.8`
+  `pkg/provider/acme` is untouched. Unreleased on `v3.7`:
+  [39906b52](https://github.com/traefik/traefik/commit/39906b52e134376f686c7793cf4bf3642f72f5ad)
+  (2026-12-14) moves lego from v5.7.0 to v5.10.3, whose v5.10.0 adds a stateless HTTP-01 provider
+  and a retry on 404, and v5.10.1 rewrites the retries: run this test on the next 3.7.x. The engine
+  test, on Traefik 3.7.22 with Docker 28.1.1: item 1 passes, 7 of 7, and Pebble issues over HTTP-01.
+  3.7.22 logs a warning, on every configuration update, for each TLS option and servers transport
+  that allows a key exchange that is not post-quantum, the `default` options and `default@internal`
+  transport included; the panel's reading of the log (`noteTraefikLog`) keeps only error lines that
+  name its own routers, so they reach no one. 3.7 lost active support on 2026-11-23, so a move to
+  `traefik:v3.8` runs this test on 3.8 first.
 - **The problem:** a container app may answer plain http (a payment provider's webhook, an old client).
   Traefik's entry point redirect is a router of its own; its default priority is the highest there is,
   so a router on `web` never answers. Set to 1, any router there wins over it.
@@ -739,13 +750,15 @@ for a reason; remove one once there is nothing left to watch.
 ## Docker: an image's labels on its container
 
 - **Priority:** High
-- **Last checked:** 2026-12-08 19:13 UTC. No Docker Engine release since 29.10.1 (2026-11-24) and
-  no moby advisory since that day; none of the 33 pull requests merged on moby since 2026-12-01 is
-  about labels. Traefik 3.7.21 (2026-12-07) leaves the Docker provider as it was on 2026-11-17:
-  `exposedByDefault` still defaults to true, and the default rule is still
-  `` Host(`{{ normalize .Name }}`) ``. The engine test, run as Traefik moved: items 3 and 7 pass, 8
-  of 8, on Docker 28.1.1 with Traefik 3.7.21 - an image's labels still land on a container made
-  without labels, and the panel's `traefik.enable=false` still wins.
+- **Last checked:** 2026-12-16 09:22 UTC. Docker Engine 29.10.2 (2026-12-10) has no line about
+  labels. It is a security release: Go 1.27.5, x/net, x/crypto, gRPC, and BuildKit 0.35.2 with nine
+  CVEs, two of them high (a crafted local source transfer can escape BuildKit's state directory);
+  the panel builds only its own images, from its own contexts. No moby advisory since 2026-11-24,
+  and none of the pull requests merged on moby since 2026-12-08 is about labels, by their titles.
+  Traefik 3.7.22 leaves the Docker provider as it was: no commit under `pkg/provider/docker` or
+  `pkg/config/label`. The engine test, on Docker 28.1.1 with Traefik 3.7.22: items 3 and 7 pass, 8
+  of 8 - an image's labels still land on a container made without labels, and the panel's
+  `traefik.enable=false` still wins.
 - **The problem:** a container app's image is the user's, built elsewhere. Its labels would claim
   domains in Traefik and pass for a site's container in the panel's sweeps.
 - **What we do about it:** an image with a `traefik.*` or `wpl7.*` label is refused after its pull or
@@ -831,15 +844,15 @@ for a reason; remove one once there is nothing left to watch.
 ## Traefik's image: busybox wget, tar and unzip
 
 - **Priority:** Medium
-- **Last checked:** 2026-12-14 21:56 UTC. `traefik:v3.7` is 3.7.22 (2026-12-10), the first on Alpine
+- **Last checked:** 2026-12-16 09:22 UTC. `traefik:v3.7` is 3.7.22 (2026-12-10), the first on Alpine
   3.25.0, with busybox 1.38.0 (3.7.19 had Alpine 3.24.4 and busybox 1.37.0): `wget`, `tar` and
   `unzip` are still its applets. BusyBox 1.38's tar strips unsafe parts of a hard link's target, and
   Alpine turns its path traversal protection on for cpio, ar and rpm too. That only makes the
   unpacker stricter: it refuses a `..` name before it unpacks, and has only the archive and a fresh
-  folder mounted. Nothing on wget. Not measured at this check: no Docker on the machine. Measured on
-  2026-11-14 20:51 UTC: in `traefik:v3.7` (3.7.19), busybox `wget -S` prints each answer's status
-  line, a stopped app fails in about 200 ms ("bad address"), and `tar -xzf`, `tar -tzf`, `unzip -l`
-  and `unzip -q -o` work as a uid with no capability, no network and a read-only root.
+  folder mounted. Nothing on wget. Items 8 and 11 of the engine test pass on 3.7.22, 9 of 9: busybox
+  `wget` reaches an app from inside Traefik and from a short-lived container of its image with no
+  capability and a read-only root, a stopped container is a quick failure, not a hang, and busybox
+  `tar` and `unzip` list and unpack an archive and refuse one with a link in it.
 - **The problem:** the way in to a container app (its health check and uptime check) and the mount
   unpacker run in a short-lived container of the image the server's Traefik runs, because every server
   has it.
@@ -1640,15 +1653,19 @@ for a reason; remove one once there is nothing left to watch.
 ## Adminer: the pinned build and its advisories
 
 - **Priority:** High
-- **Last checked:** 2026-12-08 19:13 UTC. **6.3.2 came out on 2026-12-04**, bug fixes only: for
-  MySQL, geometries are no longer stored as NULL (bug #1393) and a column's SRID shows and keeps;
-  Select, PostgreSQL, MongoDB and Editor fixes besides. No advisory since the two of 2026-11-20.
+- **Last checked:** 2026-12-16 09:22 UTC. 6.3.2 (2026-12-04) is still the latest release, and the
+  two advisories of 2026-11-20 the newest. Unreleased on `master`: "Hide passwords in stack traces
+  on PHP 8.2+" (2026-12-08), and PostgreSQL, MS SQL and design changes. PHP 8.4.29 is not out (RC1
+  only, due 2026-12-17): `php:8.4-cli-alpine` is still 8.4.28. Still pinned at 6.3.1-wpl7.1: the
+  move to 6.3.2 stays proposed, not done (no security fix in it). Engine test not run at this check.
+  At the check of 2026-12-08 19:13 UTC: **6.3.2 came out on 2026-12-04**, bug fixes only: for MySQL,
+  geometries are no longer stored as NULL (bug #1393) and a column's SRID shows and keeps; Select,
+  PostgreSQL, MongoDB and Editor fixes besides. No advisory since the two of 2026-11-20.
   `adminer-6.3.2-mysql-en.php` hashes to
   `38da38c5f5ecd44416c94a254f2120f89e97fec35510992fe69b13ee7e640ba9`, as GitHub's digest says. In
   that file the ten hooks `wpl7.php` uses are called as often as in 6.3.1, `connection()` is
   unchanged but for one new caller, and `adminer_object(` is still called once. `php:8.4-cli-alpine`
-  is still PHP 8.4.28, the latest 8.4. Still pinned at 6.3.1-wpl7.1: the move is proposed, not done
-  (no security fix in it). Engine test not run at this check.
+  is still PHP 8.4.28, the latest 8.4.
 - **Pinned at 6.3.1** on 2026-11-24. The MySQL English build's SHA-256 matches GitHub's own
   digest of the file. 6.3.1 fixes two advisories.
   [GHSA-5xfm-7vgj-3f39](https://github.com/vrana/adminer/security/advisories/GHSA-5xfm-7vgj-3f39)
