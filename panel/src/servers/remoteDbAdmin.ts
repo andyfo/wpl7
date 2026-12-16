@@ -97,6 +97,7 @@ export class RemoteDbAdminService implements DbAdminPort {
     return res.exitCode === 0;
   }
 
+  /** Ended by ending its command (lib/stopCommands.ts): its own shell names the file, so no `signal` is needed. */
   async dumpTo(dbName: string, destGzPath: string): Promise<void> {
     assertDbIdentifier(dbName);
     const script =

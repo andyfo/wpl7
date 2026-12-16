@@ -819,6 +819,7 @@ export class SitesService {
       importSource: this.s.imports.sourceForSite(site.id),
       external: null,
       activeJob: this.activeJob(site),
+      backupJob: this.worker.siteBackupJob(site.id),
       limits: {
         own: { cpuLimit: site.cpuLimit, memoryLimitMb: site.memoryLimitMb, pidsLimit: site.pidsLimit },
         defaults: defaultSiteLimits(this.s.settings),
@@ -1000,6 +1001,7 @@ export class SitesService {
       importSource: null,
       external: this.s.connections.externalDto(site, { wpVersion: this.s.wpInventory.coreVersionOf(site.id) }),
       activeJob: this.activeJob(site),
+      backupJob: this.worker.siteBackupJob(site.id),
       limits: null,
       stack: null,
       stackSwitchError: null,

@@ -3,8 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { eq } from 'drizzle-orm';
-import { describe, expect, it } from 'vitest';
-import { backups } from '../../src/db/schema.js';
+import { describe, expect, it, vi } from 'vitest';
+import { backups, jobs } from '../../src/db/schema.js';
+import { JobContext } from '../../src/jobs/context.js';
+import { backupCreate } from '../../src/jobs/handlers/backups.js';
+import type { PullRequest } from '../../src/services/pluginClient.js';
 import { makeApp } from '../helpers.js';
 import { connectionRow, externalWorld, runJob, shopFiles, siteRow } from '../connectWorld.js';
 import { failNextRead } from '../failReads.js';
@@ -15,6 +18,28 @@ const tarList = (file: string) => execFileSync('tar', ['-tzf', file], { encoding
 
 /** True when a gzip file is one member: the last member's size field is the whole content's. */
 const oneGzipMember = (buf: Buffer) => buf.readUInt32LE(buf.length - 4) === zlib.gunzipSync(buf).length % 2 ** 32;
+
+/** The WPL7 Connect action a request asks for, over either transport. */
+const actionOf = (req: PullRequest) => req.url.searchParams.get('wpl7-connect') ?? req.url.pathname.split('/').pop() ?? '';
+
+/** Every regular file below a folder, relative to it. */
+const filesBelow = (dir: string): string[] =>
+  fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((d) => d.isFile()).map((d) => path.relative(dir, path.join(d.parentPath, d.name)));
+
+/** A person stops the job (Stop backup) when the site is asked for `action` the `nth` time. */
+function stopAt(w: Awaited<ReturnType<typeof externalWorld>>['w'], jobId: number, action: string, nth = 1): { asked: () => boolean } {
+  const inner = w.core.connections.transport!;
+  let asked = false;
+  let seen = 0;
+  w.core.connections.transport = async (req) => {
+    if (!asked && actionOf(req) === action && ++seen === nth) {
+      asked = true;
+      expect(w.worker.cancel(jobId)).toBe('requested');
+    }
+    return inner(req);
+  };
+  return { asked: () => asked };
+}
 
 async function backupOnce(w: Awaited<ReturnType<typeof externalWorld>>['w']) {
   const site = siteRow(w);
@@ -373,6 +398,119 @@ describe('backups of a site hosted elsewhere', () => {
     expect(packed).toEqual(expect.arrayContaining([`wordpress/${page}`, `wordpress/${feed}`]));
     expect(packed).not.toContain(`wordpress/${page}/index.html`);
     expect(packed).not.toContain(`wordpress/${feed}/empty/`);
+  });
+
+  it('stops while it copies the files when a person asks: no backup, no alert, no connection error', async () => {
+    const { w, fake } = await externalWorld({ real: true });
+    const failed = vi.spyOn(w.core.alerts, 'backupFailed');
+    const site = siteRow(w);
+    const queued = w.worker.enqueue('backup.create', { siteId: site.id, type: 'manual', note: 'First backup' }, { id: site.id, slug: site.slug });
+    const stop = stopAt(w, queued.id, 'bundle');
+    const { job, log } = await runJob(w, queued.id);
+    expect(stop.asked()).toBe(true);
+    expect(job, log.join('\n')).toMatchObject({ status: 'canceled', error: null });
+    expect(log).toContain('warn: Job canceled');
+    expect(w.db.select().from(backups).all()).toEqual([]);
+    expect(failed).not.toHaveBeenCalled();
+    // Stopping says nothing about the site: it answered all along.
+    expect(connectionRow(w, site.id).lastError).toBeNull();
+    // Nothing after the stop was asked of the site.
+    expect(fake.count('sql')).toBe(0);
+
+    const again = await backupOnce(w);
+    expect(again.job.status, again.log.join('\n')).toBe('succeeded');
+    const mirror = w.core.externalBackups.mirrorOf({ slug: 'shop' }).wordpress;
+    expect(filesBelow(mirror).sort()).toEqual(Object.keys(shopFiles()).filter((f) => f !== 'wp-content/uploads/empty').sort());
+  });
+
+  it('keeps the files a stopped first backup copied: the next one goes on from them', async () => {
+    const { w, fake } = await externalWorld({ real: true });
+    const site = siteRow(w);
+    // Ten entries a page: the eight folders, index.php and wp-config.php. Stopped as it asks for the
+    // second page, once the first page's files are copied.
+    fake.pageSize = 10;
+    const queued = w.worker.enqueue('backup.create', { siteId: site.id, type: 'manual' }, { id: site.id, slug: site.slug });
+    const stop = stopAt(w, queued.id, 'files', 2);
+    const { job, log } = await runJob(w, queued.id);
+    expect(stop.asked()).toBe(true);
+    expect(job.status, log.join('\n')).toBe('canceled');
+    expect(w.db.select().from(backups).all()).toEqual([]);
+    expect([...((await w.core.externalBackups.records.read(site.id))?.files.keys() ?? [])].sort()).toEqual(['index.php', 'wp-config.php']);
+
+    const again = await backupOnce(w);
+    expect(again.job.status, again.log.join('\n')).toBe('succeeded');
+    expect(again.log).toContain('info: Kept 2 files an earlier try copied.');
+    // Read once, by the stopped backup.
+    expect(fake.readsOf('index.php')).toBe(1);
+    expect(fake.readsOf('wp-config.php')).toBe(1);
+    const mirror = w.core.externalBackups.mirrorOf({ slug: 'shop' }).wordpress;
+    expect(filesBelow(mirror).sort()).toEqual(Object.keys(shopFiles()).filter((f) => f !== 'wp-content/uploads/empty').sort());
+  });
+
+  it('stops while it copies the database: the unfinished backup and its folder go', async () => {
+    const { w } = await externalWorld({ real: true });
+    const site = siteRow(w);
+    const queued = w.worker.enqueue('backup.create', { siteId: site.id, type: 'manual' }, { id: site.id, slug: site.slug });
+    stopAt(w, queued.id, 'sql');
+    const { job, log } = await runJob(w, queued.id);
+    expect(job.status, log.join('\n')).toBe('canceled');
+    expect(log.join('\n')).toContain('Copying the database');
+    expect(w.db.select().from(backups).all()).toEqual([]);
+    const root = path.join(w.core.backup.rootForServerId(site.serverId), 'shop');
+    expect(fs.existsSync(root) ? fs.readdirSync(root) : []).toEqual([]);
+  });
+
+  it('stops while it reads its checksums: that read ends, and no other starts', async () => {
+    const { w } = await externalWorld({ real: true });
+    const site = siteRow(w);
+    const root = path.join(w.core.backup.rootForServerId(site.serverId), 'shop');
+    const files = w.core.servers.handleFor(site.serverId).files;
+    const sha256 = files.sha256.bind(files);
+    const read: string[] = [];
+    let aborted = false;
+    let jobId = 0;
+    files.sha256 = async (p: string, opts?: { signal?: AbortSignal }) => {
+      if (!p.startsWith(root)) return sha256(p, opts);
+      read.push(path.basename(p));
+      if (read.length === 1) {
+        expect(w.worker.cancel(jobId)).toBe('requested');
+        // A long read: it ends when the stop is seen, as the panel's own read does.
+        await new Promise<void>((resolve) => {
+          const late = setTimeout(resolve, 5000);
+          opts?.signal?.addEventListener(
+            'abort',
+            () => {
+              aborted = true;
+              clearTimeout(late);
+              resolve();
+            },
+            { once: true },
+          );
+        });
+      }
+      return sha256(p, opts);
+    };
+    jobId = w.worker.enqueue('backup.create', { siteId: site.id, type: 'manual' }, { id: site.id, slug: site.slug }).id;
+    const { job, log } = await runJob(w, jobId);
+    expect(job.status, log.join('\n')).toBe('canceled');
+    expect(aborted).toBe(true);
+    expect(read).toEqual(['db.sql.gz']);
+    expect(w.db.select().from(backups).all()).toEqual([]);
+  });
+
+  it('counts running out of time as a failure: its row stays failed, and the alert says why', async () => {
+    const { w } = await externalWorld({ real: true });
+    const failed = vi.spyOn(w.core.alerts, 'backupFailed');
+    const site = siteRow(w);
+    const queued = w.worker.enqueue('backup.create', { siteId: site.id, type: 'manual' }, { id: site.id, slug: site.slug });
+    w.db.update(jobs).set({ status: 'running' }).where(eq(jobs.id, queued.id)).run();
+    // As the worker leaves a job past its deadline: asked to stop, and told why.
+    const ctx = new JobContext(queued.id, { siteId: site.id, type: 'manual' as const }, w.db);
+    ctx.cancelRequested = true;
+    ctx.timedOut = 'Job timed out after 60 minutes';
+    await expect(backupCreate(ctx, w.core)).rejects.toThrow();
+    expect(failed).toHaveBeenCalledWith(expect.objectContaining({ slug: 'shop' }), 'Job timed out after 60 minutes');
+    expect(connectionRow(w, site.id).lastError).toBeNull();
   });
 
   it('hands out the files and the database of a backup on their own', async () => {

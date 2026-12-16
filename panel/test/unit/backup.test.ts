@@ -1,11 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import type { Readable } from 'node:stream';
+import { describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { backupCopies, backups, jobs, sites, type BackupRow, type SiteRow } from '../../src/db/schema.js';
 import { hostExec, type ExecPort } from '../../src/lib/exec.js';
+import { STOP_SCRIPT } from '../../src/lib/stopCommands.js';
+import { JobCanceledError } from '../../src/lib/errors.js';
+import { JobContext } from '../../src/jobs/context.js';
+import { backupCreate } from '../../src/jobs/handlers/backups.js';
 import { changedWhileArchived } from '../../src/services/backup.js';
 import { makeWorld, type TestWorld } from '../helpers.js';
+import { runJob } from '../connectWorld.js';
 import { sitePaths } from '../../src/services/siteSpec.js';
 import { runHousekeeping } from '../../src/services/housekeeping.js';
 
@@ -179,6 +185,211 @@ describe('BackupService', () => {
     const row = w.db.select().from(backups).where(eq(backups.siteSlug, 'demo')).get()!;
     expect(row.status).toBe('failed');
     expect(fs.existsSync(row.path)).toBe(false);
+  });
+});
+
+describe('stopping a backup', () => {
+  const textOf = async (input: Readable): Promise<string> => {
+    let text = '';
+    for await (const chunk of input) text += String(chunk);
+    return text;
+  };
+
+  it('ends the archive at work when a person stops the job, and keeps nothing of it', async () => {
+    let w!: TestWorld;
+    let jobId = 0;
+    let marker: string | null = null;
+    let endArchive: (() => void) | null = null;
+    const exec: ExecPort = {
+      ...hostExec,
+      run: async (cmd, args, o) => {
+        if (cmd !== 'tar' || !args.includes('-czf')) return hostExec.run(cmd, args, o);
+        // An archive that runs until something ends it: the stop the job is asked for meanwhile.
+        const ended = new Promise<void>((resolve) => {
+          endArchive = resolve;
+        });
+        expect(w.worker.cancel(jobId)).toBe('requested');
+        await ended;
+        return { stdout: '', stderr: '', exitCode: 143 };
+      },
+      runWithInput: async (cmd, args, input, o) => {
+        if (cmd !== 'sh' || args[1] !== STOP_SCRIPT) return hostExec.runWithInput(cmd, args, input, o);
+        marker = (await textOf(input)).trim();
+        endArchive?.();
+        return { stdout: '3\n', stderr: '', exitCode: 0 };
+      },
+    };
+    w = await makeWorld({ exec });
+    const site = await makeSite(w);
+    const failed = vi.spyOn(w.core.alerts, 'backupFailed');
+    jobId = w.worker.enqueue('backup.create', { siteId: site.id, type: 'manual' }, { id: site.id, slug: site.slug }).id;
+    const { job, log } = await runJob(w, jobId);
+    expect(job, log.join('\n')).toMatchObject({ status: 'canceled', error: null });
+    // The commands it ended are the ones that name its own folder.
+    const root = w.core.backup.rootForServerId(site.serverId);
+    expect(marker).toMatch(new RegExp(`^${path.join(root, 'demo').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/[^/]+/$`));
+    expect(fs.existsSync(marker!)).toBe(false);
+    expect(w.db.select().from(backups).all()).toEqual([]);
+    expect(failed).not.toHaveBeenCalled();
+  });
+
+  it("stops a database dump on the panel's own server, which has no process of its own to end", async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = await makeSite(w);
+    let jobId = 0;
+    let abandoned = false;
+    // As DbAdminService reads a dump through Docker's API: only its signal ends the wait.
+    w.dbAdmin.dumpTo = async (_db: string, _file: string, opts?: { signal?: AbortSignal }) => {
+      expect(w.worker.cancel(jobId)).toBe('requested');
+      await new Promise<void>((resolve) => opts?.signal?.addEventListener('abort', () => resolve(), { once: true }));
+      abandoned = true;
+      throw new Error('reading the command output was abandoned');
+    };
+    jobId = w.worker.enqueue('backup.create', { siteId: site.id, type: 'manual' }, { id: site.id, slug: site.slug }).id;
+    const { job, log } = await runJob(w, jobId);
+    expect(job.status, log.join('\n')).toBe('canceled');
+    expect(abandoned).toBe(true);
+    expect(w.db.select().from(backups).all()).toEqual([]);
+  });
+
+  it('stays stopped when the deadline passes before the stop is looked at, and keeps a row whose folder stayed', async () => {
+    let ctx!: JobContext<{ siteId: number; type: 'manual' }>;
+    let endArchive: (() => void) | null = null;
+    const exec: ExecPort = {
+      ...hostExec,
+      run: async (cmd, args, o) => {
+        if (cmd !== 'tar' || !args.includes('-czf')) return hostExec.run(cmd, args, o);
+        let ended = false;
+        const stopped = new Promise<void>((resolve) => {
+          endArchive = () => {
+            ended = true;
+            resolve();
+          };
+        });
+        // A cancel taken, then the deadline, before anything looked at either: JobWorker.cancel, then its timer.
+        ctx.askCancel();
+        ctx.timedOut = 'Job timed out after 60 minutes';
+        ctx.cancelRequested = true;
+        // Unless it is ended, the archive finishes.
+        await Promise.race([stopped, new Promise((r) => setTimeout(r, 5000))]);
+        return ended ? { stdout: '', stderr: '', exitCode: 143 } : hostExec.run(cmd, args, o);
+      },
+      runWithInput: async (cmd, args, input, o) => {
+        if (cmd !== 'sh' || args[1] !== STOP_SCRIPT) return hostExec.runWithInput(cmd, args, input, o);
+        endArchive?.();
+        return { stdout: '1\n', stderr: '', exitCode: 0 };
+      },
+    };
+    const w = await makeWorld({ exec });
+    const site = await makeSite(w);
+    const failed = vi.spyOn(w.core.alerts, 'backupFailed');
+    // Its folder cannot be removed: the row stays, failed, for the folder to be deleted from it.
+    const files = w.core.servers.handleFor(site.serverId).files;
+    const rm = files.rm.bind(files);
+    files.rm = async (p: string) => {
+      if (p.startsWith(path.join(w.core.backup.rootForServerId(site.serverId), 'demo'))) throw new Error('Device or resource busy');
+      return rm(p);
+    };
+    const job = w.worker.enqueue('backup.create', { siteId: site.id, type: 'manual' }, { id: site.id, slug: site.slug });
+    w.db.update(jobs).set({ status: 'running' }).where(eq(jobs.id, job.id)).run();
+    ctx = new JobContext(job.id, { siteId: site.id, type: 'manual' as const }, w.db);
+    await expect(backupCreate(ctx, w.core)).rejects.toBeInstanceOf(JobCanceledError);
+    expect(failed).not.toHaveBeenCalled();
+    expect(w.db.select().from(backups).all().map((b) => b.status)).toEqual(['failed']);
+  });
+
+  it('stops while it reads its checksums: that read ends, and no other starts', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = await makeSite(w);
+    const failed = vi.spyOn(w.core.alerts, 'backupFailed');
+    const root = path.join(w.core.backup.rootForServerId(site.serverId), 'demo');
+    const files = w.core.servers.handleFor(site.serverId).files;
+    const sha256 = files.sha256.bind(files);
+    const read: string[] = [];
+    let aborted = false;
+    let jobId = 0;
+    files.sha256 = async (p: string, opts?: { signal?: AbortSignal }) => {
+      if (!p.startsWith(root)) return sha256(p, opts);
+      read.push(path.basename(p));
+      if (read.length === 1) {
+        expect(w.worker.cancel(jobId)).toBe('requested');
+        // A long read: it ends when the stop is seen, as the panel's own read does.
+        await new Promise<void>((resolve) => {
+          const late = setTimeout(resolve, 5000);
+          opts?.signal?.addEventListener(
+            'abort',
+            () => {
+              aborted = true;
+              clearTimeout(late);
+              resolve();
+            },
+            { once: true },
+          );
+        });
+      }
+      return sha256(p, opts);
+    };
+    jobId = w.worker.enqueue('backup.create', { siteId: site.id, type: 'manual' }, { id: site.id, slug: site.slug }).id;
+    const { job, log } = await runJob(w, jobId);
+    expect(job.status, log.join('\n')).toBe('canceled');
+    expect(aborted).toBe(true);
+    expect(read).toEqual(['db.sql.gz']);
+    expect(w.db.select().from(backups).all()).toEqual([]);
+    expect(failed).not.toHaveBeenCalled();
+  });
+
+  it("ends the panel's own checksum read when its signal fires", async () => {
+    const { LocalFiles } = await import('../../src/lib/files.js');
+    const file = path.join(fs.mkdtempSync(path.join(process.env.TMPDIR ?? '/tmp', 'wpl7-sum-')), 'files.tar.gz');
+    fs.writeFileSync(file, Buffer.alloc(1024, 1));
+    const abort = new AbortController();
+    abort.abort();
+    await expect(new LocalFiles().sha256(file, { signal: abort.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(new LocalFiles().sha256(file)).resolves.toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it('goes on to the end past its deadline, as it always has: only a person stops it', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = await makeSite(w);
+    let asked = false;
+    const row = await w.core.backup.create(site, 'manual', {
+      stopped: () => {
+        asked = true;
+        return false;
+      },
+    });
+    expect(asked).toBe(true);
+    expect(row.status).toBe('complete');
+  });
+
+  // The script reads /proc, which only Linux has: the servers, and CI.
+  it.skipIf(process.platform !== 'linux')('ends the processes that name the folder, and what they started, and nothing else', async () => {
+    const { spawn } = await import('node:child_process');
+    const { stopCommandsNaming } = await import('../../src/lib/stopCommands.js');
+    const folder = `${fs.mkdtempSync(path.join(process.env.TMPDIR ?? '/tmp', 'wpl7-stop-'))}/`;
+    const alive = (pid: number) => {
+      try {
+        return !/^\d+ \(.*\) Z/.test(fs.readFileSync(`/proc/${pid}/stat`, 'utf8'));
+      } catch {
+        return false;
+      }
+    };
+    // A shell naming the folder, and a sleep it started that does not.
+    const named = spawn('sh', ['-c', 'sleep 60 & echo $!; wait', 'sh', `${folder}files.tar.gz`], { stdio: ['ignore', 'pipe', 'ignore'] });
+    const child = Number(await new Promise<string>((resolve) => named.stdout!.once('data', (d: Buffer) => resolve(d.toString().trim()))));
+    const bystander = spawn('sleep', ['60'], { stdio: 'ignore' });
+    try {
+      expect(await stopCommandsNaming(hostExec, 'not/absolute/')).toBe(0);
+      expect(alive(named.pid!)).toBe(true);
+      expect(await stopCommandsNaming(hostExec, folder)).toBe(2);
+      await new Promise((resolve) => (named.exitCode !== null || named.signalCode !== null ? resolve(null) : named.once('exit', resolve)));
+      for (let i = 0; i < 50 && alive(child); i++) await new Promise((r) => setTimeout(r, 100));
+      expect(alive(child)).toBe(false);
+      expect(alive(bystander.pid!)).toBe(true);
+    } finally {
+      bystander.kill('SIGKILL');
+      named.kill('SIGKILL');
+    }
   });
 });
 

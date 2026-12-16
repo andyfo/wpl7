@@ -26,6 +26,7 @@ import {
 import { Icon } from '../Icon';
 import { JobLogViewer } from '../JobProgress';
 import { JobStatusBadge } from '../ui';
+import { useStopJob } from '../../api/jobs';
 import { useConsoleControls, useConsoleLog, useJobSnapshots, type JobSnapshot } from './context';
 
 /** The newest line, on the console's light surface rather than the log's dark one. */
@@ -62,6 +63,13 @@ function ConsoleBox() {
 
   const selected = session.selected === null ? undefined : snapshots.get(session.selected);
   const job = selected?.job ?? null;
+  // A backup can be stopped from here: nothing of it is kept, so it needs no asking first. Other
+  // jobs are canceled on their page, which says what that leaves.
+  const stopper = useStopJob();
+  const unfinished = job !== null && (job.status === 'queued' || job.status === 'running');
+  const stoppable = unfinished && job.type === 'backup.create' && !job.cancelRequested && !stopper.asked(job.id);
+  // Why a stop was refused, while it still matters: in place of the newest line, until the job ends.
+  const stopRefused = unfinished ? stopper.errorOf(job.id) : null;
   const logs = log.jobId === session.selected ? log.logs : [];
   const allEnded = session.jobs.length > 0 && session.jobs.every((id) => snapshots.get(id)?.ended);
   const othersRunning = session.jobs.filter((id) => id !== session.selected && !snapshots.get(id)?.ended).length;
@@ -211,11 +219,20 @@ function ConsoleBox() {
               )}
             </div>
             <div className="mt-0.5 truncate font-mono text-xs leading-5">
-              <NewestLine snapshot={selected} logs={logs} />
+              {stopRefused ? (
+                <span className="text-red-700">{stopRefused.message}</span>
+              ) : (
+                <NewestLine snapshot={selected} logs={logs} />
+              )}
             </div>
           </div>
         </div>
         <div className="flex shrink-0 items-center">
+          {stoppable && (
+            <ConsoleButton label="Stop backup" onClick={() => stopper.stop(job.id)}>
+              <Icon name="stop" size={16} />
+            </ConsoleButton>
+          )}
           <ConsoleButton
             ref={toggle}
             label={expanded ? 'Hide log' : 'Show log'}
@@ -266,7 +283,7 @@ function ConsoleBox() {
           )}
           {job && (
             <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-              <JobStatusBadge status={job.status} stopping={job.cancelRequested} />
+              <JobStatusBadge status={job.status} stopping={job.cancelRequested || stopper.asked(job.id)} />
               {job.summary && (
                 <span className="min-w-0 truncate text-neutral-500" title={job.summary}>
                   {job.summary}

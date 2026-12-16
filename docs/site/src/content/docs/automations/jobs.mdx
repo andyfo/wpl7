@@ -120,6 +120,11 @@ the job finishes on its own.
 A WP-CLI command, shell command or REST API request that has started cannot be interrupted. It runs
 to its end or to its time limit.
 
+<Since v="0.6.0" /> A backup is the exception: a cancel stops it without waiting for the archive or
+database dump it is writing, and deletes the unfinished backup. The job console shows a stop button
+for a backup, so it can be stopped without opening its page. See
+[Stop a backup](/docs/backups/overview/#stop-a-backup).
+
 ## Stuck and timed-out jobs
 
 Each job type has a time limit, which `GET /api/jobs/types` lists. A backup's time limit depends on

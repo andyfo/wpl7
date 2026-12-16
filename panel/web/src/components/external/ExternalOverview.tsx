@@ -10,6 +10,7 @@ import { Sparkline } from '../Sparkline';
 import { Button, Card, ConfirmDialog, ErrorNote, Spinner } from '../ui';
 import { WpAdminLoginButton } from '../WpAdminLoginButton';
 import { BulkRunOptions, keptFor, type BulkRunOptionsValue } from '../wp/BulkRunOptions';
+import { useStopBackup } from '../backups/StopBackup';
 import { backupBeforeUpdatesOf } from '../../../../shared/updateBackups';
 
 /** A site hosted elsewhere: how it answers, what WPL7 Connect says about it, and what can be done from here. */
@@ -18,6 +19,7 @@ export function ExternalOverview({ slug }: { slug: string }) {
   const history = useSiteHistory(slug);
   const meta = useMeta();
   const run = useRunJob([['site', slug], ['backups', slug], ['wp-status', slug]]);
+  const stop = useStopBackup(slug, site.data?.backupJob);
   const qc = useQueryClient();
   const [homeBusy, setHomeBusy] = useState(false);
   const [homeError, setHomeError] = useState<unknown>(null);
@@ -104,10 +106,16 @@ export function ExternalOverview({ slug }: { slug: string }) {
             variant="secondary"
             disabled={!connected || run.isPending}
             busy={run.busy('backup')}
-            onClick={() => run.mutate({ path: `/api/sites/${slug}/backups`, body: {}, action: 'backup' })}
+            onClick={() =>
+              run.mutate(
+                { path: `/api/sites/${slug}/backups`, body: {}, action: 'backup' },
+                { onSuccess: () => void qc.invalidateQueries({ queryKey: ['site', slug] }) },
+              )
+            }
           >
             Back up now
           </Button>
+          {stop.button}
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-2 text-sm text-neutral-600">
           <span>Connected through WPL7 Connect {ext.pluginVersion ?? ''}</span>
@@ -141,9 +149,10 @@ export function ExternalOverview({ slug }: { slug: string }) {
             />
           </ConfirmDialog>
         )}
-        {run.error && (
+        {!!(run.error || stop.error) && (
           <div className="mt-3">
             <ErrorNote error={run.error} />
+            <ErrorNote error={stop.error} />
           </div>
         )}
       </Card>

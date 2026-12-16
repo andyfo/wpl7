@@ -144,6 +144,31 @@ describe('connecting a site hosted elsewhere', () => {
     const detail = (await app.inject({ method: 'GET', url: '/api/sites/shop', headers })).json() as SiteDetail;
     expect(detail).toMatchObject({ kind: 'external', containerState: 'missing', url: 'https://shop.example.org' });
     expect(detail.external).toMatchObject({ actAs: { id: 7, login: 'editor-in-chief' }, storageServerName: 'local', warnings: [] });
+    // Its first backup, waiting behind the scan: what the site's Stop backup stops.
+    expect(detail.backupJob).toEqual({ id: queued[1]!.id, status: 'queued', stopping: false });
+  });
+
+  it('takes the first backup now or leaves it to the schedule, as chosen, apart from the schedule itself', async () => {
+    const queuedFor = (world: TestWorld, slug: string) =>
+      world.db
+        .select()
+        .from(jobs)
+        .where(eq(jobs.siteSlug, slug))
+        .all()
+        .map((j) => j.type);
+    for (const [body, backupNow, scheduled] of [
+      [{ backupNow: false }, false, 1],
+      [{ backups: false, backupNow: true }, true, 0],
+      [{ backups: false }, false, 0],
+    ] as const) {
+      const { world, ready, add } = await connectWorld();
+      const { id } = await ready();
+      const res = await add(id, body);
+      expect(res.statusCode, res.body).toBe(201);
+      expect(res.json().jobs.map((j: { type: string }) => j.type)).toEqual(backupNow ? ['wp.scanAll', 'backup.create'] : ['wp.scanAll']);
+      expect(queuedFor(world, 'shop')).toEqual(backupNow ? ['wp.scanAll', 'backup.create'] : ['wp.scanAll']);
+      expect(world.db.select().from(sites).where(eq(sites.slug, 'shop')).get()!.backupsEnabled).toBe(scheduled);
+    }
   });
 
   it('shows the PHP release the site reports, and the one each hourly check hears', async () => {

@@ -241,6 +241,11 @@ export interface SiteDetail extends SiteSummary {
    * `provisioning` is being made by its `site.create`, whose log its page shows.
    */
   activeJob: { id: number; type: JobType } | null;
+  /**
+   * Its backup that is queued or running (the running one first), which the Backups tab offers to
+   * stop. `stopping`: a stop was asked of it while it runs.
+   */
+  backupJob: { id: number; status: 'queued' | 'running'; stopping: boolean } | null;
   /** Its container's CPU, memory and process limits; null for a site hosted elsewhere. */
   limits: {
     /** The site's own; null = the default. */

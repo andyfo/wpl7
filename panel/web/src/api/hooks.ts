@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   ServerRecoveryDto,
   SiteRecoveryDto,
@@ -297,13 +297,31 @@ export const useServerFtp = (serverId: number) =>
     refetchInterval: 30_000,
   });
 
-export const useBackups = (slug: string) =>
-  useQuery({
+/**
+ * A site's backups. `backupJob`: the site's backup under way, as its page last read it
+ * (SiteDetail.backupJob; undefined until read). When it starts, changes or ends, the list is read
+ * again: a backup a schedule or another tab started shows up, and turns into its outcome, while the
+ * list stays open. Its row may be written long after its job started, and only once it is there is
+ * it polled.
+ */
+export function useBackups(slug: string, backupJob?: SiteDetail['backupJob']) {
+  const qc = useQueryClient();
+  const jobKey = backupJob === undefined ? undefined : backupJob === null ? null : `${backupJob.id}:${backupJob.status}`;
+  const seen = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (jobKey === undefined) return;
+    const before = seen.current;
+    seen.current = jobKey;
+    if (before !== undefined && before !== jobKey) void qc.invalidateQueries({ queryKey: ['backups', slug] });
+  }, [jobKey, qc, slug]);
+  return useQuery({
     queryKey: ['backups', slug],
     queryFn: () => api<{ items: BackupDto[] }>(`/api/sites/${slug}/backups`).then((r) => r.items),
-    // While a deletion job works through them, so they leave the list as they go.
-    refetchInterval: (q) => ((q.state.data ?? []).some((b) => b.deletingJobId !== null) ? 5000 : false),
+    // While a deletion job works through them, so they leave the list as they go, and while one is
+    // being written, which a job started elsewhere ends: it turns into its outcome, or goes if stopped.
+    refetchInterval: (q) => ((q.state.data ?? []).some((b) => b.deletingJobId !== null || b.status === 'creating') ? 5000 : false),
   });
+}
 
 /**
  * Every backup on every server, a page at a time. Quick to poll while one on screen is being

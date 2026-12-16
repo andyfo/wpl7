@@ -42,6 +42,7 @@ import {
 } from '../components/backups/BackupParts';
 import { shutOut } from '../../../shared/servers';
 import { BackupSettingsSummary, SiteBackupSettings } from '../components/backups/SiteBackupSettings';
+import { useStopBackup } from '../components/backups/StopBackup';
 import { WpAdminLoginButton } from '../components/WpAdminLoginButton';
 import { MoveCleanupBanner } from '../components/MoveCleanupBanner';
 import { SiteLimitsCard } from '../components/SiteLimits';
@@ -992,10 +993,12 @@ function TrafficList({
 // --------------------------------------------------------------- Backups
 
 function BackupsTab({ slug }: { slug: string }) {
-  const backups = useBackups(slug);
   const site = useSite(slug);
+  const backups = useBackups(slug, site.data?.backupJob);
   const meta = useMeta();
-  const run = useRunJob([['backups', slug]]);
+  // The site too: its backup that is running, which Stop backup stops, is read off it.
+  const run = useRunJob([['backups', slug], ['site', slug]]);
+  const stop = useStopBackup(slug, site.data?.backupJob);
   const qc = useQueryClient();
   const serverNameById = new Map((meta.data?.servers ?? []).map((s) => [s.id, s.name]));
   const [restoreId, setRestoreId] = useState<number | null>(null);
@@ -1026,20 +1029,27 @@ function BackupsTab({ slug }: { slug: string }) {
                 Bulk delete
               </Link>
             )}
+            {stop.button}
             <Button
               small
               busy={run.busy('backup')}
-              onClick={() => run.mutate({ path: `/api/sites/${slug}/backups`, body: {}, action: 'backup' })}
+              onClick={() =>
+                run.mutate(
+                  { path: `/api/sites/${slug}/backups`, body: {}, action: 'backup' },
+                  { onSuccess: () => void qc.invalidateQueries({ queryKey: ['site', slug] }) },
+                )
+              }
             >
               Back up now
             </Button>
           </span>
         }
       >
-        {!!(run.error || actionError) && (
+        {!!(run.error || actionError || stop.error) && (
           <div className="mb-3">
             <ErrorNote error={run.error} />
             <ErrorNote error={actionError} />
+            <ErrorNote error={stop.error} />
           </div>
         )}
         {site.data?.external && (
