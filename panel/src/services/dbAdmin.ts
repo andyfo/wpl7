@@ -42,7 +42,11 @@ export interface DbAdminPort {
   recreateDb(dbName: string): Promise<void>;
   ping(): Promise<boolean>;
   /** Write a gzipped dump of dbName to a path ON THAT SERVER. */
-  dumpTo(dbName: string, destGzPath: string): Promise<void>;
+  /**
+   * `signal`: stop reading the dump when it fires, and reject. Only where the dump has no process of
+   * its own to end (Docker's API, on the panel's server); elsewhere ending its command stops it.
+   */
+  dumpTo(dbName: string, destGzPath: string, opts?: { signal?: AbortSignal }): Promise<void>;
   /** Import a gzipped dump from a path ON THAT SERVER into dbName. */
   importFrom(srcGzPath: string, dbName: string): Promise<void>;
   /**
@@ -235,7 +239,7 @@ export class DbAdminService implements DbAdminPort {
     }
   }
 
-  async dumpTo(dbName: string, destGzPath: string): Promise<void> {
+  async dumpTo(dbName: string, destGzPath: string, opts: { signal?: AbortSignal } = {}): Promise<void> {
     assertDbIdentifier(dbName);
     const gzip = zlib.createGzip();
     const out = fs.createWriteStream(destGzPath);
@@ -245,13 +249,21 @@ export class DbAdminService implements DbAdminPort {
       out.on('error', reject);
       gzip.on('error', reject);
     });
+    done.catch(() => undefined);
     // Root password stays inside the mariadb container (referenced from its own env).
-    const res = await this.docker.execToStream(
-      this.config.mariadb.container,
-      ['sh', '-c', `exec mariadb-dump ${DUMP_ARGS} -uroot -p"$MARIADB_ROOT_PASSWORD" ${dbName}`],
-      gzip,
-      { timeoutMs: 60 * 60_000 },
-    );
+    const res = await this.docker
+      .execToStream(
+        this.config.mariadb.container,
+        ['sh', '-c', `exec mariadb-dump ${DUMP_ARGS} -uroot -p"$MARIADB_ROOT_PASSWORD" ${dbName}`],
+        gzip,
+        { timeoutMs: 60 * 60_000, signal: opts.signal },
+      )
+      .catch((err: unknown) => {
+        // Abandoned or timed out: the file is not finished, and is let go of.
+        gzip.destroy();
+        out.destroy();
+        throw err;
+      });
     gzip.end();
     await done;
     if (res.exitCode !== 0) {

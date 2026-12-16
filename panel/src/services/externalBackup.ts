@@ -14,7 +14,9 @@ import type { JobContext } from '../jobs/context.js';
 import { initialCursor } from './imports.js';
 import { ImportListings } from './importListing.js';
 import { DUMP_PREAMBLE, DUMP_TRAILER, checkSqlPage } from './importSql.js';
-import type { PingAnswer, PluginClient } from './pluginClient.js';
+import { PullCanceledError, type PingAnswer, type PluginClient } from './pluginClient.js';
+import { JobCanceledError } from '../lib/errors.js';
+import { stopWhenAsked } from '../lib/stopCommands.js';
 import type { BackupService } from './backup.js';
 import type { ConnectionsService } from './connections.js';
 import type { Logger } from './index.js';
@@ -123,10 +125,18 @@ export class ExternalBackupService {
   /**
    * One backup of an external site, in the job that asked for it: the copy brought up to date,
    * the database pulled, the backup packed. A failure leaves no backup and keeps the record.
+   * Stopped by a person (the job's cancel), it leaves no row either, and throws JobCanceledError.
    */
-  async create(ctx: JobContext<unknown>, site: SiteRow, type: BackupType, opts: { note?: string } = {}): Promise<BackupRow> {
+  async create(
+    ctx: JobContext<unknown>,
+    site: SiteRow,
+    type: BackupType,
+    opts: { note?: string; stopped?: () => boolean } = {},
+  ): Promise<BackupRow> {
     const conn = this.s.connections.forSite(site);
     const client = this.s.connections.clientForSite(site, { canceled: () => ctx.cancelRequested, log: (line) => ctx.info(line) });
+    /** A cancel asked for: the deadline asks the job to stop too, but that is a failure (JobContext.cancelAsked). */
+    const stopped = opts.stopped ?? (() => ctx.cancelAsked);
     const h = this.s.servers.handleFor(site.serverId);
     const mirror = this.mirrorOf(site);
     let row: BackupRow | null = null;
@@ -167,49 +177,58 @@ export class ExternalBackupService {
         .returning()
         .get();
 
-      const db = await this.pullDatabase(ctx, client, ping, h, path.join(claimed.dir, 'db.sql.gz'), site);
-      ctx.checkCanceled();
+      // From here every command names the backup's folder, which is its own: a stop ends them by it,
+      // and a checksum read in the panel's own process by `signal`.
+      const { db, wpVersion } = await stopWhenAsked(h.exec, `${claimed.dir}/`, stopped, async (signal) => {
+        const db = await this.pullDatabase(ctx, client, ping, h, path.join(claimed.dir, 'db.sql.gz'), site);
+        ctx.checkCanceled();
+        ctx.info('Packing the files…');
+        const tar = await h.exec.run('tar', ['-C', mirror.root, '-czf', path.join(claimed.dir, 'files.tar.gz'), 'wordpress'], {
+          timeoutMs: 4 * 3600_000,
+        });
+        if (stopped()) throw new JobCanceledError();
+        if (tar.exitCode !== 0) throw new Error(`tar failed (exit ${tar.exitCode}): ${tar.stderr.slice(0, 500)}`);
 
-      ctx.info('Packing the files…');
-      const tar = await h.exec.run('tar', ['-C', mirror.root, '-czf', path.join(claimed.dir, 'files.tar.gz'), 'wordpress'], {
-        timeoutMs: 4 * 3600_000,
+        const fresh = this.s.connections.findForSite(site.id);
+        const now = this.s.connections.reportOf(fresh ?? conn) ?? report;
+        const wpVersion = (await this.wpVersionOf(h, mirror.wordpress)) ?? now?.wp ?? null;
+        const manifest = {
+          format: 1,
+          kind: 'external',
+          slug: site.slug,
+          title: site.title,
+          type,
+          createdAt: new Date().toISOString(),
+          home: conn.homeUrl,
+          siteurl: now?.siteurl ?? null,
+          domains: JSON.parse(site.domains) as string[],
+          phpVersion: site.phpVersion,
+          wpVersion,
+          locale: site.locale,
+          tablePrefix: db.prefix,
+          // The tables were read one page at a time: not one moment of the database.
+          consistency: 'paged',
+          longestStatement: db.longestStatement,
+          skipped: { rows: db.skippedRows, tables: db.otherTables },
+          serverId: h.id,
+          serverName: h.name,
+        };
+        await h.files.writeFile(path.join(claimed.dir, 'manifest.json'), JSON.stringify(manifest, null, 2));
+
+        const sums: string[] = [];
+        for (const f of ['db.sql.gz', 'files.tar.gz']) {
+          if (stopped()) throw new JobCanceledError();
+          sums.push(`${await h.files.sha256(path.join(claimed.dir, f), { signal })}  ${f}`);
+        }
+        await h.files.writeFile(path.join(claimed.dir, 'sha256sums'), `${sums.join('\n')}\n`);
+        return { db, wpVersion };
       });
-      if (tar.exitCode !== 0) throw new Error(`tar failed (exit ${tar.exitCode}): ${tar.stderr.slice(0, 500)}`);
-
-      const fresh = this.s.connections.findForSite(site.id);
-      const now = this.s.connections.reportOf(fresh ?? conn) ?? report;
-      const wpVersion = (await this.wpVersionOf(h, mirror.wordpress)) ?? now?.wp ?? null;
-      const manifest = {
-        format: 1,
-        kind: 'external',
-        slug: site.slug,
-        title: site.title,
-        type,
-        createdAt: new Date().toISOString(),
-        home: conn.homeUrl,
-        siteurl: now?.siteurl ?? null,
-        domains: JSON.parse(site.domains) as string[],
-        phpVersion: site.phpVersion,
-        wpVersion,
-        locale: site.locale,
-        tablePrefix: db.prefix,
-        // The tables were read one page at a time: not one moment of the database.
-        consistency: 'paged',
-        longestStatement: db.longestStatement,
-        skipped: { rows: db.skippedRows, tables: db.otherTables },
-        serverId: h.id,
-        serverName: h.name,
-      };
-      await h.files.writeFile(path.join(claimed.dir, 'manifest.json'), JSON.stringify(manifest, null, 2));
-
-      const sums: string[] = [];
-      for (const f of ['db.sql.gz', 'files.tar.gz']) sums.push(`${await h.files.sha256(path.join(claimed.dir, f))}  ${f}`);
-      await h.files.writeFile(path.join(claimed.dir, 'sha256sums'), `${sums.join('\n')}\n`);
 
       let sizeBytes = 0;
       for (const f of await h.files.readdir(claimed.dir)) {
         sizeBytes += (await h.files.stat(path.join(claimed.dir, f)).catch(() => null))?.sizeBytes ?? 0;
       }
+      if (stopped()) throw new JobCanceledError();
       const updated = this.s.db
         .update(backups)
         .set({ status: 'complete', sizeBytes, wpVersion })
@@ -232,10 +251,25 @@ export class ExternalBackupService {
       ctx.info(`Backup complete (${bytesText(sizeBytes)}).`);
       return updated;
     } catch (err) {
-      if (row) this.s.db.update(backups).set({ status: 'failed' }).where(eq(backups.id, row.id)).run();
-      if (dir) await h.files.rm(dir).catch(() => undefined);
+      const halted = err instanceof JobCanceledError || err instanceof PullCanceledError || ctx.cancelRequested;
+      // Stopped by a person: nothing of it stays, not even a failed row in the site's list.
+      const byPerson = halted && stopped();
+      if (row && !byPerson) this.s.db.update(backups).set({ status: 'failed' }).where(eq(backups.id, row.id)).run();
+      const removed = dir
+        ? await h.files.rm(dir).then(
+            () => true,
+            () => false,
+          )
+        : true;
+      // Its folder still there: the row stays, failed, so that the folder can still be deleted.
+      if (row && byPerson) {
+        if (removed) this.s.db.delete(backups).where(eq(backups.id, row.id)).run();
+        else this.s.db.update(backups).set({ status: 'failed' }).where(eq(backups.id, row.id)).run();
+      }
       this.listings.reset(site.id, 'next');
-      this.s.connections.remember(site, client, { ok: false, error: errMsg(err) });
+      // A stop, or the deadline, says nothing about the site: what it last answered stands.
+      if (!halted) this.s.connections.remember(site, client, { ok: false, error: errMsg(err) });
+      if (byPerson) throw err instanceof JobCanceledError ? err : new JobCanceledError();
       throw err;
     } finally {
       client.close();

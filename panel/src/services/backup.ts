@@ -19,8 +19,9 @@ import type { Config } from '../config.js';
 import type { BackupType, SiteApp } from '../../shared/schemas.js';
 import { backupRootProblem } from '../../shared/backupRoot.js';
 import { extraDbNameSchema } from '../../shared/databases.js';
-import { conflict } from '../lib/errors.js';
+import { JobCanceledError, conflict } from '../lib/errors.js';
 import { safeJoin } from '../lib/slug.js';
+import { stopWhenAsked } from '../lib/stopCommands.js';
 import { shellQuote } from '../servers/sshExec.js';
 import type { ServerHandle, ServerRegistry } from '../servers/registry.js';
 import { sitePaths } from './siteSpec.js';
@@ -29,6 +30,15 @@ import { appOwner, appPaths, appRows, runningReference } from './appSpec.js';
 
 export type LogFn = (level: 'info' | 'warn' | 'error', message: string) => void;
 const noopLog: LogFn = () => undefined;
+
+/** How a backup is taken (BackupService.create). */
+export interface BackupCreateOpts {
+  note?: string;
+  jobId?: number;
+  log?: LogFn;
+  /** Whether a person has asked the backup to stop: its job's cancel, not its deadline. */
+  stopped?: () => boolean;
+}
 
 /**
  * Backup kinds the count - the newest N - applies to, and nothing else does: they come on a
@@ -266,21 +276,16 @@ export class BackupService {
   }
 
   /** Create a backup of a site's DB + files ON the site's server. */
-  async create(
-    site: SiteRow,
-    type: BackupType,
-    opts: { note?: string; jobId?: number; log?: LogFn } = {},
-  ): Promise<BackupRow> {
+  async create(site: SiteRow, type: BackupType, opts: BackupCreateOpts = {}): Promise<BackupRow> {
     const h = this.servers.handleFor(site.serverId);
     return this.createOn(h, site, type, opts);
   }
 
-  async createOn(
-    h: ServerHandle,
-    site: SiteRow,
-    type: BackupType,
-    opts: { note?: string; jobId?: number; log?: LogFn } = {},
-  ): Promise<BackupRow> {
+  /**
+   * `stopped`, for a backup a person may stop: once it says so, the command at work ends, the
+   * backup's folder and its row go, and this throws JobCanceledError.
+   */
+  async createOn(h: ServerHandle, site: SiteRow, type: BackupType, opts: BackupCreateOpts = {}): Promise<BackupRow> {
     const log = opts.log ?? noopLog;
     const { dir, root } = await this.claimBackupDir(h, site.slug);
     // A PHP site may have no database of its own: then there is no dump, and nothing to restore.
@@ -307,159 +312,185 @@ export class BackupService {
       .returning()
       .get();
 
+    const stopIfAsked = () => {
+      if (opts.stopped?.()) throw new JobCanceledError();
+    };
     try {
-      if (withDatabase) {
-        log('info', `Dumping database ${site.dbName}…`);
-        await h.dbAdmin.dumpTo(site.dbName, path.join(dir, 'db.sql.gz'));
-      } else {
-        log('info', 'The site has no database of its own: this backup holds its files.');
-      }
-      // The site's other databases ride along, each a dump of its own beside the site's. One that
-      // is not on the server (the site's user may drop its own) is left out, with a warning:
-      // failing every backup of the site over it would be worse.
-      let extras = this.extraDatabases(site.id);
-      if (extras.length > 0) {
-        const present = await h.dbAdmin.inventory().then(
-          (rows) => new Set(rows.map((r) => r.name)),
-          () => null,
-        );
-        if (present) {
-          for (const name of extras.filter((n) => !present.has(n))) {
-            log('warn', `Database ${name} is not on the server; this backup leaves it out.`);
-          }
-          extras = extras.filter((n) => present.has(n));
+      // Every command below names the backup's folder, which is its own: a stop ends them by it, and
+      // what runs without a process of its own (a dump read through Docker's API, a checksum read
+      // in the panel's process) by `signal`.
+      const updated = await stopWhenAsked(h.exec, `${dir}/`, opts.stopped, async (signal) => {
+        stopIfAsked();
+        if (withDatabase) {
+          log('info', `Dumping database ${site.dbName}…`);
+          await h.dbAdmin.dumpTo(site.dbName, path.join(dir, 'db.sql.gz'), { signal });
+        } else {
+          log('info', 'The site has no database of its own: this backup holds its files.');
         }
-      }
-      if (extras.length > 0) await h.files.mkdirp(path.join(dir, EXTRA_DB_DIR), { mode: 0o700 });
-      for (const name of extras) {
-        log('info', `Dumping database ${name}…`);
-        await h.dbAdmin.dumpTo(name, path.join(dir, extraDbFile(name)));
-      }
-
-      const p = sitePaths(this.config, site.slug);
-      // A container app's: its data, the mounts kept in backups, and site.json (services/appSpec.ts).
-      const app = isContainerApp(site) ? appRows(this.db, site.id) : null;
-      const backedUpMounts = app ? app.mounts.filter((m) => m.inBackups === 1).map((m) => m.name) : [];
-      const candidates = app ? ['data', ...backedUpMounts.map((name) => `mounts/${name}`), 'site.json'] : ['wordpress', 'config', 'site.json'];
-      // A check that fails fails the backup: taken for "not there", it would leave the site's
-      // files out of an archive that still says complete.
-      const entries: string[] = [];
-      for (const e of candidates) {
-        if (await h.files.exists(path.join(p.root, e))) entries.push(e);
-      }
-      log('info', `Archiving site files (${entries.join(', ')})…`);
-      const tar = await h.exec.run(
-        'tar',
-        ['-C', p.root, '-czf', path.join(dir, 'files.tar.gz'), ...entries],
-        { timeoutMs: 60 * 60_000 },
-      );
-      if (tar.exitCode !== 0) {
-        const changed = changedWhileArchived(tar.exitCode, tar.stderr);
-        if (!changed) throw new Error(`tar failed (exit ${tar.exitCode}): ${tar.stderr.slice(0, 500)}`);
-        log('warn', changedWhileArchivedNote(changed));
-      }
-
-      // A PHP site's folder may hold a WordPress of its own, which is not the site's.
-      const wpVersion = site.app === 'wordpress' ? await readWpVersion(h, p.wordpress) : null;
-      // Only a note for a restore: not knowing it is no reason to fail the backup.
-      const container = app ? null : await h.docker.containerStack(site.containerName).catch(() => null);
-      const manifest = {
-        // 2: with `site`, what a deleted site is made again from (services/recovery.ts).
-        format: 2,
-        slug: site.slug,
-        title: site.title,
-        type,
-        createdAt: new Date().toISOString(),
-        domains: JSON.parse(site.domains) as string[],
-        devHostname: site.devHostname,
-        phpVersion: site.phpVersion,
-        wpVersion,
-        /** What the site ran: a backup from before PHP sites names none, and is a WordPress site's. */
-        app: site.app,
-        webRoot: site.webRoot,
-        /** Whether db.sql.gz is here: a PHP site may have no database. */
-        database: withDatabase,
-        locale: site.locale,
-        dbName: site.dbName,
-        dbUser: site.dbUser,
-        tablePrefix: site.tablePrefix,
-        /** The site's other databases, each in databases/<name>.sql.gz. */
-        databases: extras,
-        serverId: h.id,
-        serverName: h.name,
-        /**
-         * What the site's container ran: 2 is PHP-FPM, which reads a .user.ini, so the ones in this
-         * archive are what the site ran with. None from before there was a choice, or with no container.
-         */
-        stack: container?.stack ?? null,
-        /**
-         * The site's own settings beyond the ones above, so a deleted site comes back as it was
-         * (services/recovery.ts siteRowFromManifest). Nothing secret: no password of any kind.
-         */
-        site: {
-          isLive: site.isLive === 1,
-          keepDevAlias: site.keepDevAlias === 1,
-          wpAdminUser: site.wpAdminUser,
-          wpAdminEmail: site.wpAdminEmail,
-          pageCache: site.pageCache,
-          objectCache: site.objectCache === 1,
-          cacheRules: site.cacheRules,
-          cpuLimit: site.cpuLimit,
-          memoryLimitMb: site.memoryLimitMb,
-          pidsLimit: site.pidsLimit,
-          backupsEnabled: site.backupsEnabled === 1,
-          offsiteEnabled: site.offsiteEnabled === 1,
-          backupKeepDays: site.backupKeepDays,
-          backupBeforeUpdates: site.backupBeforeUpdates,
-          backupCron: site.backupCron,
-          backupRetention: site.backupRetention,
-          remoteBackupRetention: site.remoteBackupRetention,
-          remoteBackupKeepDays: site.remoteBackupKeepDays,
-        },
-        /**
-         * A container app's image, which a restore puts back (handlers/backups.ts), and the mounts in
-         * this archive. Never a secret: no registry token, no environment value. The reference is the
-         * one its digest came by, which the app's own may no longer be.
-         */
-        ...(app
-          ? {
-              container: {
-                source: app.settings.source,
-                reference: runningReference(this.db, app.settings),
-                digest: app.settings.digest,
-                imageId: app.settings.imageId,
-                port: app.settings.port,
-                mounts: backedUpMounts,
-              },
+        // The site's other databases ride along, each a dump of its own beside the site's. One that
+        // is not on the server (the site's user may drop its own) is left out, with a warning:
+        // failing every backup of the site over it would be worse.
+        let extras = this.extraDatabases(site.id);
+        if (extras.length > 0) {
+          const present = await h.dbAdmin.inventory().then(
+            (rows) => new Set(rows.map((r) => r.name)),
+            () => null,
+          );
+          if (present) {
+            for (const name of extras.filter((n) => !present.has(n))) {
+              log('warn', `Database ${name} is not on the server; this backup leaves it out.`);
             }
-          : {}),
-      };
-      await h.files.writeFile(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2));
+            extras = extras.filter((n) => present.has(n));
+          }
+        }
+        if (extras.length > 0) await h.files.mkdirp(path.join(dir, EXTRA_DB_DIR), { mode: 0o700 });
+        for (const name of extras) {
+          stopIfAsked();
+          log('info', `Dumping database ${name}…`);
+          await h.dbAdmin.dumpTo(name, path.join(dir, extraDbFile(name)), { signal });
+        }
+        stopIfAsked();
 
-      log('info', 'Writing checksums…');
-      const sums: string[] = [];
-      for (const f of [...(withDatabase ? ['db.sql.gz'] : []), 'files.tar.gz', ...extras.map(extraDbFile)]) {
-        sums.push(`${await h.files.sha256(path.join(dir, f))}  ${f}`);
-      }
-      await h.files.writeFile(path.join(dir, 'sha256sums'), sums.join('\n') + '\n');
+        const p = sitePaths(this.config, site.slug);
+        // A container app's: its data, the mounts kept in backups, and site.json (services/appSpec.ts).
+        const app = isContainerApp(site) ? appRows(this.db, site.id) : null;
+        const backedUpMounts = app ? app.mounts.filter((m) => m.inBackups === 1).map((m) => m.name) : [];
+        const candidates = app ? ['data', ...backedUpMounts.map((name) => `mounts/${name}`), 'site.json'] : ['wordpress', 'config', 'site.json'];
+        // A check that fails fails the backup: taken for "not there", it would leave the site's
+        // files out of an archive that still says complete.
+        const entries: string[] = [];
+        for (const e of candidates) {
+          if (await h.files.exists(path.join(p.root, e))) entries.push(e);
+        }
+        log('info', `Archiving site files (${entries.join(', ')})…`);
+        const tar = await h.exec.run(
+          'tar',
+          ['-C', p.root, '-czf', path.join(dir, 'files.tar.gz'), ...entries],
+          { timeoutMs: 60 * 60_000 },
+        );
+        if (tar.exitCode !== 0) {
+          stopIfAsked();
+          const changed = changedWhileArchived(tar.exitCode, tar.stderr);
+          if (!changed) throw new Error(`tar failed (exit ${tar.exitCode}): ${tar.stderr.slice(0, 500)}`);
+          log('warn', changedWhileArchivedNote(changed));
+        }
 
-      // A size that could not be read is counted as 0 rather than failing a finished backup.
-      let sizeBytes = 0;
-      for (const f of [...(await h.files.readdir(dir)).filter((f) => f !== EXTRA_DB_DIR), ...extras.map(extraDbFile)]) {
-        sizeBytes += (await h.files.stat(path.join(dir, f)).catch(() => null))?.sizeBytes ?? 0;
-      }
+        // A PHP site's folder may hold a WordPress of its own, which is not the site's.
+        const wpVersion = site.app === 'wordpress' ? await readWpVersion(h, p.wordpress) : null;
+        // Only a note for a restore: not knowing it is no reason to fail the backup.
+        const container = app ? null : await h.docker.containerStack(site.containerName).catch(() => null);
+        const manifest = {
+          // 2: with `site`, what a deleted site is made again from (services/recovery.ts).
+          format: 2,
+          slug: site.slug,
+          title: site.title,
+          type,
+          createdAt: new Date().toISOString(),
+          domains: JSON.parse(site.domains) as string[],
+          devHostname: site.devHostname,
+          phpVersion: site.phpVersion,
+          wpVersion,
+          /** What the site ran: a backup from before PHP sites names none, and is a WordPress site's. */
+          app: site.app,
+          webRoot: site.webRoot,
+          /** Whether db.sql.gz is here: a PHP site may have no database. */
+          database: withDatabase,
+          locale: site.locale,
+          dbName: site.dbName,
+          dbUser: site.dbUser,
+          tablePrefix: site.tablePrefix,
+          /** The site's other databases, each in databases/<name>.sql.gz. */
+          databases: extras,
+          serverId: h.id,
+          serverName: h.name,
+          /**
+           * What the site's container ran: 2 is PHP-FPM, which reads a .user.ini, so the ones in this
+           * archive are what the site ran with. None from before there was a choice, or with no container.
+           */
+          stack: container?.stack ?? null,
+          /**
+           * The site's own settings beyond the ones above, so a deleted site comes back as it was
+           * (services/recovery.ts siteRowFromManifest). Nothing secret: no password of any kind.
+           */
+          site: {
+            isLive: site.isLive === 1,
+            keepDevAlias: site.keepDevAlias === 1,
+            wpAdminUser: site.wpAdminUser,
+            wpAdminEmail: site.wpAdminEmail,
+            pageCache: site.pageCache,
+            objectCache: site.objectCache === 1,
+            cacheRules: site.cacheRules,
+            cpuLimit: site.cpuLimit,
+            memoryLimitMb: site.memoryLimitMb,
+            pidsLimit: site.pidsLimit,
+            backupsEnabled: site.backupsEnabled === 1,
+            offsiteEnabled: site.offsiteEnabled === 1,
+            backupKeepDays: site.backupKeepDays,
+            backupBeforeUpdates: site.backupBeforeUpdates,
+            backupCron: site.backupCron,
+            backupRetention: site.backupRetention,
+            remoteBackupRetention: site.remoteBackupRetention,
+            remoteBackupKeepDays: site.remoteBackupKeepDays,
+          },
+          /**
+           * A container app's image, which a restore puts back (handlers/backups.ts), and the mounts in
+           * this archive. Never a secret: no registry token, no environment value. The reference is the
+           * one its digest came by, which the app's own may no longer be.
+           */
+          ...(app
+            ? {
+                container: {
+                  source: app.settings.source,
+                  reference: runningReference(this.db, app.settings),
+                  digest: app.settings.digest,
+                  imageId: app.settings.imageId,
+                  port: app.settings.port,
+                  mounts: backedUpMounts,
+                },
+              }
+            : {}),
+        };
+        await h.files.writeFile(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2));
 
-      const updated = this.db
-        .update(backups)
-        .set({ status: 'complete', sizeBytes, wpVersion })
-        .where(eq(backups.id, row.id))
-        .returning()
-        .get();
-      log('info', `Backup complete (${(sizeBytes / 1024 / 1024).toFixed(1)} MiB)`);
+        stopIfAsked();
+        log('info', 'Writing checksums…');
+        const sums: string[] = [];
+        for (const f of [...(withDatabase ? ['db.sql.gz'] : []), 'files.tar.gz', ...extras.map(extraDbFile)]) {
+          stopIfAsked();
+          sums.push(`${await h.files.sha256(path.join(dir, f), { signal })}  ${f}`);
+        }
+        await h.files.writeFile(path.join(dir, 'sha256sums'), sums.join('\n') + '\n');
+
+        // A size that could not be read is counted as 0 rather than failing a finished backup.
+        let sizeBytes = 0;
+        for (const f of [...(await h.files.readdir(dir)).filter((f) => f !== EXTRA_DB_DIR), ...extras.map(extraDbFile)]) {
+          sizeBytes += (await h.files.stat(path.join(dir, f)).catch(() => null))?.sizeBytes ?? 0;
+        }
+
+        stopIfAsked();
+        return this.db
+          .update(backups)
+          .set({ status: 'complete', sizeBytes, wpVersion })
+          .where(eq(backups.id, row.id))
+          .returning()
+          .get();
+      });
+      log('info', `Backup complete (${((updated.sizeBytes ?? 0) / 1024 / 1024).toFixed(1)} MiB)`);
       return updated;
     } catch (err) {
-      this.db.update(backups).set({ status: 'failed' }).where(eq(backups.id, row.id)).run();
-      await h.files.rm(dir).catch(() => undefined);
+      // Stopped by a person: nothing of it stays, not even a failed row in the site's list. Unless
+      // its folder could not be removed: the row stays, failed, so the folder can still be deleted.
+      const stopped = opts.stopped?.() === true;
+      if (!stopped) this.db.update(backups).set({ status: 'failed' }).where(eq(backups.id, row.id)).run();
+      const removed = await h.files.rm(dir).then(
+        () => true,
+        () => false,
+      );
+      if (stopped) {
+        if (removed) this.db.delete(backups).where(eq(backups.id, row.id)).run();
+        else this.db.update(backups).set({ status: 'failed' }).where(eq(backups.id, row.id)).run();
+        throw err instanceof JobCanceledError ? err : new JobCanceledError();
+      }
       throw err;
     }
   }

@@ -499,7 +499,9 @@ export class ConnectionsService {
         });
         const ref = { id: site.id, slug: site.slug, serverId: site.serverId };
         const jobs = [worker.enqueue('wp.scanAll', { siteIds: [site.id] }, undefined, { siteSlug: site.slug })];
-        if (body.backups) jobs.push(worker.enqueue('backup.create', { siteId: site.id, type: 'manual', note: 'First backup' }, ref));
+        if (body.backupNow ?? body.backups) {
+          jobs.push(worker.enqueue('backup.create', { siteId: site.id, type: 'manual', note: 'First backup' }, ref));
+        }
         this.log.info(`Site "${site.slug}": connected (${report.home})`);
         return { site, jobs };
       });

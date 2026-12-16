@@ -25,6 +25,7 @@ sources:
 ---
 
 import Screenshot from '~/components/Screenshot.astro';
+import Since from '~/components/Since.astro';
 
 A site hosted elsewhere stays on its own host and joins the panel through the WPL7 Connect plugin.
 The panel then watches it, updates it, backs it up and signs you in to it, as it does for the
@@ -46,8 +47,9 @@ sites it hosts.
 3. On the site, install the zip under **Plugins → Add New → Upload Plugin**, and activate it.
 4. Back in the panel, wait for the site to connect. The page moves on to **Confirm** by itself.
 5. Read what the site reported and the warnings. The panel checks that it reaches the site.
-6. Set **Name in the panel** and **Act as**, and with several servers **Keep backups on**. Choose
-   **Add site**.
+6. Set **Name in the panel** and **Act as**, and with several servers **Keep backups on**.
+7. **Scheduled backups** puts the site in the backup schedule. **Back up right away** takes the
+   first backup as soon as the site is added. Choose **Add site**.
 
 The plugin's zip holds the connection's own key. Install it on the one site you connect. If the
 plugin asks for a panel address and a connection code, open **The plugin asks for a connection
@@ -90,7 +92,8 @@ wp-admin, and scheduled plugin updates include it.
 
 A backup copies the site's files and database to the server that keeps its backups, and packs
 them as every backup is packed. Each backup after the first copies only what changed.
-`wp-config.php` is in it.
+`wp-config.php` is in it. The first backup copies every file, which takes a while on a large site.
+<Since v="0.6.0" /> **Stop backup** stops it. See [Stop a backup](/docs/backups/overview/#stop-a-backup).
 
 The **Files** and **Database** tabs ask the plugin for each step, as the site's own PHP user. A
 change made twice by a retry is made once: the plugin keeps each change's answer for ten minutes.

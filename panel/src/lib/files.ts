@@ -96,7 +96,12 @@ export interface FilesPort {
   tree(dir: string): Promise<FileTree>;
   stat(path: string): Promise<FileStat | null>;
   statvfs(path: string): Promise<{ totalBytes: number; freeBytes: number } | null>;
-  sha256(path: string): Promise<string>;
+  /**
+   * `signal`: stop reading when it fires, and reject. Read in the panel's own process (LocalFiles),
+   * nothing else can end it. ExecFiles starts no command once it has fired, and ending the command
+   * that runs ends that one (lib/stopCommands.ts).
+   */
+  sha256(path: string, opts?: { signal?: AbortSignal }): Promise<string>;
 }
 
 /** Not there: the path itself is missing, or something on the way to it is not a directory. */
@@ -264,10 +269,10 @@ export class LocalFiles implements FilesPort {
     }
   }
 
-  async sha256(path: string): Promise<string> {
+  async sha256(path: string, opts: { signal?: AbortSignal } = {}): Promise<string> {
     const hash = crypto.createHash('sha256');
     await new Promise<void>((resolve, reject) => {
-      const stream = fs.createReadStream(path);
+      const stream = fs.createReadStream(path, { signal: opts.signal });
       stream.on('data', (chunk) => hash.update(chunk));
       stream.on('end', resolve);
       stream.on('error', reject);
@@ -480,7 +485,8 @@ export class ExecFiles implements FilesPort {
     return { totalBytes: totalKb * 1024, freeBytes: freeKb * 1024 };
   }
 
-  async sha256(path: string): Promise<string> {
+  async sha256(path: string, opts: { signal?: AbortSignal } = {}): Promise<string> {
+    opts.signal?.throwIfAborted();
     const res = await this.exec.run('sha256sum', ['--', path]);
     if (res.exitCode !== 0) throw new Error(`sha256sum ${path} failed: ${res.stderr.trim()}`);
     const hex = res.stdout.trim().split(/\s+/)[0];

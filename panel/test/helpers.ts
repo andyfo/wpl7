@@ -1279,8 +1279,8 @@ export class MappedFiles implements FilesPort {
   statvfs(p: string) {
     return this.inner.statvfs(this.m(p));
   }
-  sha256(p: string) {
-    return this.inner.sha256(this.m(p));
+  sha256(p: string, opts?: { signal?: AbortSignal }) {
+    return this.inner.sha256(this.m(p), opts);
   }
 }
 
