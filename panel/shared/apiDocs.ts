@@ -152,7 +152,7 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
       {
         method: 'GET',
         path: '/api/sites/:slug',
-        summary: 'One site in full, including its container state, monitoring snapshot and the job it is busy with',
+        summary: 'One site in full: container state, monitoring snapshot, the job it is busy with, its queued or running backup',
         returns: "SiteDetail; a container app's failed deploys carry their logTail only from Manage up",
         level: 'read',
       },
@@ -787,8 +787,8 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
       {
         method: 'POST',
         path: '/api/connections/:id/add',
-        summary: 'Add the site: list it under External and take its first backup',
-        input: '{slug?, title?, storageServerId?, actAs?, backups?: true}',
+        summary: 'Add the site: list it under External, and take its first backup unless told not to',
+        input: '{slug?, title?, storageServerId?, actAs?, backups?: true (on the backup schedule), backupNow?: backups (take the first backup now)}',
         returns: '201 {site: SiteSummary, jobs: Job[]}',
         level: 'manage',
       },
@@ -2366,7 +2366,7 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
         path: '/api/jobs/:id/cancel',
         summary: 'Cancel a queued job, or ask a running one to stop',
         returns:
-          '{job}. The jobs it runs together with (GET /api/jobs/:id `cancelsWith`, the sites of one recovery) are canceled with it. A running job past the point where it could stop answers 409 with why (`cancelClosed`)',
+          '{job}. The jobs it runs together with (GET /api/jobs/:id `cancelsWith`, the sites of one recovery) are canceled with it. A running job past the point where it could stop answers 409 with why (`cancelClosed`). A backup stopped this way is deleted',
         danger: true,
         level: 'manage',
       },

@@ -6,6 +6,7 @@ import { backups, siteDatabases, type BackupRow, type SiteRow } from '../../db/s
 import { manifestDatabases, otherAppRefusal } from '../../services/backup.js';
 import { migrateArrivedFiles } from '../../services/siteMigration.js';
 import { JobCanceledError } from '../../lib/errors.js';
+import { PullCanceledError } from '../../services/pluginClient.js';
 import { TABLE_PREFIX_RE, backupTypes } from '../../../shared/schemas.js';
 import type { CoreServices } from '../../services/index.js';
 import type { JobContext } from '../context.js';
@@ -35,30 +36,44 @@ export const backupCreatePayload = z.object({
 
 export async function backupCreate(ctx: JobContext<z.infer<typeof backupCreatePayload>>, s: CoreServices): Promise<void> {
   const site = loadSite(s.db, ctx.payload.siteId, { kinds: 'any' });
+  // What a stop does, on the job's page.
+  ctx.cancelNote = 'The unfinished backup is deleted.';
+  // Stopped when a cancel was asked for, whether the deadline passed before or after it. The deadline
+  // alone is not a stop: a hosted backup past it carries on to the end, as it always has.
+  const stopped = () => ctx.cancelAsked;
   try {
-    const row = await createBackup(ctx, s, site);
+    const row = await createBackup(ctx, s, site, stopped);
     ctx.setResult({ backupId: row.id, sizeBytes: row.sizeBytes });
     // Offsite copies are reconciled on a one-minute tick; kicking it here is only so a
     // fresh backup starts uploading immediately rather than up to a minute later.
     s.offsite.kick();
   } catch (err) {
-    // A failed backup is worth an email (services/alerts.ts); one that was stopped is not.
-    if (!(err instanceof JobCanceledError)) {
-      await s.alerts.backupFailed(site, err instanceof Error ? err.message : String(err)).catch(() => undefined);
+    // A failed backup is worth an email (services/alerts.ts); one a person stopped is not. One
+    // stopped by its deadline says so, rather than how it was stopped.
+    const halted = err instanceof JobCanceledError || err instanceof PullCanceledError;
+    if (!(halted && stopped())) {
+      const why = halted && ctx.timedOut !== null ? ctx.timedOut : err instanceof Error ? err.message : String(err);
+      await s.alerts.backupFailed(site, why).catch(() => undefined);
     }
     throw err;
   }
 }
 
 /** The backup itself: pulled through WPL7 Connect for a site hosted elsewhere (services/externalBackup.ts). */
-async function createBackup(ctx: JobContext<z.infer<typeof backupCreatePayload>>, s: CoreServices, site: SiteRow): Promise<BackupRow> {
-  if (isExternal(site)) return s.externalBackups.create(ctx, site, ctx.payload.type, { note: ctx.payload.note });
+async function createBackup(
+  ctx: JobContext<z.infer<typeof backupCreatePayload>>,
+  s: CoreServices,
+  site: SiteRow,
+  stopped: () => boolean,
+): Promise<BackupRow> {
+  if (isExternal(site)) return s.externalBackups.create(ctx, site, ctx.payload.type, { note: ctx.payload.note, stopped });
   s.monitor.busySlugs.add(site.slug);
   try {
     return await s.backup.create(site, ctx.payload.type, {
       note: ctx.payload.note,
       jobId: ctx.jobId,
       log: (l, m) => ctx.log(l, m),
+      stopped,
     });
   } finally {
     s.monitor.busySlugs.delete(site.slug);

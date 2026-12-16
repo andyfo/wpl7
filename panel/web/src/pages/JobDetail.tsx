@@ -6,20 +6,13 @@ import type { JobDto } from '../../../shared/types';
 import { jobInfo, jobLabel } from '../../../shared/jobTypes';
 import { ApiError, api } from '../api/client';
 import { isTerminal, useJob, useMeta, useNow, useSchedules } from '../api/hooks';
+import { cancelWasRequested } from '../api/jobs';
 import { Button, Card, ChecksList, ErrorNote, JobStatusBadge, OutLink, Spinner } from '../components/ui';
 import { JobLogViewer } from '../components/JobProgress';
 import { ActionDialog } from '../components/files/common';
 import { formatBytes, formatDate, formatDuration, timeAgo } from '../lib/format';
 import { firstErrorSeq } from '../lib/jobLog';
 import { TriggeredBy } from '../components/JobTriggeredBy';
-
-/** The 409 a running job answers a cancel with: taken, and applied at its next safe step. */
-const cancelWasRequested = (err: unknown): boolean =>
-  err instanceof ApiError &&
-  err.status === 409 &&
-  typeof err.details === 'object' &&
-  err.details !== null &&
-  (err.details as { cancelRequested?: unknown }).cancelRequested === true;
 
 export function JobDetail() {
   const { id = '' } = useParams();

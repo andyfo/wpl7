@@ -17,6 +17,8 @@ sources:
   - panel/web/src/components/backups/SiteBackupSettings.tsx
   - panel/web/src/components/backups/BackupSettingsFields.tsx
   - panel/web/src/lib/siteBackupSettings.ts
+  - panel/web/src/components/backups/StopBackup.tsx
+  - panel/src/lib/stopCommands.ts
 ---
 
 import Screenshot from '~/components/Screenshot.astro';
@@ -113,6 +115,14 @@ that fell due meanwhile is caught up after either is resumed. **Run now** still 
 Before any backup starts, the panel checks for free space of one and a half times the site's size,
 and the backup fails without it.
 
+## Stop a backup
+
+<Since v="0.6.0" /> While a site has a backup queued or running, its **Backups** tab shows **Stop
+backup**. The job console has a stop button for a backup too, and the job's page has **Cancel job**.
+
+A stopped backup is deleted, and no alert is sent. The job ends as canceled. A backup that finishes
+before the stop takes effect is kept.
+
 ## Find a backup
 
 **Backups → All backups** lists every backup on every server, newest first. Filter it by **Site**,
@@ -147,6 +157,8 @@ one transaction. Such a backup is restored by hand, as
   the database dump. The backup keeps it as it was read, and its log names it. A file that got
   shorter while it was read is filled out with zeros.
 - A stopped site is not backed up on schedule.
+- A backup stopped while it dumps the database stops waiting for the dump, but MariaDB still reads
+  the database to the end.
 - A backup restores onto a site of the same name only. There is no restore into a new site under
   another name.
 - The panel's SSH key is not in the panel's own backup. Keep a copy of `/srv/panel/ssh` somewhere

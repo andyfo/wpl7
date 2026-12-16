@@ -1,6 +1,6 @@
 // @docs automations/jobs, get-started/how-it-works, help/troubleshooting, sites/caching
 import { EventEmitter } from 'node:events';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { Db } from '../db/index.js';
 import { backups, jobs, servers, settings, sites, type JobRow } from '../db/schema.js';
 import { RESTORED_FROM_SNAPSHOT } from '../db/restored.js';
@@ -167,6 +167,23 @@ export class JobWorker {
         .limit(1)
         .get() ?? null
     );
+  }
+
+  /**
+   * The site's backup that is queued or running, which its page offers to stop: the running one,
+   * else the next to run. `stopping`: a stop was asked of it while it runs.
+   */
+  siteBackupJob(siteId: number): { id: number; status: 'queued' | 'running'; stopping: boolean } | null {
+    const rows = this.db
+      .select({ id: jobs.id, status: jobs.status })
+      .from(jobs)
+      .where(and(eq(jobs.siteId, siteId), eq(jobs.type, 'backup.create'), inArray(jobs.status, ['queued', 'running'])))
+      .orderBy(asc(jobs.id))
+      .all();
+    const job = rows.find((row) => row.status === 'running') ?? rows[0];
+    if (!job) return null;
+    const status = job.status === 'running' ? 'running' : 'queued';
+    return { id: job.id, status, stopping: status === 'running' && this.cancelRequested(job.id) };
   }
 
   /**
@@ -369,7 +386,7 @@ export class JobWorker {
       // stop is refused (JobContext.closeCancel).
       const entry = this.running.get(runner);
       if (entry?.ctx.cancelClosed) return 'not_cancelable';
-      if (entry) entry.ctx.cancelRequested = true;
+      entry?.ctx.askCancel();
       return 'requested';
     }
     const others: number[] = [];
@@ -385,7 +402,7 @@ export class JobWorker {
     const entry = this.running.get(jobId);
     if (entry) {
       if (entry.ctx.cancelClosed) return 'not_cancelable';
-      entry.ctx.cancelRequested = true;
+      entry.ctx.askCancel();
       return 'requested';
     }
     return this.endLeftBehind(jobId) ? 'canceled' : 'not_cancelable';
@@ -870,7 +887,8 @@ export class JobWorker {
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
           timedOut = true;
-          reject(new Error(`Job timed out after ${Math.round(timeoutMs / 60_000)} minutes`));
+          ctx.timedOut = `Job timed out after ${Math.round(timeoutMs / 60_000)} minutes`;
+          reject(new Error(ctx.timedOut));
         }, timeoutMs);
       });
       try {

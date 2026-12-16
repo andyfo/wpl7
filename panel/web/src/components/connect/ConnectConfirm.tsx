@@ -16,7 +16,8 @@ const CHECK_FRESH_MS = 10 * 60_000;
 
 /**
  * Step 2: what the site reported, what stands in the way, whether the panel reaches it, and the
- * choices - its name in the panel, the administrator to act as, where its backups are kept.
+ * choices - its name in the panel, the administrator to act as, where its backups are kept, and
+ * whether they are scheduled and the first one taken now.
  */
 export function ConnectConfirm({ conn, onAdded }: { conn: ConnectionDto; onAdded: (backupJobId: number | null) => void }) {
   const meta = useMeta();
@@ -29,6 +30,7 @@ export function ConnectConfirm({ conn, onAdded }: { conn: ConnectionDto; onAdded
   const [actAs, setActAs] = useState<number | null>(s.actAs);
   const [serverId, setServerId] = useState<number>(s.storageServerId);
   const [backups, setBackups] = useState(true);
+  const [backupNow, setBackupNow] = useState(true);
   const [deleting, setDeleting] = useState(false);
 
   const refresh = () => {
@@ -65,6 +67,7 @@ export function ConnectConfirm({ conn, onAdded }: { conn: ConnectionDto; onAdded
           ...(actAs !== null ? { actAs } : {}),
           ...(multiServer ? { storageServerId: serverId } : {}),
           backups,
+          backupNow,
         },
       });
       // Its first scan, and its first backup when one was asked for.
@@ -195,6 +198,16 @@ export function ConnectConfirm({ conn, onAdded }: { conn: ConnectionDto; onAdded
               <span>
                 Scheduled backups
                 {schedule && <span className="block text-xs text-neutral-500">{schedule}</span>}
+              </span>
+            }
+          />
+          <Toggle
+            checked={backupNow}
+            onChange={setBackupNow}
+            label={
+              <span>
+                Back up right away
+                <span className="block text-xs text-neutral-500">The first backup copies every file.</span>
               </span>
             }
           />

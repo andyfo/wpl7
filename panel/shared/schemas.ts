@@ -890,8 +890,10 @@ export const connectionAddBody = z
     storageServerId: z.number().int().positive().optional(),
     /** The administrator (user id on the site) updates and logins run as. Left out, the first one. */
     actAs: z.number().int().positive().optional(),
-    /** Back the site up every night, and take the first backup now. */
+    /** Back the site up on the backup schedule. */
     backups: z.boolean().default(true),
+    /** Take the first backup as soon as the site is added. Left out, as `backups` says. */
+    backupNow: z.boolean().optional(),
   })
   .strict();
 export type ConnectionAddBody = z.infer<typeof connectionAddBody>;

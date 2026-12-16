@@ -17,14 +17,14 @@ for a reason; remove one once there is nothing left to watch.
 
 | Entry | Priority | Last checked | Status |
 |---|---|---|---|
-| [RDAP: registry endpoints and bootstrap](#rdap-registry-endpoints-and-bootstrap) | Medium | 2026-11-13 13:08 UTC | .co, .io, .me and .us still absent from IANA; all four supplement endpoints publish `expiration`; RFC 8056 and ICANN's profile unchanged |
-| [Reminders: PHP and OS support dates](#reminders-php-and-os-support-dates) | Medium | 2026-11-13 13:02 UTC | All dates match; PHP 8.6 not out (GA due 2026-11-19); the interim Ubuntu 26.10 is not in the map |
-| [Reminders: Cloudflare token lifetime](#reminders-cloudflare-token-lifetime) | Medium | 2026-11-13 13:15 UTC | Contracts unchanged; neither verify endpoint is documented to take `cfoat_` OAuth tokens, so one would get no date |
+| [RDAP: registry endpoints and bootstrap](#rdap-registry-endpoints-and-bootstrap) | Medium | 2026-12-14 19:14 UTC | .co, .io, .me and .us still absent from IANA (bootstrap of 2026-12-02); all four supplement endpoints publish `expiration`; RFC 8056 and ICANN's profile unchanged |
+| [Reminders: PHP and OS support dates](#reminders-php-and-os-support-dates) | Medium | 2026-12-14 19:16 UTC | All dates match; PHP 8.6 is on php.net's table (security support to 2030-12-31) but not in `PHP_EOL`, adding it proposed; the interim Ubuntu 26.10 is not in the map |
+| [Reminders: Cloudflare token lifetime](#reminders-cloudflare-token-lifetime) | Medium | 2026-12-14 19:17 UTC | Contracts unchanged (schema of 2026-12-14); neither verify endpoint is documented to take `cfoat_` OAuth tokens, so one would get no date; account tokens (`cfat_`) need the account endpoint, as the panel assumes |
 | [Traefik: an idle visitor's rate limit refills](#traefik-an-idle-visitors-rate-limit-refills) | High | 2026-12-08 19:13 UTC | Open upstream; 3.7.21, 3.8.1 and 2.11.65 have no fix; #13958 and #14329 still wait for review on `v3.7`; #14328 now links #13705, a memory fix that leaves the race; worked around |
 | [AMWScan: the pinned image and its signatures](#amwscan-the-pinned-image-and-its-signatures) | High | 2026-12-08 19:13 UTC | 0.21.20 is still the latest, pinned; engine test not run at this check |
 | [AMWScan: WPL7's tuning of it](#amwscan-wpl7s-tuning-of-it) | Medium | 2026-12-01 14:45 UTC | 0.21.20 is still the latest; both overrides apply, `@preg_replace` is still dropped, and the probe signature `b694cdd3` is dropped only on a complete `sleep(…);` call alone on an indented line; engine test passes |
 | [SFTPGo: our build and its overwrite patch](#sftpgo-our-build-and-its-overwrite-patch) | High | 2026-12-08 19:13 UTC | 2.8.0 (2026-12-08) fixes four medium advisories, none of which WPL7's settings expose (one judged from the code only), and carries upstream's overwrite fix, which still leaves out the old mode and untruncated uploads; the patch no longer applies and 2.8.0 needs Go 1.27; still on 2.7.6, move proposed |
-| [PHP security releases and the site image's floor](#php-security-releases-and-the-site-images-floor) | High | 2026-12-07 08:41 UTC | No release since 2026-11-19; 8.4.29, 8.5.14 and 8.6.1 are at RC1, due 2026-12-17. The bases, 0.5.0's and edge's images carry the floors; a notice's "between 14:00 and 14:30 UTC" is still read as its date alone; the 30-minute refresh starts 4 to 27 hours apart, every run passing |
+| [PHP security releases and the site image's floor](#php-security-releases-and-the-site-images-floor) | High | 2026-12-14 19:12 UTC | No release since 2026-11-19; 8.4.29, 8.5.14 and 8.6.1 still at RC1, due 2026-12-17. The bases, 0.5.0's and edge's (f246bf5) images carry the floors; a notice's "between 14:00 and 14:30 UTC" is still read as its date alone; the 30-minute refresh starts 3 to 18 hours apart, every run passing; 2026-12-14's weekly rebuild had not started |
 | [phpredis: the pinned 6.3.0](#phpredis-the-pinned-630) | Medium | 2026-12-01 14:58 UTC | 6.3.0 is the latest stable; 6.4.0 is at RC2, the first to build on PHP 8.6, which the panel does not offer yet |
 | [Redis in the site image](#redis-in-the-site-image) | Medium | 2026-12-01 14:58 UTC | Debian's 5:8.0.2-3+deb13u3, unchanged; three issues open on trixie. CVE-2026-82631 needs no module, but only the site's own PHP reaches it, which gains nothing; `LICENSE.txt` still offers AGPLv3 |
 | [The Redis Object Cache plugin: its constants and `wp redis`](#the-redis-object-cache-plugin-its-constants-and-wp-redis) | Medium | 2026-12-01 14:58 UTC | 3.0.2 is the latest; all seven constants and `status`, `enable`, `disable` are in its code; its new drop-in scans clean; engine test not run at this check |
@@ -70,7 +70,7 @@ for a reason; remove one once there is nothing left to watch.
 | [WordPress 7.2: sudo mode and Application Passwords](#wordpress-72-sudo-mode-and-application-passwords) | Medium | 2026-12-08 19:26 UTC | 7.2.0 out 2026-12-08 without sudo mode; Application Passwords authenticate as in 7.1.5; tests not run at this check; retarget to 7.3 or remove, proposed |
 | [WP Godmode's `godmode` command on WPL7 Connect](#wp-godmodes-godmode-command-on-wpl7-connect) | Medium | 2026-12-04 10:37 UTC | 2.0.3 registers it but is not released; 2.0.2 is the latest. The panel's calls pass in a Docker test; no chat ran. The docs name 2.0.3 |
 | [WordPress's answer to a fatal error](#wordpresss-answer-to-a-fatal-error) | Low | 2026-10-09 15:55 UTC | 500, as relied on |
-| [WordPress's default From address](#wordpresss-default-from-address) | Medium | 2026-11-13 13:00 UTC | `wordpress@` and the home URL's host without `www.`, on 7.1.4, trunk and 7.2 Beta 5 |
+| [WordPress's default From address](#wordpresss-default-from-address) | Medium | 2026-12-14 19:13 UTC | `wordpress@` and the home URL's host without `www.`, on 7.2.0 and trunk; r65744 changes only comment notifications' header values |
 | [msmtp: one envelope sender, as `wpl7-sendmail` relies on it](#msmtp-one-envelope-sender-as-wpl7-sendmail-relies-on-it) | Low | 2026-11-11 23:04 UTC | msmtp 1.8.28 in the image, 1.8.34 upstream; nothing since changes the four behaviours; the engine mail tests pass |
 | [sodium_compat for PHP 7.0 in CI](#sodium_compat-for-php-70-in-ci) | Low | 2026-10-09 15:55 UTC | 1.24.2 is the newest 1.x and takes PHP 7; 2.x needs 8.1 |
 | [WP-CLI 2.12 in the plugins' Docker tests](#wp-cli-212-in-the-plugins-docker-tests) | Low | 2026-12-03 17:25 UTC | 2.12.0 is the last 2.x; WP-CLI 3 needs PHP 7.2.24, and the oldest cases run 7.1 |
@@ -251,18 +251,19 @@ for a reason; remove one once there is nothing left to watch.
 ## PHP security releases and the site image's floor
 
 - **Priority:** High
-- **Last checked:** 2026-12-07 08:41 UTC. No PHP release, no php.net news and no php-src
-  advisory since the last check: 8.5.13, 8.4.28, 8.3.37 and 8.2.36 are still the newest, with
-  8.6.0. New are the release candidates 8.4.29RC1, 8.5.14RC1 and 8.6.1RC1 (2026-12-03), which the
-  panel expects as releases on 2026-12-17. Docker's `-rc` tags have them. Docker's bases, 0.5.0's
-  `php<X.Y>-0.5.0`, and edge's `php<X.Y>-sha-ddd67ad` and `php<X.Y>-edge` all carry the floors,
-  and the Dockerfile's floors match. The panel's parsers take every live answer. The newest notice
-  is still 2026-11-18's: its "between 14:00 and 14:30 UTC" is read as the date alone, and the
-  fixture has "at 14:00 UTC". `site-images-refresh.yml` is on, last ran at 07:54 UTC, and its 23
-  scheduled runs since the last check passed. GitHub started them 4 to 27 hours apart, so a release
-  can reach the published images more than a day late. The Monday rebuild starts 10 to 11 hours
-  late: 2026-11-30's rebuilt all eight images and pushed none, as nothing had changed. 2026-12-07's
-  had not started at this check. Run the workflow by hand at the next security release.
+- **Last checked:** 2026-12-14 19:12 UTC. No PHP release and no php-src advisory since the last
+  check: 8.5.13, 8.4.28, 8.3.37 and 8.2.36 are still the newest, with 8.6.0. php.net's only news is
+  a conference (2026-12-08). The candidates are still 8.4.29RC1, 8.5.14RC1 and 8.6.1RC1
+  (2026-12-03), which the panel expects as releases on 2026-12-17; Docker's `-rc` tags have them.
+  Docker's bases, 0.5.0's `php<X.Y>-0.5.0`, and edge's `php<X.Y>-sha-f246bf5` and `php<X.Y>-edge`
+  all carry the floors, and the Dockerfile's floors match. The panel's parsers take every live
+  answer. The newest notice is still 2026-11-18's: its "between 14:00 and 14:30 UTC" is read as the
+  date alone, and the fixture has "at 14:00 UTC". `site-images-refresh.yml` is on, and its 15
+  scheduled runs since the last check passed. GitHub started them 3 to 18 hours apart (up to 27
+  before), the last at 13:54 UTC, so a release can reach the published images a day late. The
+  Monday rebuild of 2026-12-07 started 10.5 hours late, at 13:53 UTC, and pushed the four 0.5.0
+  images for Debian's nginx 1.26.3-3+deb13u12; edge's had not changed. 2026-12-14's had not started
+  at this check, 16 hours late. Run the workflow by hand at the next security release.
 - **The problem:** a site's PHP is whatever its server's `wpl7-wordpress:php<X.Y>` image has, and
   that image is built on `wordpress:php<X.Y>-fpm`. Docker rebuilds that base a few hours after
   each PHP release: on 2026-10-21 the `php` images had the release after about two hours and the
@@ -1416,11 +1417,12 @@ for a reason; remove one once there is nothing left to watch.
 ## WordPress's default From address
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-13 13:00 UTC. `wp_mail()` still sends as `wordpress@` and the host of
-  `network_home_url()`, with a leading `www.` taken off, on 7.1.4, the latest release, and on trunk.
-  pluggable.php's one change since (2026-10-17) was to a doc comment. 7.2 Beta 5 (2026-11-10, final
-  due 2026-12-08) is the same. WordPress still sets no envelope sender of its own: the default one
-  added in r61010 was reverted in r61537.
+- **Last checked:** 2026-12-14 19:13 UTC. `wp_mail()` still sends as `wordpress@` and the host of
+  `network_home_url()`, with a leading `www.` taken off, on 7.2.0 (2026-12-08), the latest release,
+  and on trunk; `wp_mail()` is the same in both. pluggable.php's one mail change since the last
+  check, r65744 (2026-11-23, in 7.2.0), takes line feeds out of a comment author's fields in comment
+  notifications; their From stays `wordpress@` and the host without `www.`. WordPress still sets no
+  envelope sender of its own: `setFrom()` is called with `false`, and nothing sets `Sender`.
 - **What we rely on:** Mail → Setup guide lists one sending domain per site, its primary domain
   without `www.` (`MailService.sendingDomains`, with `mailDomainOf` in
   `panel/src/services/mailAuth.ts`). A site on `www.example.com` also owns `example.com` for the
@@ -1533,12 +1535,12 @@ for a reason; remove one once there is nothing left to watch.
 ## RDAP: registry endpoints and bootstrap
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-13 13:08 UTC. IANA's bootstrap of 2026-10-28 still has no .co, .io, .me
+- **Last checked:** 2026-12-14 19:14 UTC. IANA's bootstrap of 2026-12-02 still has no .co, .io, .me
   or .us. All four supplement endpoints answer `google.<tld>` and `nic.<tld>` with an `expiration`
-  event, and an unregistered name with 404. RFC 8056 has no update or errata, and ICANN's response
-  profile is still Version 2.2 of 21 February 2024. IANA's RDAP JSON Values registry last changed
-  2025-06-04. ICANN's conformance tool 4.0.0 (2026-11-09) changes only which status combinations its
-  test -46900 accepts, not any status value or event.
+  event, which `parseRdap` reads, and an unregistered name with 404. RFC 8056 has no update or
+  errata, and ICANN's response profile is still the version of 21 February 2024. IANA's RDAP JSON
+  Values registry last changed 2025-06-04. ICANN's conformance tool 4.0.4 (2026-12-14) brings code
+  clean-ups and SSRF fixes, nothing on status values or events.
 - **Status:** The panel uses IANA first, then the four entries in `RDAP_SUPPLEMENT` in
   `panel/src/services/domainLookups.ts`. Dates without an `expiration` event stay manual.
 - **Check:** Fetch [IANA's bootstrap](https://data.iana.org/rdap/dns.json), check those four TLDs,
@@ -1551,13 +1553,13 @@ for a reason; remove one once there is nothing left to watch.
 ## Reminders: PHP and OS support dates
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-13 13:02 UTC. PHP 7.0 through 8.5, Ubuntu LTS 18.04 through 26.04 and
+- **Last checked:** 2026-12-14 19:16 UTC. PHP 7.0 through 8.5, Ubuntu LTS 18.04 through 26.04 and
   Debian 10 through 13 still match php.net, ubuntu.com and debian.org, and no support was extended.
-  PHP 8.6 is not out: RC7 came on 2026-11-12, GA is planned for 2026-11-19, and no php.net table
-  lists it yet. php.net dates a branch from its GA, four years on, moved to 31 December, so
-  2030-12-31 is expected. Add it to `PHP_EOL` from php.net's table once it is there, no later than
-  the change that offers 8.6 to sites. Ubuntu 26.10 came out on 2026-10-15, with standard support to
-  July 2027. It is an interim release, which the LTS-only map leaves out.
+  PHP 8.6.0 came out on 2026-11-19, and php.net's supported versions table now lists it, with
+  security support until 31 December 2030, as expected. `PHP_EOL` does not have it yet, so a site on
+  8.6 gets no PHP reminder. Sites the panel hosts cannot run 8.6 yet, but a site hosted elsewhere
+  reports its own PHP. Adding `'8.6': '2030-12-31'` is proposed, not done. Ubuntu 26.10 (standard
+  support to July 2027) is an interim release, which the LTS-only map leaves out.
 - **Status:** `PHP_EOL` and `OS_EOL` in `panel/src/services/reminderSources.ts` are the shipped
   security-support dates. Ubuntu standard maintenance ends in a published month, so the reminder
   uses its first day and says so. Debian includes LTS. Paid extensions are excluded.
@@ -1573,13 +1575,15 @@ for a reason; remove one once there is nothing left to watch.
 ## Reminders: Cloudflare token lifetime
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-13 13:15 UTC. Cloudflare's OpenAPI schema of 2026-11-12 differs from
-  2026-10-13's only in annotations. `/user/tokens/verify` and `/accounts/{account_id}/tokens/verify`
-  take an API token, list no permission, and return `id` and `status` (`active`, `disabled`,
-  `expired`), with `expires_on` and `not_before` optional. List Zones takes Zone Read and names each
-  zone's `account`. Neither verify endpoint is documented to take Wrangler's `cfoat_` OAuth tokens
-  (formats page of 2026-10-23), so the reminder would most likely say "Token check failed" for one
-  and claim no date. Not tried: that needs a real token.
+- **Last checked:** 2026-12-14 19:17 UTC. For these three operations, Cloudflare's OpenAPI schema of
+  2026-12-14 differs from 2026-11-12's only in `x-forge-*` annotations. `/user/tokens/verify` and
+  `/accounts/{account_id}/tokens/verify` take an API token, list no permission, and return `id` and
+  `status` (`active`, `disabled`, `expired`), with `expires_on` and `not_before` optional. List Zones
+  takes Zone Read and names each zone's `account`. The formats page is unchanged since 2026-10-23:
+  neither verify endpoint is documented to take Wrangler's `cfoat_` OAuth tokens, so the reminder
+  would most likely say "Token check failed" for one and claim no date. Not tried: that needs a real
+  token. The account token page (2026-12-06) now says account tokens start with `cfat_` and that
+  `/user/tokens/verify` verifies user tokens only, as the panel assumes.
 - **Status:** `ReminderSources` uses user verification for user tokens and account verification
   for account tokens, including legacy tokens discovered through visible zones. A working token
   whose verification is refused retains its last known date, without claiming it is expired.

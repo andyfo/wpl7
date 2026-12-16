@@ -10,6 +10,14 @@ export class JobContext<TPayload = unknown> {
   private result: Record<string, unknown> | null = null;
   cancelRequested = false;
   /**
+   * A cancel was asked for and taken (JobWorker.cancel), by a person or a client: never cleared. The
+   * deadline sets `cancelRequested` too, but not this, so what reads it cannot take one for the other,
+   * whichever came first.
+   */
+  cancelAsked = false;
+  /** The worker's words for a job that ran out of time, once it has. `cancelRequested` is set then too. */
+  timedOut: string | null = null;
+  /**
    * What a cancel does now, where that is more than the job page says of every job: shown before one is
    * asked, and while the job stops (JobWorker.cancelInfo).
    */
@@ -44,6 +52,12 @@ export class JobContext<TPayload = unknown> {
   closeCancel(why: string): void {
     this.cancelClosed = why;
     this.cancelNote = null;
+  }
+
+  /** A cancel asked for: the job stops at its next safe step, and `cancelAsked` says why it did. */
+  askCancel(): void {
+    this.cancelAsked = true;
+    this.cancelRequested = true;
   }
 
   /** Handlers call this between steps; a pending cancellation aborts the job cleanly. */

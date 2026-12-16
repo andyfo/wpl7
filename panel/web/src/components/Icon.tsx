@@ -30,6 +30,7 @@ const paths = {
   disk: 'M5 4h14l3 12v4H2v-4L5 4Z M2 16h20 M16 18h.01 M19 18h.01',
   menu: 'M4 6h16 M4 12h16 M4 18h16',
   close: 'm6 6 12 12 M6 18 18 6',
+  stop: 'M8 7h8a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z',
   /** A drag handle: six dots. */
   grip: 'M9 6h.01 M9 12h.01 M9 18h.01 M15 6h.01 M15 12h.01 M15 18h.01',
   /** Off to the top right corner, where a minimized job console goes. */
