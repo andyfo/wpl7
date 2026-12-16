@@ -21,6 +21,7 @@ beforeAll(() => {
   fs.writeFileSync(path.join(dir, 'relay.env'), 'POSTFIX_myhostname=smtp.example.com\n');
   fs.mkdirSync(path.join(dir, 'folder'));
   fs.symlinkSync(path.join(dir, 'nowhere'), path.join(dir, 'dangling'));
+  fs.symlinkSync(path.join(dir, 'loop'), path.join(dir, 'loop'));
 });
 
 // The same promise from both: this host through the filesystem, a server through its shell.
@@ -47,6 +48,13 @@ for (const [where, files, canStat] of [
         expect(await files.readOptional(at(name)), name).toBeNull();
       }
       expect(await files.exists(at('dangling'))).toBe(false);
+      expect(await files.readOptional(at('dangling'))).toBeNull();
+    });
+
+    it('throws when it cannot look at a path, rather than answering "not there"', async () => {
+      // A link that loops: the look fails, and not because the path is missing. It stands in
+      // for a disk that does not answer, which a test cannot make.
+      await expect(files.readOptional(at('loop'))).rejects.toThrow(/symbolic links|ELOOP/);
     });
 
     it('throws for something there that is not a readable file', async () => {

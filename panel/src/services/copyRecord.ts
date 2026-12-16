@@ -219,17 +219,18 @@ export class CopyRecords {
       } catch {
         continue;
       }
-      if (n === 1) {
-        const h = parsed as { run?: unknown; at?: unknown; copy?: unknown };
-        if (!Array.isArray(parsed) && typeof h.run === 'string' && typeof h.at === 'number' && typeof h.copy === 'string') {
-          log.header = { run: h.run, at: h.at, copy: h.copy };
-          continue;
-        }
+      const object = typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+      if (n === 1 && object && typeof object.run === 'string' && typeof object.at === 'number' && typeof object.copy === 'string') {
+        log.header = { run: object.run, at: object.at, copy: object.copy };
+        continue;
       }
       if (Array.isArray(parsed) && parsed[0] === 't' && typeof parsed[1] === 'string') log.events.push([parsed[1], null]);
       else if (Array.isArray(parsed) && parsed[0] === 'v' && typeof parsed[1] === 'string' && typeof parsed[2] === 'number' && typeof parsed[3] === 'number') {
         log.events.push([parsed[1], { s: parsed[2], m: parsed[3] }]);
-      } else if ((parsed as { done?: unknown }).done === true) log.done = true;
+      } else if (object?.done === true) log.done = true;
+      // A whole line that is none of these: nothing that writes the log wrote it. A line a crash
+      // cut short never parses, and is left out above.
+      else throw new NotARecord(`A run's log has a line it does not know: ${line.slice(0, 80)}`);
     }
     return log;
   }

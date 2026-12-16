@@ -182,6 +182,28 @@ describe('backups of a site hosted elsewhere', () => {
     expect(fs.readFileSync(path.join(mirror, 'wp-config.php'), 'utf8')).toBe(config);
   });
 
+  it("fails, and keeps the copy, when the copy's own name cannot be read for a moment", async () => {
+    const { w, fake } = await externalWorld({ real: true });
+    expect((await backupOnce(w)).job.status).toBe('succeeded');
+    const { wordpress: mirror } = w.core.externalBackups.mirrorOf({ slug: 'shop' });
+    const reads = () => ['index.php', 'wp-config.php', 'wp-includes/version.php'].map((p) => fake.readsOf(p));
+    const before = reads();
+    const failing = failNextRead('copy.json');
+    let failed: Awaited<ReturnType<typeof backupOnce>>;
+    try {
+      failed = await backupOnce(w);
+    } finally {
+      failing.mockRestore();
+    }
+    expect(failed.job.status).toBe('failed');
+    expect(failed.job.error).toMatch(/EIO/);
+    expect(fs.existsSync(path.join(mirror, 'wp-config.php'))).toBe(true);
+    // The copy was not started over: the next backup reads none of its files again.
+    const { job, log } = await backupOnce(w);
+    expect(job.status, log.join('\n')).toBe('succeeded');
+    expect(reads()).toEqual(before);
+  });
+
   it('copies again a big file that came back short every time, after a try that then failed', async () => {
     // A big file is read in parts. A part that does not come back leaves zeros in its place, and the
     // file is read again at the end. After the third try the zeros stay, with the size and the time

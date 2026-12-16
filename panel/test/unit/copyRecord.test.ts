@@ -134,6 +134,19 @@ describe('the record of a copy', () => {
     expect(await r.read(1)).toBeNull();
   });
 
+  it('drops the record, and the log, when a line of the log is something no run writes: the next read goes on', async () => {
+    for (const odd of ['null', '["x"]', '42']) {
+      const { r, log } = fresh();
+      await threeFiles(r);
+      r.begin(1, 'run-2', 2000, 'copy-a');
+      r.touch(1, ['b']);
+      fs.appendFileSync(log, zlib.gzipSync(`${odd}\n`));
+      expect(await r.read(1), odd).toBeNull();
+      expect(fs.existsSync(log), odd).toBe(false);
+      expect(await r.read(1), odd).toBeNull();
+    }
+  });
+
   it('drops the record when a log does not unpack: nothing says which files the run touched', async () => {
     const { r, log } = fresh();
     await threeFiles(r);
