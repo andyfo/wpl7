@@ -50,7 +50,8 @@ import { sweepSiteImages } from '../../src/services/siteImages.js';
 import { checkSiteUrl, clearSiteCaches } from '../../src/services/siteCaches.js';
 import { undoSiteMigration } from '../../src/services/siteMigration.js';
 import { EGRESS_NETWORK as PANEL_EGRESS_NETWORK, siteNetworkName } from '../../src/services/siteNetwork.js';
-import { DEFAULT_UPLOADS_INI, asideContainerName, buildSiteContainerSpec, siteContainerSpec, siteImage, sitePaths, siteRuntimeFrom } from '../../src/services/siteSpec.js';
+import { asideContainerName, buildSiteContainerSpec, siteContainerSpec, siteImage, sitePaths, siteRuntimeFrom } from '../../src/services/siteSpec.js';
+import { newUploadsIni } from '../../src/services/uploadsIni.js';
 import {
   FPM_SOCKET_IN_CONTAINER,
   PAGE_CACHE_DIR_IN_CONTAINER,
@@ -644,8 +645,8 @@ function writeMountSources(): void {
   fs.mkdirSync(paths.wordpress, { recursive: true });
   fs.mkdirSync(paths.securityDir, { recursive: true });
   fs.mkdirSync(config.paths.plugins, { recursive: true });
-  // The panel's default, with room for the 100 MB upload below.
-  fs.writeFileSync(paths.uploadsIni, DEFAULT_UPLOADS_INI.replace(/64M/g, '200M'));
+  // The file the panel writes for a site whose max upload size is 200 MB, room for the 100 MB upload below.
+  fs.writeFileSync(paths.uploadsIni, newUploadsIni(200));
   fs.writeFileSync(paths.msmtprc, renderMsmtprc(mailLogin(SLUG), MAIL_PASSWORD), { mode: 0o644 });
   fs.writeFileSync(paths.securityApacheConf, renderApacheHardening({ blockPhpInUploads: true }, { app: 'wordpress', webRoot: '' }), { mode: 0o644 });
   fs.writeFileSync(paths.securityWpPhp, renderWpConfigHardening({ disallowFileEdit: true, disallowFileMods: false }), { mode: 0o644 });
