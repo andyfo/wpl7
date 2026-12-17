@@ -23,7 +23,7 @@ a tab with changes not saved yet. **DNS** and **Updates** act at once, with butt
 
 On the stable channel, the same settings are cards on one long page, without the DNS tab.
 
-<Screenshot name="settings-sites" alt="Settings → Sites with the site defaults and the container limits" />
+<Screenshot name="settings-sites" alt="Settings → Sites with the site defaults and the site limits" />
 
 ## Sites
 
@@ -35,7 +35,7 @@ follows them. A save reaches those sites at once, and empties their page caches.
 by default, and **Keep pages for** is 10 hours, which is also the most. A site can say otherwise in
 its **Caching** card. See [Caching](/docs/sites/caching/).
 
-**Site container limits** cap each site's CPU, memory and processes. Saved changes reach every site
+**Site limits** cap each site's CPU, memory, processes and uploads. Saved changes reach every site
 at once, without a restart, except lifting the CPU cap, which restarts each site once. A site can
 set its own on its **Settings** tab. See [Site settings](/docs/sites/settings/#give-a-site-its-own-limits).
 
@@ -44,8 +44,10 @@ set its own on its **Settings** tab. See [Site settings](/docs/sites/settings/#g
 | **CPU cores per site** | 2 |
 | **Memory per site (MB)** | 512 |
 | **Processes per site** | 512 |
+| **Max upload size (MB)** <Since v="0.7.0" /> | 64 |
 
 **Processes per site** is at least 64, because a site runs nginx, Apache and PHP. 0 means uncapped.
+**Max upload size (MB)** is the largest file a WordPress or PHP site takes in one upload.
 
 **FTP & SFTP** allows or stops FTP and SFTP logins on every server, and sets their ports. See
 [FTP and SFTP logins](/docs/sites/ftp-sftp/).

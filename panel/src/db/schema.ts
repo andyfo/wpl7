@@ -138,6 +138,12 @@ export const sites = sqliteTable(
     memoryLimitMb: integer('memory_limit_mb'),
     pidsLimit: integer('pids_limit'),
     /**
+     * The largest upload the site's PHP takes, in MB: what the panel writes into its uploads.ini as
+     * upload_max_filesize, with post_max_size 1 MB more for the rest of the form. NULL = the
+     * `site.uploadMaxMb` setting. Always NULL for a container app.
+     */
+    uploadMaxMb: integer('upload_max_mb'),
+    /**
      * Whether the site keeps a page cache: 'on' or 'off'. NULL = the `site.pageCache` setting, so a
      * site from before the cache existed has it as soon as its container can run it.
      */

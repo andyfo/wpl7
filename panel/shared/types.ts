@@ -246,11 +246,11 @@ export interface SiteDetail extends SiteSummary {
    * stop. `stopping`: a stop was asked of it while it runs.
    */
   backupJob: { id: number; status: 'queued' | 'running'; stopping: boolean } | null;
-  /** Its container's CPU, memory and process limits; null for a site hosted elsewhere. */
+  /** Its container's CPU, memory and process limits, and its largest upload; null for a site hosted elsewhere. */
   limits: {
     /** The site's own; null = the default. */
     own: SiteLimits<number | null>;
-    /** Settings' (`siteCpuLimit`, `siteMemoryLimitMb`, `sitePidsLimit`), for each limit the site has none of its own. */
+    /** Settings' (`siteCpuLimit`, `siteMemoryLimitMb`, `sitePidsLimit`, `siteUploadMaxMb`), for each limit the site has none of its own. */
     defaults: SiteLimits<number>;
   } | null;
   /**
@@ -414,11 +414,16 @@ export interface SiteCacheCheck {
   status: number | null;
 }
 
-/** A site container's limits. CPU in cores; 0 = uncapped, for CPU and processes. */
+/** A site's limits. CPU in cores; 0 = uncapped, for CPU and processes. */
 export interface SiteLimits<T> {
   cpuLimit: T;
   memoryLimitMb: T;
   pidsLimit: T;
+  /**
+   * The largest upload its PHP takes, in MB: its upload_max_filesize, with post_max_size 1 MB more
+   * for the rest of the form. A container app has none: its own is always null.
+   */
+  uploadMaxMb: T;
 }
 
 // ---------------------------------------------------------------------------

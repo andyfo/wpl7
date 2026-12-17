@@ -1180,7 +1180,7 @@ function SettingsTab({ slug }: { slug: string }) {
 
   const effPhp = phpVersion ?? s.phpVersion;
   const effDomains = domainsText ?? s.domains.filter((d) => d !== s.devHostname).join(' ');
-  // A PHP site's own cards come in its order: PHP version, Web root, Cron, Container limits, Redis,
+  // A PHP site's own cards come in its order: PHP version, Web root, Cron, Limits, Redis,
   // Domains, Run a command, Danger zone.
   const php = s.app === 'php';
   const dangerZone = (

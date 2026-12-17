@@ -90,6 +90,8 @@ export interface PanelSettings {
   siteMemoryLimitMb: number;
   /** Process/thread ceiling per site container (fork-bomb guard). 0 = uncapped. */
   sitePidsLimit: number;
+  /** The largest upload a WordPress or PHP site takes, in MB, unless it has its own (`sites.upload_max_mb`). */
+  siteUploadMaxMb: number;
   /** Whether a site keeps a page cache, unless it says otherwise (`sites.page_cache`). */
   sitePageCache: boolean;
   /** How long a site keeps a page, unless it has a time of its own (`sites.cache_rules`). */
@@ -215,6 +217,7 @@ const KEY_MAP: Record<keyof PanelSettings, string> = {
   siteCpuLimit: 'site.cpuLimit',
   siteMemoryLimitMb: 'site.memoryLimitMb',
   sitePidsLimit: 'site.pidsLimit',
+  siteUploadMaxMb: 'site.uploadMaxMb',
   sitePageCache: 'site.pageCache',
   sitePageCacheSeconds: 'site.pageCacheSeconds',
   defaultPhpVersion: 'site.defaultPhpVersion',

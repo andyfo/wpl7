@@ -61,6 +61,7 @@ interface PanelSettings {
   siteCpuLimit: number;
   siteMemoryLimitMb: number;
   sitePidsLimit: number;
+  siteUploadMaxMb: number;
   sitePageCache: boolean;
   sitePageCacheSeconds: number;
   wpScanIntervalHours: number;
@@ -126,6 +127,7 @@ const SETTING_TAB: Record<keyof PanelSettings, TabId> = {
   siteCpuLimit: 'sites',
   siteMemoryLimitMb: 'sites',
   sitePidsLimit: 'sites',
+  siteUploadMaxMb: 'sites',
   sitePageCache: 'sites',
   sitePageCacheSeconds: 'sites',
   ftpEnabled: 'sites',
@@ -177,7 +179,7 @@ interface TabProps {
   meta: MetaDto | undefined;
   /** The sites with backup settings of their own, any of them. */
   ownBackupSettings: OwnBackupSettings[];
-  /** The sites with container limits of their own: null where one follows Settings. */
+  /** The sites with limits of their own: null where one follows Settings. */
   ownSiteLimits: OwnSiteLimits[];
   /**
    * Whether Settings -> Backups shows the remote copies' column: with a destination, while the saved
@@ -269,7 +271,8 @@ export function Settings() {
   const limitsProblem =
     siteLimitProblem('cpuLimit', 'CPU cores per site', s.siteCpuLimit) ??
     siteLimitProblem('memoryLimitMb', 'Memory per site (MB)', s.siteMemoryLimitMb) ??
-    siteLimitProblem('pidsLimit', 'Processes per site', s.sitePidsLimit);
+    siteLimitProblem('pidsLimit', 'Processes per site', s.sitePidsLimit) ??
+    siteLimitProblem('uploadMaxMb', 'Max upload size (MB)', s.siteUploadMaxMb);
   const retentionProblem = backupRetentionProblem(s, patch, meta.data?.offsiteConfigured ?? false);
   const backupsRemoteColumn =
     (meta.data?.offsiteConfigured ?? false) || stored.backupRetention === 0 || 'remoteBackupRetention' in patch || 'remoteBackupKeepDays' in patch;
@@ -462,7 +465,7 @@ function SitesTab({ s, set, meta, ownSiteLimits }: TabProps) {
         </div>
       </Card>
 
-      <Card title="Site container limits" id="limits">
+      <Card title="Site limits" id="limits">
         <p className="mb-4 text-sm text-neutral-600">
           Saved changes reach every site right away, without a restart — except lifting the CPU cap (0),
           which restarts each site once. A site can set its own on its Settings tab.
@@ -480,6 +483,10 @@ function SitesTab({ s, set, meta, ownSiteLimits }: TabProps) {
           <Field label="Processes per site" hint={`At least ${MIN_PIDS_CAP}: a site runs nginx, Apache and PHP. 0 = uncapped.`}>
             <input className={inputClass} type="number" min={SITE_LIMIT_RANGES.pidsLimit.min} max={SITE_LIMIT_RANGES.pidsLimit.max}
               step={64} value={s.sitePidsLimit} onChange={(e) => set('sitePidsLimit', Number(e.target.value))} />
+          </Field>
+          <Field label="Max upload size (MB)" hint="The largest file a WordPress or PHP site takes in one upload.">
+            <input className={inputClass} type="number" min={SITE_LIMIT_RANGES.uploadMaxMb.min} max={SITE_LIMIT_RANGES.uploadMaxMb.max}
+              step={1} value={s.siteUploadMaxMb} onChange={(e) => set('siteUploadMaxMb', Number(e.target.value))} />
           </Field>
         </div>
         {ownSiteLimits.length > 0 && (
@@ -658,12 +665,13 @@ function backupRetentionProblem(s: PanelSettings, patch: Partial<PanelSettings>,
   return null;
 }
 
-/** A site's own container limits, the ones it has: "1024 MB, no process cap". */
+/** A site's own limits, the ones it has: "1024 MB memory, no process cap, 256 MB uploads". */
 function ownLimitsLabel(site: SiteLimits<number | null>): string {
   const parts: string[] = [];
   if (site.cpuLimit !== null) parts.push(site.cpuLimit === 0 ? 'no CPU cap' : `${site.cpuLimit} ${site.cpuLimit === 1 ? 'core' : 'cores'}`);
-  if (site.memoryLimitMb !== null) parts.push(`${site.memoryLimitMb} MB`);
+  if (site.memoryLimitMb !== null) parts.push(`${site.memoryLimitMb} MB memory`);
   if (site.pidsLimit !== null) parts.push(site.pidsLimit === 0 ? 'no process cap' : `${site.pidsLimit} processes`);
+  if (site.uploadMaxMb !== null) parts.push(`${site.uploadMaxMb} MB uploads`);
   return parts.join(', ');
 }
 

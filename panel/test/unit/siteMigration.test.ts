@@ -927,7 +927,7 @@ describe.skipIf(!CAN_RUN)('a .user.ini that was already there', () => {
     expect(kept()).toBe(true);
   });
 
-  // DEFAULT_UPLOADS_INI: 64M uploads and posts, 256M of memory, 120 s, 3000 fields.
+  // DEFAULT_UPLOADS_INI: 64M uploads, 65M posts, 256M of memory, 120 s, 3000 fields.
   it.each(
     (
       [
@@ -951,7 +951,9 @@ describe.skipIf(!CAN_RUN)('a .user.ini that was already there', () => {
         // 0 means no limit, here and for posts.
         ['upload_max_filesize = 0', true],
         ['post_max_size = 8M', false],
-        ['post_max_size = 67108864', true],
+        // 64M, less than the site's 65M: a file of the max upload size would no longer fit.
+        ['post_max_size = 67108864', false],
+        ['post_max_size = 68157440', true],
         ['post_max_size = 0', true],
         ['max_execution_time = 30', false],
         ['max_execution_time = 120', true],

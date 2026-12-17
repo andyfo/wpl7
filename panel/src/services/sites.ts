@@ -35,7 +35,7 @@ import type { DockerPort } from './docker.js';
 import { SITE_ROOT_IN_CONTAINER } from './siteHardening.js';
 import { asSiteUser } from './wp.js';
 import { RuntimeRefusedError, applySiteCaches, effectivePageCache, siteContainerStack } from './siteCaches.js';
-import { assertPhpImage, defaultSiteLimits, limitsChange, siteImage, sitePaths, siteRuntimeFrom, type OwnSiteLimits } from './siteSpec.js';
+import { assertPhpImage, defaultSiteLimits, limitsChange, siteImage, sitePaths, siteRuntimeFrom, siteUploadMaxMb, type OwnSiteLimits } from './siteSpec.js';
 
 /** The server a new site goes on: the one asked for, else the default in Settings - and it has to be up. */
 export function resolveTargetServer(s: Pick<CoreServices, 'settings' | 'servers'>, requestedId?: number): ServerRow {
@@ -534,40 +534,52 @@ export class SitesService {
   }
 
   /**
-   * Set one site's own container limits: each left out stays as it is, null puts it back on
-   * Settings. Not a job itself: a container built from now on reads them, and the site's server
-   * gets the server.applySiteLimits that changes the container it has - unless what the
-   * container should have is the same as before, when `job` is null.
+   * Set one site's own limits: each left out stays as it is, null puts it back on Settings. Not a
+   * job itself: a container built or started from now on reads them, and the site's server gets the
+   * server.applySiteLimits that changes the container it has and its PHP's max upload size - unless
+   * what the site should have is the same as before, when `job` is null.
    */
   setLimits(slug: string, body: SiteLimitsBody): { site: SiteRow; job: JobRow | null } {
     const site = this.bySlug(slug);
     if (site.status === 'provisioning' || site.status === 'deleting') {
       throw conflict(`Site is ${site.status}; wait for it to finish`);
     }
+    // Its image's PHP, if it has any, reads no uploads.ini of the panel's.
+    if (body.uploadMaxMb !== undefined && isContainerApp(site)) {
+      throw badRequest(`"${site.slug}" is a container app: its uploads are its image's to limit.`, [{ path: 'uploadMaxMb', message: 'Not for a container app' }]);
+    }
     const own: OwnSiteLimits = {
       cpuLimit: body.cpuLimit === undefined ? site.cpuLimit : body.cpuLimit,
       memoryLimitMb: body.memoryLimitMb === undefined ? site.memoryLimitMb : body.memoryLimitMb,
       pidsLimit: body.pidsLimit === undefined ? site.pidsLimit : body.pidsLimit,
     };
+    const uploadMaxMb = body.uploadMaxMb === undefined ? site.uploadMaxMb : body.uploadMaxMb;
     const row = this.db
       .update(sites)
-      .set({ ...own, updatedAt: Date.now() })
+      .set({ ...own, uploadMaxMb, updatedAt: Date.now() })
       .where(eq(sites.id, site.id))
       .returning()
       .get();
-    const unchanged = limitsChange(siteRuntimeFrom(this.s.settings, site), siteRuntimeFrom(this.s.settings, own)) === 'none';
+    const unchanged =
+      limitsChange(siteRuntimeFrom(this.s.settings, site), siteRuntimeFrom(this.s.settings, own)) === 'none' &&
+      siteUploadMaxMb(this.s.settings, site) === siteUploadMaxMb(this.s.settings, row);
     if (unchanged) return { site: row, job: null };
     // The last is the one that reaches the container: while the site moves, it is the pass on
     // the server it is moving to.
     return { site: row, job: this.applyLimits(site).at(-1) ?? null };
   }
 
-  /** The sites with container limits of their own, by name: null where one follows Settings. */
+  /** The sites with limits of their own, by name: null where one follows Settings. */
   ownSiteLimits(): ({ slug: string } & SiteLimits<number | null>)[] {
     return this.db
-      .select({ slug: sites.slug, cpuLimit: sites.cpuLimit, memoryLimitMb: sites.memoryLimitMb, pidsLimit: sites.pidsLimit })
+      .select({ slug: sites.slug, cpuLimit: sites.cpuLimit, memoryLimitMb: sites.memoryLimitMb, pidsLimit: sites.pidsLimit, uploadMaxMb: sites.uploadMaxMb })
       .from(sites)
-      .where(and(hostedSites(), or(isNotNull(sites.cpuLimit), isNotNull(sites.memoryLimitMb), isNotNull(sites.pidsLimit))))
+      .where(
+        and(
+          hostedSites(),
+          or(isNotNull(sites.cpuLimit), isNotNull(sites.memoryLimitMb), isNotNull(sites.pidsLimit), isNotNull(sites.uploadMaxMb)),
+        ),
+      )
       .orderBy(asc(sites.slug))
       .all();
   }
@@ -821,7 +833,7 @@ export class SitesService {
       activeJob: this.activeJob(site),
       backupJob: this.worker.siteBackupJob(site.id),
       limits: {
-        own: { cpuLimit: site.cpuLimit, memoryLimitMb: site.memoryLimitMb, pidsLimit: site.pidsLimit },
+        own: { cpuLimit: site.cpuLimit, memoryLimitMb: site.memoryLimitMb, pidsLimit: site.pidsLimit, uploadMaxMb: site.uploadMaxMb },
         defaults: defaultSiteLimits(this.s.settings),
       },
       stack,
@@ -899,7 +911,8 @@ export class SitesService {
       try {
         const row = this.db.update(sites).set({ ...changes, updatedAt: Date.now() }).where(eq(sites.id, site.id)).returning().get();
         try {
-          await applySiteCaches(server, this.s, row);
+          // The panel's log hears what it would tell a job's: a size in uploads.ini kept as the site's own.
+          await applySiteCaches(server, this.s, row, this.s.log);
         } catch (err) {
           this.db.update(sites).set({ pageCache: site.pageCache, cacheRules: site.cacheRules, updatedAt: Date.now() }).where(eq(sites.id, site.id)).run();
           if (err instanceof RuntimeRefusedError) throw conflict(err.message);

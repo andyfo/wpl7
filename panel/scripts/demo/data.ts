@@ -49,8 +49,8 @@ export interface DemoSite {
   diskMb: number;
   /** Visitors over the last 24 hours, roughly; drives the traffic seed. */
   dailyVisitors: number;
-  /** Container limits of its own, where it has any; the rest follow Settings. */
-  limits?: { cpuLimit?: number; memoryLimitMb?: number; pidsLimit?: number };
+  /** Limits of its own, where it has any; the rest follow Settings. */
+  limits?: { cpuLimit?: number; memoryLimitMb?: number; pidsLimit?: number; uploadMaxMb?: number };
   /**
    * What it runs (sites.app): WordPress, unless it says PHP. A PHP site is its own PHP files with no
    * WordPress in it, so no seed gives it WordPress's data: plugins, wp_ tables, WP-CLI answers.
@@ -63,7 +63,7 @@ export interface DemoSite {
 }
 
 export const SITES: DemoSite[] = [
-  { slug: 'northwind-bakery', title: 'Northwind Bakery', domain: 'northwindbakery.example', php: '8.4', server: 1, state: 'live', ageDays: 214, diskMb: 1840, dailyVisitors: 612, limits: { memoryLimitMb: 1024 } },
+  { slug: 'northwind-bakery', title: 'Northwind Bakery', domain: 'northwindbakery.example', php: '8.4', server: 1, state: 'live', ageDays: 214, diskMb: 1840, dailyVisitors: 612, limits: { memoryLimitMb: 1024, uploadMaxMb: 256 } },
   { slug: 'alpine-dental', title: 'Alpine Dental Clinic', domain: 'alpinedental.example', php: '8.3', server: 1, state: 'live', ageDays: 180, diskMb: 960, dailyVisitors: 238 },
   { slug: 'harbor-yoga', title: 'Harbor Yoga Studio', domain: 'harboryoga.example', php: '8.4', server: 2, state: 'live', ageDays: 151, diskMb: 1320, dailyVisitors: 341 },
   { slug: 'cedar-stone', title: 'Cedar & Stone Architects', domain: 'cedarstone.example', php: '8.3', server: 2, state: 'live', ageDays: 133, diskMb: 2410, dailyVisitors: 97 },

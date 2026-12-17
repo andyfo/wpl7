@@ -9,7 +9,7 @@ import type { CoreServices } from '../../services/index.js';
 import type { JobContext } from '../context.js';
 import { PluginSyncService } from '../../services/pluginSync.js';
 import { CLOUDFLARE } from '../../services/dns.js';
-import { hasOwnLimits, limitsChange, NO_OWN_LIMITS, releaseImageTag, siteRuntimeFrom, type SiteRuntime } from '../../services/siteSpec.js';
+import { defaultSiteLimits, hasOwnLimits, limitsChange, NO_OWN_LIMITS, releaseImageTag, siteRuntimeFrom, type SiteRuntime } from '../../services/siteSpec.js';
 import { fitCpus } from '../../services/docker.js';
 import { ServerUnreachableError, SshConnection } from '../../servers/sshConnection.js';
 import { shellQuote } from '../../servers/sshExec.js';
@@ -68,12 +68,13 @@ const describeLimits = (l: SiteRuntime): string =>
   ].join(', ');
 
 /**
- * Bring every site container on one server to its CPU, memory and process ceilings - the
- * site's own, and Settings' for the rest - which otherwise only reach a container when it is
- * built. In place, running or stopped, so no site goes down for it - except to lift a CPU cap,
- * which Docker cannot do to an existing container: those sites are queued a Recreate container
- * of their own. A site that already has a job waiting cannot be queued another, so it is
- * recorded as `deferred` and Schedulers.siteLimitsTick comes back for it once that job has run.
+ * Bring every site container on one server to its CPU, memory and process ceilings, and every
+ * site's PHP to its max upload size - the site's own, and Settings' for the rest - which otherwise
+ * only reach a container when it is built or started. In place, running or stopped, so no site
+ * goes down for it - except to lift a CPU cap, which Docker cannot do to an existing container:
+ * those sites are queued a Recreate container of their own. A site that already has a job
+ * waiting cannot be queued another, so it is recorded as `deferred` and
+ * Schedulers.siteLimitsTick comes back for it once that job has run.
  *
  * Queued by a save in Settings, and by a site's own limits changing (SitesService.setLimits).
  * The limits are read when this starts, not when it was queued, so a second save made while
@@ -93,9 +94,10 @@ export async function serverApplySiteLimits(
     .orderBy(asc(sites.id))
     .all()
     .filter((site) => site.status !== 'provisioning' && site.status !== 'deleting');
-  const own = rows.filter(hasOwnLimits).length;
+  const own = rows.filter((site) => hasOwnLimits(site) || site.uploadMaxMb !== null).length;
   ctx.info(
-    `Applying ${describeLimits(siteRuntimeFrom(s.settings, NO_OWN_LIMITS))} to the ${rows.length} site(s) on "${handle.name}"` +
+    `Applying ${describeLimits(siteRuntimeFrom(s.settings, NO_OWN_LIMITS))}, uploads up to ${defaultSiteLimits(s.settings).uploadMaxMb} MB, ` +
+      `to the ${rows.length} site(s) on "${handle.name}"` +
       (own > 0 ? ` (${own} with limits of their own)` : '') +
       '…',
   );
@@ -120,6 +122,7 @@ export async function serverApplySiteLimits(
       if (!now) continue;
       const change = limitsChange(now, limits);
       if (change === 'none') {
+        // Unless its max upload size changes, below.
         current++;
       } else if (change === 'in-place') {
         await handle.docker.updateContainerLimits(site.containerName, limits);
@@ -150,8 +153,19 @@ export async function serverApplySiteLimits(
       // PHP's workers and Redis follow the memory limit, and the caches follow Settings.
       // Read again: this job can have taken minutes to get here, and a rule saved since must stay.
       const applied = await s.worker.inRuntimeTurn(site.id, () => applySiteCaches(handle, s, loadSite(s.db, site.id), ctx));
+      if (applied.uploadMaxMb !== null && change === 'none') {
+        current--;
+        updated.push(site.slug);
+      }
       if (applied.reloaded.length > 0 || applied.cleared) {
-        ctx.info(`${site.slug}: ${[...applied.reloaded.map((name) => `${name} reloaded`), ...(applied.cleared ? ['page cache cleared'] : [])].join(', ')}.`);
+        const done = [
+          ...(applied.uploadMaxMb !== null ? [`uploads up to ${applied.uploadMaxMb} MB`] : []),
+          ...applied.reloaded.map((name) => `${name} reloaded`),
+          ...(applied.cleared ? ['page cache cleared'] : []),
+        ];
+        ctx.info(`${site.slug}: ${done.join(', ')}.`);
+      } else if (applied.uploadMaxMb !== null && !applied.live) {
+        ctx.info(`${site.slug}: uploads up to ${applied.uploadMaxMb} MB when it next starts.`);
       }
     } catch (err) {
       ctx.warn(`${site.slug}: ${err instanceof Error ? err.message : String(err)}`);

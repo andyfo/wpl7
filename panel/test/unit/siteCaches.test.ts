@@ -134,9 +134,9 @@ describe('the runtime files', () => {
     const w = await makeWorld();
     const site = await createSite(w);
     expect(read(w, site, 'nginx-site.conf')).not.toContain('client_max_body_size');
-    fs.writeFileSync(sitePaths(w.config, site.slug).uploadsIni, 'post_max_size = 2G\n');
-    await writeSiteRuntimeFiles(w.servers.handleFor(1), w.core, w.deps.sites.bySlug(site.slug));
-    expect(read(w, site, 'nginx-site.conf')).toContain('client_max_body_size 2064m;');
+    await writeSiteRuntimeFiles(w.servers.handleFor(1), w.core, change(w, site, { uploadMaxMb: 2048 }));
+    expect(fs.readFileSync(sitePaths(w.config, site.slug).uploadsIni, 'utf8')).toContain('upload_max_filesize = 2048M\npost_max_size = 2049M\n');
+    expect(read(w, site, 'nginx-site.conf')).toContain('client_max_body_size 2065m;');
     expect(read(w, site, 'nginx-site.conf')).toContain('proxy_cache wpl7;');
   });
 

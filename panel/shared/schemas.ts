@@ -1879,14 +1879,18 @@ export const backupBeforeUpdatesBody = z
   .strict();
 
 /**
- * A site container's CPU, memory and process limits: the ranges Settings (`siteCpuLimit`,
- * `siteMemoryLimitMb`, `sitePidsLimit`) and a site's own take. CPU is in cores, fractions
- * allowed. 0 = uncapped, for CPU and processes.
+ * A site's limits: its container's CPU, memory and processes, and the largest upload its PHP
+ * takes. The ranges Settings (`siteCpuLimit`, `siteMemoryLimitMb`, `sitePidsLimit`,
+ * `siteUploadMaxMb`) and a site's own take. CPU is in cores, fractions allowed. 0 = uncapped, for
+ * CPU and processes.
  */
 export const SITE_LIMIT_RANGES = {
   cpuLimit: { min: 0, max: 64 },
   memoryLimitMb: { min: 128, max: 65536 },
   pidsLimit: { min: 0, max: 100000 },
+  // Against a typing slip more than a ceiling. An upload waits on the server's disk while nginx and
+  // then PHP hold it, so the operator's disk is the real limit.
+  uploadMaxMb: { min: 1, max: 10240 },
 } as const;
 
 /**
@@ -1933,6 +1937,12 @@ export const pidsLimitSchema = z
   .min(SITE_LIMIT_RANGES.pidsLimit.min)
   .max(SITE_LIMIT_RANGES.pidsLimit.max)
   .refine(pidsLimitAllowed, `A process limit is 0 for none, or at least ${MIN_PIDS_CAP}`);
+/** The max upload size: PHP's upload_max_filesize, in MB. Its post_max_size is 1 MB more. */
+export const uploadMaxMbSchema = z
+  .number()
+  .int()
+  .min(SITE_LIMIT_RANGES.uploadMaxMb.min)
+  .max(SITE_LIMIT_RANGES.uploadMaxMb.max);
 
 /** A site's own limits. Each one left out is kept as it is; null puts it back on Settings. */
 export const siteLimitsBody = z
@@ -1940,11 +1950,13 @@ export const siteLimitsBody = z
     cpuLimit: cpuLimitSchema.nullable().optional(),
     memoryLimitMb: memoryLimitMbSchema.nullable().optional(),
     pidsLimit: pidsLimitSchema.nullable().optional(),
+    /** Not for a container app, whose PHP, if it has any, is its image's. */
+    uploadMaxMb: uploadMaxMbSchema.nullable().optional(),
   })
   .strict()
   .refine(
-    (b) => b.cpuLimit !== undefined || b.memoryLimitMb !== undefined || b.pidsLimit !== undefined,
-    'Send cpuLimit, memoryLimitMb or pidsLimit to change',
+    (b) => b.cpuLimit !== undefined || b.memoryLimitMb !== undefined || b.pidsLimit !== undefined || b.uploadMaxMb !== undefined,
+    'Send cpuLimit, memoryLimitMb, pidsLimit or uploadMaxMb to change',
   );
 
 /**
@@ -2035,6 +2047,8 @@ export const settingsUpdateBody = z.object({
   siteCpuLimit: cpuLimitSchema.optional(),
   siteMemoryLimitMb: memoryLimitMbSchema.optional(),
   sitePidsLimit: pidsLimitSchema.optional(),
+  /** The largest upload a WordPress or PHP site takes, unless the site has its own (siteLimitsBody). */
+  siteUploadMaxMb: uploadMaxMbSchema.optional(),
   /** Whether a site keeps a page cache, and for how long, unless it says otherwise. */
   sitePageCache: z.boolean().optional(),
   sitePageCacheSeconds: z.number().int().min(1).max(MAX_KEEP_SECONDS).optional(),

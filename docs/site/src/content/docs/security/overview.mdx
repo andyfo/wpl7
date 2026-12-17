@@ -61,7 +61,7 @@ A site container:
   and with `no-new-privileges`, so setuid programs are not an escalation path.
 - has one port on its network, nginx's. Apache listens on the loopback, and PHP-FPM and Redis on
   sockets, so nothing else on that network can reach them.
-- is capped at 2 CPU cores, 512 MB and 512 processes by default, under **Site container limits** in
+- is capped at 2 CPU cores, 512 MB and 512 processes by default, under **Site limits** in
   <UiPath href="/docs/panel/settings/">Settings → Sites</UiPath>, or at limits of its own. A miner or
   a fork bomb slows only its own site.
 - has its own mail login, and the relay refuses any sender domain that belongs to another site. It

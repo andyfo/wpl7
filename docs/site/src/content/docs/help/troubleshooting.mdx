@@ -14,6 +14,7 @@ sources:
   - panel/src/services/twoFactor.ts
   - panel/src/db/seed.ts
   - panel/src/services/siteCaches.ts
+  - panel/src/services/uploadsIni.ts
   - panel/src/services/siteMigration.ts
   - deploy/wordpress-image/apache-site.conf
   - deploy/wordpress-image/nginx.conf
@@ -238,11 +239,12 @@ older panel read that as stopped on purpose. Choose **Start**.
 
 ### An upload is too large
 
-A site's PHP limits are in `/srv/sites/<slug>/config/uploads.ini`, 64 MB by default. Edit the
-file, then choose **Restart** on the site. A 413 from nginx means the request passed its ceiling: 1 GB,
-or `post_max_size` in that file plus 16 MB when that is more. Traefik ends a request that takes over
-60 seconds to arrive, so the **Files** tab uploads in chunks. A file too large for WordPress's media
-uploader can go up there instead, up to 2 GiB.
+A site takes uploads up to its max upload size, 64 MB by default. Raise it for every site under
+**Settings → Sites → Site limits**, or for one site in the **Limits** card on its **Settings** tab.
+See [Give a site its own limits](/docs/sites/settings/#give-a-site-its-own-limits). A 413 from nginx
+means the request passed its ceiling: 1 GB, or the site's `post_max_size` plus 16 MB when that is more.
+Traefik ends a request that takes over 60 seconds to arrive, so the **Files** tab uploads in chunks.
+A file too large for WordPress's media uploader can go up there instead, up to 2 GiB.
 
 ### A site hosted elsewhere shows Plugin unreachable
 

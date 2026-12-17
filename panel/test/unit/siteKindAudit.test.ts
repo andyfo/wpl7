@@ -70,7 +70,10 @@ const SITE_QUERY_REVIEW: Record<string, Record<string, Verdict>> = {
     sitesCountFor: hosted('hostedSites()'),
     externalCountFor: both('counts the external sites a server keeps the backups of'),
   },
-  'services/siteCaches.ts': { sweepSiteRuntime: hosted('hostedSites()') },
+  'services/siteCaches.ts': {
+    sweepSiteRuntime: hosted('hostedSites()'),
+    syncUploadsIni: both("by the id of the site whose uploads.ini it just read on its server, which only a hosted site has"),
+  },
   'services/reminders.ts': { siteRows: both('reads domains, PHP versions and reminder links for both hosted and external sites; never invokes a container') },
   'services/alerts.ts': { vulnerabilities: both('alerts are for every site') },
   'services/backupPolicy.ts': {
@@ -256,7 +259,10 @@ const SITE_APP_REVIEW: Record<string, Record<string, AppVerdict>> = {
   },
   'routes/security.ts': { 'POST /api/security/scans': SCANNED },
   'servers/registry.ts': { sitesCountFor: ANY_SITE, externalCountFor: EXTERNAL_ONLY },
-  'services/siteCaches.ts': { sweepSiteRuntime: apps('a PHP site has runtime files too: the pass-through, its pool, mail-from') },
+  'services/siteCaches.ts': {
+    sweepSiteRuntime: apps('a PHP site has runtime files too: the pass-through, its pool, mail-from'),
+    syncUploadsIni: apps("a PHP site's PHP reads its uploads.ini too, and has a max upload size of its own"),
+  },
   'services/reminders.ts': { siteRows: apps('domain and PHP reminders are for PHP sites too') },
   'services/alerts.ts': { vulnerabilities: apps('the WordPress inventory, which has no rows for a PHP site') },
   'services/backup.ts': { expire: EITHER_BACKUP, keepDaysOf: EITHER_BACKUP },
@@ -552,6 +558,7 @@ const SITE_IMAGE_REVIEW: Record<string, Record<string, ImageVerdict>> = {
   },
   'services/siteCaches.ts': {
     sweepSiteRuntime: siteImage('siteImageSites()'),
+    syncUploadsIni: images("by the id of a site whose uploads.ini its callers write, which skip a container app (applySiteCaches, ensureSiteMountSources)"),
   },
   'services/siteCron.ts': {
     runningOn: images('by its cron lines, which only a PHP site has'),

@@ -677,8 +677,8 @@ describe("a site's own container limits", () => {
     expect(job!.type).toBe('server.applySiteLimits');
     expect(res.headers.location).toBe(`/api/jobs/${job!.id}`);
     expect(site.limits).toEqual({
-      own: { cpuLimit: null, memoryLimitMb: 1024, pidsLimit: 0 },
-      defaults: { cpuLimit: 2, memoryLimitMb: 512, pidsLimit: 512 },
+      own: { cpuLimit: null, memoryLimitMb: 1024, pidsLimit: 0, uploadMaxMb: null },
+      defaults: { cpuLimit: 2, memoryLimitMb: 512, pidsLimit: 512, uploadMaxMb: 64 },
     });
     await runAll(w);
 
@@ -729,7 +729,7 @@ describe("a site's own container limits", () => {
 
     const res = await api('PUT', '/api/sites/demo-site/limits', { memoryLimitMb: null });
     expect(res.statusCode).toBe(202);
-    expect((res.json() as LimitsAnswer).site.limits!.own).toEqual({ cpuLimit: 4, memoryLimitMb: null, pidsLimit: null });
+    expect((res.json() as LimitsAnswer).site.limits!.own).toEqual({ cpuLimit: 4, memoryLimitMb: null, pidsLimit: null, uploadMaxMb: null });
     await runAll(w);
 
     expect(w.docker.limits.get('wp-demo-site')).toEqual({ memoryBytes: 512 * MB, nanoCpus: 4e9, pidsLimit: 512 });
@@ -748,7 +748,7 @@ describe("a site's own container limits", () => {
     expect(passes()).toEqual([]);
 
     const settings = (await api('GET', '/api/settings')).json() as { ownSiteLimits: unknown };
-    expect(settings.ownSiteLimits).toEqual([{ slug: 'demo-site', cpuLimit: null, memoryLimitMb: 512, pidsLimit: null }]);
+    expect(settings.ownSiteLimits).toEqual([{ slug: 'demo-site', cpuLimit: null, memoryLimitMb: 512, pidsLimit: null, uploadMaxMb: null }]);
   });
 
   it('take a CPU cap off by recreating the container', async () => {

@@ -1,7 +1,7 @@
 // @docs help/troubleshooting, sites/caching
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { noCacheRules, parseSiteCacheRules, siteKeepSeconds, type SiteCacheRules } from '../../shared/cacheRules.js';
 import type { SiteCacheCheck } from '../../shared/types.js';
 import type { Config } from '../config.js';
@@ -26,7 +26,8 @@ import {
   stackSizing,
   type SiteStack,
 } from './siteStack.js';
-import { sitePaths, siteRuntimeFrom } from './siteSpec.js';
+import { sitePaths, siteRuntimeFrom, siteUploadMaxMb } from './siteSpec.js';
+import { handSetUploadMb, iniQuantityMb, newUploadsIni, strayUploadLines, uploadsDiffer, withUploadMax } from './uploadsIni.js';
 import { asSiteUser } from './wp.js';
 import { renderWpCachePhp } from './wpCachePhp.js';
 
@@ -38,13 +39,22 @@ import { renderWpCachePhp } from './wpCachePhp.js';
  * too: it doesn't mount them, and the day it is replaced by a stack 2 one they are already right.
  * So nothing depends on a copy of them: they do travel in a backup's archive, as part of config/, but
  * a restore takes only wordpress/ and uploads.ini out of that, and a move's arrival deletes them.
+ *
+ * The panel's two lines in the site's uploads.ini, its max upload size, are brought along at the same
+ * times (syncUploadsIni): a restore puts back the archive's file, and nginx's body limit is read from it.
  */
 
-type CacheSettings = Pick<PanelSettings, 'sitePageCache' | 'sitePageCacheSeconds' | 'siteCpuLimit' | 'siteMemoryLimitMb' | 'sitePidsLimit'>;
+type CacheSettings = Pick<PanelSettings, 'sitePageCache' | 'sitePageCacheSeconds' | 'siteCpuLimit' | 'siteMemoryLimitMb' | 'sitePidsLimit' | 'siteUploadMaxMb'>;
 export type CacheSettingsReader = { get<K extends keyof CacheSettings>(key: K): CacheSettings[K] };
 
 /** What the files are worked out from. */
-export type SiteCacheRow = Pick<SiteRow, 'slug' | 'app' | 'domains' | 'pageCache' | 'objectCache' | 'cacheRules' | 'cpuLimit' | 'memoryLimitMb' | 'pidsLimit'>;
+export type SiteCacheRow = Pick<
+  SiteRow,
+  'id' | 'slug' | 'app' | 'domains' | 'pageCache' | 'objectCache' | 'cacheRules' | 'cpuLimit' | 'memoryLimitMb' | 'pidsLimit' | 'uploadMaxMb'
+>;
+
+/** What writing the files takes: the database too, for a max upload size kept from a hand-edited uploads.ini. */
+type FileServices = { config: Config; settings: CacheSettingsReader; db: Db };
 
 /** Whether the site keeps a page cache: what it says for itself, or what Settings says. */
 export function effectivePageCache(settings: CacheSettingsReader, site: Pick<SiteRow, 'pageCache' | 'app'>): boolean {
@@ -130,18 +140,79 @@ export async function writeRedisConf(server: Pick<ServerHandle, 'files'>, config
   else await server.files.rm(file);
 }
 
+/** Where a job's log goes, when there is one. */
+type Told = { warn(message: string): void; info?(message: string): void };
+
 /**
- * Write every runtime file of a site from what the panel says now. Nothing reads them until the
+ * Bring the panel's two lines in a site's uploads.ini to its max upload size, with the rest of the
+ * file as it was, or write the file for a site that has none, or an empty one. Rewritten in place,
+ * never replaced: the container mounts this one file, and would go on reading a replaced one's old
+ * copy. Staged, because the rest of it is in no other place.
+ *
+ * A file from before the panel set uploads, where someone changed them by hand, has what it let
+ * the site take kept as the site's own max upload size, unless the site already has one: nothing
+ * that worked before is taken away. Says so in `ctx`, and so it does of a line someone added later
+ * that the panel's own replace.
+ *
+ * Returns the file as it was (null: there was none) and as it is now. Nothing reads a change until
+ * PHP-FPM reloads or the container starts.
+ */
+export async function syncUploadsIni(
+  server: Pick<ServerHandle, 'files'>,
+  s: FileServices,
+  site: Pick<SiteRow, 'id' | 'slug' | 'uploadMaxMb'>,
+  ctx?: Told,
+): Promise<{ before: string | null; after: string }> {
+  const file = sitePaths(s.config, site.slug).uploadsIni;
+  const before = await server.files.readOptional(file);
+  // Nothing PHP could run on: the operator's part is written again too.
+  const text = before === null || before.replace(/^\uFEFF/, '').trim() === '' ? null : before;
+  const say = (message: string) => (ctx?.info ? ctx.info(message) : ctx?.warn(message));
+  let own = site.uploadMaxMb;
+  const handSet = text === null || own !== null ? null : handSetUploadMb(text);
+  if (handSet !== null && handSet !== siteUploadMaxMb(s.settings, { uploadMaxMb: null })) {
+    // Only while the site still has none: a value saved meanwhile is the one that counts.
+    const kept = s.db
+      .update(sites)
+      .set({ uploadMaxMb: handSet, updatedAt: Date.now() })
+      .where(and(eq(sites.id, site.id), isNull(sites.uploadMaxMb)))
+      .returning({ id: sites.id })
+      .get();
+    if (kept) say(`${site.slug}: kept ${handSet} MB, set by hand in uploads.ini, as the site's own max upload size.`);
+    own = kept ? handSet : (s.db.select({ own: sites.uploadMaxMb }).from(sites).where(eq(sites.id, site.id)).get()?.own ?? null);
+  }
+  const stray = text === null ? [] : strayUploadLines(text);
+  if (stray.length > 0) {
+    ctx?.warn(`${site.slug}: ${stray.join(', ')} in uploads.ini replaced by the site's max upload size, which is set under Limits on its Settings tab.`);
+  }
+  const mb = siteUploadMaxMb(s.settings, { uploadMaxMb: own });
+  const after = text === null ? newUploadsIni(mb) : withUploadMax(text, mb);
+  if (after !== before) {
+    // A site whose folder someone removed, or a demo one, which has only its files.
+    if (before === null) await server.files.mkdirp(path.dirname(file));
+    await server.files.writeFile(file, after, { staged: true });
+  }
+  return { before, after };
+}
+
+/** The new max upload size, when the sync changed what PHP takes. */
+const movedTo = (uploads: { before: string | null; after: string }): number | null =>
+  uploadsDiffer(uploads.before, uploads.after) ? iniQuantityMb(uploads.after, 'upload_max_filesize') : null;
+
+/**
+ * Write every runtime file of a site from what the panel says now, and the panel's lines in its
+ * uploads.ini first, because nginx's file is worked out from it. Nothing reads them until the
  * container that mounts them starts, or until it is told to reload.
  *
  * Both renderers leave out the same stored rule that can't be used, so `ctx` hears of it once.
  */
 export async function writeSiteRuntimeFiles(
   server: Pick<ServerHandle, 'files' | 'docker'>,
-  s: { config: Config; settings: CacheSettingsReader },
+  s: FileServices,
   site: SiteCacheRow,
-  ctx?: { warn(message: string): void },
-): Promise<void> {
+  ctx?: Told,
+): Promise<{ before: string | null; after: string }> {
+  const uploads = await syncUploadsIni(server, s, site, ctx);
   const told = new Set<string>();
   const warn = (message: string) => {
     if (told.has(message)) return;
@@ -158,6 +229,7 @@ export async function writeSiteRuntimeFiles(
   await writeRuntimeFile(server, files.wpCache, renderSiteWpCache(s.settings, site, rules, warn));
   await writeRedisConf(server, s.config, site, memoryMb);
   await writeMailFrom(server, s.config, site);
+  return uploads;
 }
 
 /**
@@ -180,7 +252,7 @@ export class RuntimeRefusedError extends Error {}
  */
 const OLD_RULES_LINGER_MS = 3000;
 
-type RuntimeServices = { config: Config; settings: CacheSettingsReader; log: { warn(message: string): void } };
+type RuntimeServices = FileServices & { log: { warn(message: string): void } };
 
 /**
  * Docker Desktop's file sharing can show a file that was just replaced at its old size for a moment,
@@ -189,7 +261,9 @@ type RuntimeServices = { config: Config; settings: CacheSettingsReader; log: { w
  */
 const RELOAD_TRIES = 3;
 
-async function reload(server: Pick<ServerHandle, 'docker'>, container: string, service: 'nginx' | 'php' | 'redis'): Promise<string | null> {
+type Service = 'nginx' | 'php' | 'redis';
+
+async function reload(server: Pick<ServerHandle, 'docker'>, container: string, service: Service): Promise<string | null> {
   let said = '';
   for (let attempt = 1; attempt <= RELOAD_TRIES; attempt++) {
     const res = await server.docker.exec(container, ['wpl7-reload', service], { timeoutMs: 45_000 });
@@ -206,12 +280,17 @@ async function restore(server: Pick<ServerHandle, 'files'>, file: string, previo
 }
 
 /**
- * Bring a site's runtime files to what the panel says now and, on a running stack 2 container, have
- * what reads them take them, without a restart. Only what changed gets reloaded: a PHP-FPM reload
- * empties OPcache and ends long requests after 10 s, so nothing causes one unless the sizes changed.
+ * Bring a site's runtime files, and the panel's lines in its uploads.ini, to what the panel says now
+ * and, on a running stack 2 container, have what reads them take them, without a restart. Only what
+ * changed gets reloaded: a PHP-FPM reload empties OPcache and ends long requests after 10 s, so
+ * nothing causes one unless the sizes or the max upload size changed. `uploadMaxMb` is the new max
+ * upload size when it changed, and `live` whether it is in force already: a stopped container,
+ * and a stack 1 one, read it at their next start.
  *
  * A file a service refuses is put back and the call fails, leaving the site as it was: the rule
  * values are checked before they get this far, so that would be a bug, and a site must outlive it.
+ * So is every file whose service has not reloaded yet when anything else fails: left new, the next
+ * pass would find it current and reload nothing.
  *
  * A change to the nginx file or to wp-cache.php can mean anything for what was stored, so it empties
  * the page cache: an expired page whose refresh is no longer stored would otherwise go on being
@@ -222,81 +301,97 @@ export async function applySiteCaches(
   server: Pick<ServerHandle, 'files' | 'docker'>,
   s: RuntimeServices,
   site: SiteRow,
-  ctx?: { warn(message: string): void },
-): Promise<{ reloaded: string[]; cleared: boolean }> {
+  ctx?: Told,
+): Promise<{ reloaded: string[]; cleared: boolean; uploadMaxMb: number | null; live: boolean }> {
   // A container app has none of these files, and its image may carry a wpl7.stack label of its own.
-  if (isContainerApp(site)) return { reloaded: [], cleared: false };
+  if (isContainerApp(site)) return { reloaded: [], cleared: false, uploadMaxMb: null, live: false };
   const live = (await siteContainerStack(server.docker, site.containerName)) === 2 && (await server.docker.containerState(site.containerName)) === 'running';
   // Nothing reads them until the next start, which is what they are for.
   if (!live) {
-    await writeSiteRuntimeFiles(server, s, site, ctx);
-    return { reloaded: [], cleared: false };
+    const uploads = await writeSiteRuntimeFiles(server, s, site, ctx);
+    return { reloaded: [], cleared: false, uploadMaxMb: movedTo(uploads), live: false };
   }
 
-  const told = new Set<string>();
-  const warn = (message: string) => {
-    if (told.has(message)) return;
-    told.add(message);
-    ctx?.warn(message);
-  };
-  const rules = parseSiteCacheRules(site.cacheRules);
-  const files = runtimeFilePaths(s.config, site.slug);
-  const { memoryMb, cpus } = await runtimeSizes(server.docker, s.settings, site);
-  await server.files.mkdirp(sitePaths(s.config, site.slug).runtimeDir, { mode: 0o755 });
-  const reloaded: string[] = [];
+  // Before nginx's file, which takes its body limit from it.
+  const uploads = await syncUploadsIni(server, s, site, ctx);
+  const uploadsMove = uploadsDiffer(uploads.before, uploads.after);
+  // What each service has yet to take, to put back. Entered before the file is written.
+  const untaken: { service: Service; putBack: () => Promise<void> }[] = [];
+  const taken = (service: Service) => untaken.splice(0, untaken.length, ...untaken.filter((u) => u.service !== service));
+  const before = uploads.before;
+  if (uploadsMove && before !== null) {
+    untaken.push({ service: 'php', putBack: () => server.files.writeFile(sitePaths(s.config, site.slug).uploadsIni, before, { staged: true }) });
+  }
+  try {
+    const told = new Set<string>();
+    const warn = (message: string) => {
+      if (told.has(message)) return;
+      told.add(message);
+      ctx?.warn(message);
+    };
+    const rules = parseSiteCacheRules(site.cacheRules);
+    const files = runtimeFilePaths(s.config, site.slug);
+    const { memoryMb, cpus } = await runtimeSizes(server.docker, s.settings, site);
+    await server.files.mkdirp(sitePaths(s.config, site.slug).runtimeDir, { mode: 0o755 });
+    const reloaded: string[] = [];
 
-  const nginx = await renderSiteNginx(server, s, site, rules, warn);
-  const oldNginx = await server.files.readOptional(files.nginx);
-  if (nginx !== oldNginx) {
-    await writeRuntimeFile(server, files.nginx, nginx);
-    const refused = await reload(server, site.containerName, 'nginx');
-    if (refused) {
-      await restore(server, files.nginx, oldNginx);
-      throw new RuntimeRefusedError(`nginx refused this site's caching settings: ${refused}`);
+    const nginx = await renderSiteNginx(server, s, site, rules, warn);
+    const oldNginx = await server.files.readOptional(files.nginx);
+    if (nginx !== oldNginx) {
+      untaken.push({ service: 'nginx', putBack: () => restore(server, files.nginx, oldNginx) });
+      await writeRuntimeFile(server, files.nginx, nginx);
+      const refused = await reload(server, site.containerName, 'nginx');
+      if (refused) throw new RuntimeRefusedError(`nginx refused this site's caching settings: ${refused}`);
+      taken('nginx');
+      reloaded.push('nginx');
     }
-    reloaded.push('nginx');
-  }
 
-  // PHP reads this one by itself, on its next request.
-  const wpCache = renderSiteWpCache(s.settings, site, rules, warn);
-  const oldWpCache = await server.files.readOptional(files.wpCache);
-  if (wpCache !== oldWpCache) await writeRuntimeFile(server, files.wpCache, wpCache);
+    // PHP reads this one by itself, on its next request.
+    const wpCache = renderSiteWpCache(s.settings, site, rules, warn);
+    const oldWpCache = await server.files.readOptional(files.wpCache);
+    if (wpCache !== oldWpCache) await writeRuntimeFile(server, files.wpCache, wpCache);
 
-  const pool = renderFpmPool(memoryMb, cpus);
-  const ini = renderPhpIni(memoryMb);
-  const oldPool = await server.files.readOptional(files.fpmPool);
-  const oldIni = await server.files.readOptional(files.phpIni);
-  if (pool !== oldPool || ini !== oldIni) {
-    await writeRuntimeFile(server, files.fpmPool, pool);
-    await writeRuntimeFile(server, files.phpIni, ini);
-    const refused = await reload(server, site.containerName, 'php');
-    if (refused) {
-      await restore(server, files.fpmPool, oldPool);
-      await restore(server, files.phpIni, oldIni);
-      throw new RuntimeRefusedError(`PHP-FPM refused this site's sizes: ${refused}`);
+    const pool = renderFpmPool(memoryMb, cpus);
+    const ini = renderPhpIni(memoryMb);
+    const oldPool = await server.files.readOptional(files.fpmPool);
+    const oldIni = await server.files.readOptional(files.phpIni);
+    // PHP reads uploads.ini when it starts again too. A change to the comment alone is no reason to.
+    if (pool !== oldPool || ini !== oldIni || uploadsMove) {
+      untaken.push(
+        { service: 'php', putBack: () => restore(server, files.fpmPool, oldPool) },
+        { service: 'php', putBack: () => restore(server, files.phpIni, oldIni) },
+      );
+      await writeRuntimeFile(server, files.fpmPool, pool);
+      await writeRuntimeFile(server, files.phpIni, ini);
+      const refused = await reload(server, site.containerName, 'php');
+      if (refused) throw new RuntimeRefusedError(`PHP-FPM refused this site's sizes: ${refused}`);
+      taken('php');
+      reloaded.push('PHP-FPM');
     }
-    reloaded.push('PHP-FPM');
-  }
 
-  const redis = site.objectCache ? renderRedisConf(memoryMb) : null;
-  const oldRedis = await server.files.readOptional(files.redis);
-  if (redis !== oldRedis) {
-    await restore(server, files.redis, redis);
-    const refused = await reload(server, site.containerName, 'redis');
-    if (refused) {
-      await restore(server, files.redis, oldRedis);
-      throw new RuntimeRefusedError(`Redis refused this site's settings: ${refused}`);
+    const redis = site.objectCache ? renderRedisConf(memoryMb) : null;
+    const oldRedis = await server.files.readOptional(files.redis);
+    if (redis !== oldRedis) {
+      untaken.push({ service: 'redis', putBack: () => restore(server, files.redis, oldRedis) });
+      await restore(server, files.redis, redis);
+      const refused = await reload(server, site.containerName, 'redis');
+      if (refused) throw new RuntimeRefusedError(`Redis refused this site's settings: ${refused}`);
+      taken('redis');
+      reloaded.push('Redis');
     }
-    reloaded.push('Redis');
-  }
 
-  // A PHP site has no page cache to clear, and its Redis is never emptied (clearSiteCaches).
-  const stale = (nginx !== oldNginx || wpCache !== oldWpCache) && !isPhpSite(site);
-  if (stale) {
-    await clearSiteCaches(server, site);
-    await clearAgainSoon(server, s, site);
+    // A PHP site has no page cache to clear, and its Redis is never emptied (clearSiteCaches).
+    const stale = (nginx !== oldNginx || wpCache !== oldWpCache) && !isPhpSite(site);
+    if (stale) {
+      await clearSiteCaches(server, site);
+      await clearAgainSoon(server, s, site);
+    }
+    return { reloaded, cleared: stale, uploadMaxMb: movedTo(uploads), live: true };
+  } catch (err) {
+    // Last in, first out. What cannot be put back is no reason to hide why the call failed.
+    for (const { putBack } of untaken.reverse()) await putBack().catch(() => undefined);
+    throw err;
   }
-  return { reloaded, cleared: stale };
 }
 
 async function clearAgainSoon(server: Pick<ServerHandle, 'docker'>, s: RuntimeServices, site: SiteRow): Promise<void> {
@@ -442,6 +537,8 @@ function runtimeDigest(): string {
     hash.update(renderWpCachePhp({ pageCache, keepSeconds: 3600, rules }));
   }
   hash.update(renderFpmPool(512, 2)).update(renderPhpIni(512)).update(renderRedisConf(512));
+  // The panel's lines in uploads.ini: a release that changes them brings every site's file along.
+  hash.update(newUploadsIni(64));
   return hash.digest('hex');
 }
 
