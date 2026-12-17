@@ -22,6 +22,7 @@ import {
   localeSchema,
   memoryLimitMbSchema,
   pidsLimitSchema,
+  uploadMaxMbSchema,
   webRootSchema,
 } from '../../shared/schemas.js';
 import { parseSiteCacheRules } from '../../shared/cacheRules.js';
@@ -733,6 +734,7 @@ export interface BackupManifest {
     cpuLimit?: number | null;
     memoryLimitMb?: number | null;
     pidsLimit?: number | null;
+    uploadMaxMb?: number | null;
     backupsEnabled?: boolean;
     offsiteEnabled?: boolean;
     backupKeepDays?: number | null;
@@ -900,6 +902,7 @@ export function siteRowFromManifest(
     cpuLimit: valid(cpuLimitSchema, own.cpuLimit),
     memoryLimitMb: valid(memoryLimitMbSchema, own.memoryLimitMb),
     pidsLimit: valid(pidsLimitSchema, own.pidsLimit),
+    uploadMaxMb: valid(uploadMaxMbSchema, own.uploadMaxMb),
     backupsEnabled: own.backupsEnabled === false ? 0 : 1,
     backupCron,
     ...counts,

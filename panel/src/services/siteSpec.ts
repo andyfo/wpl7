@@ -20,6 +20,7 @@ import {
   WP_EXTRA_IN_CONTAINER,
 } from './siteHardening.js';
 import { RUNTIME_DIR_IN_CONTAINER, SITE_STACK_LABEL, SITE_STACK_PORT, WP_CACHE_PHP_IN_CONTAINER, type SiteStack } from './siteStack.js';
+import { DEFAULT_UPLOAD_MAX_MB, newUploadsIni } from './uploadsIni.js';
 
 /** Where a server keeps its site images: one tag per PHP branch, `php<version>`. */
 export const SITE_IMAGE_REPO = 'wpl7-wordpress';
@@ -63,12 +64,8 @@ export const WORDPRESS_CONFIG_EXTRA_STACK_2 = [
   `if (is_readable('${WP_CACHE_PHP_IN_CONTAINER}')) { require_once '${WP_CACHE_PHP_IN_CONTAINER}'; }`,
 ].join('\n');
 
-export const DEFAULT_UPLOADS_INI = `upload_max_filesize = 64M
-post_max_size = 64M
-memory_limit = 256M
-max_execution_time = 120
-max_input_vars = 3000
-`;
+/** A new site's uploads.ini, at the default max upload size (services/uploadsIni.ts says what it holds). */
+export const DEFAULT_UPLOADS_INI = newUploadsIni(DEFAULT_UPLOAD_MAX_MB);
 
 /**
  * Per-site container limits: the site's own, and Settings' for each it has none of. Read at
@@ -79,7 +76,7 @@ max_input_vars = 3000
  */
 export type SiteRuntime = ContainerLimits;
 
-type RuntimeSettings = Pick<PanelSettings, 'siteCpuLimit' | 'siteMemoryLimitMb' | 'sitePidsLimit'>;
+type RuntimeSettings = Pick<PanelSettings, 'siteCpuLimit' | 'siteMemoryLimitMb' | 'sitePidsLimit' | 'siteUploadMaxMb'>;
 type RuntimeSettingsReader = { get<K extends keyof RuntimeSettings>(key: K): RuntimeSettings[K] };
 
 /** The limits a site sets for itself (sites.cpu_limit and the rest): null = as Settings says. */
@@ -94,7 +91,13 @@ export function defaultSiteLimits(settings: RuntimeSettingsReader): SiteLimits<n
     cpuLimit: Number(settings.get('siteCpuLimit') ?? 0),
     memoryLimitMb: Number(settings.get('siteMemoryLimitMb') ?? 0) || 512,
     pidsLimit: Number(settings.get('sitePidsLimit') ?? 0),
+    uploadMaxMb: Number(settings.get('siteUploadMaxMb') ?? 0) || DEFAULT_UPLOAD_MAX_MB,
   };
+}
+
+/** The largest upload a site's PHP takes, in MB: its own, or Settings'. */
+export function siteUploadMaxMb(settings: RuntimeSettingsReader, site: Pick<SiteRow, 'uploadMaxMb'>): number {
+  return site.uploadMaxMb ?? defaultSiteLimits(settings).uploadMaxMb;
 }
 
 export function siteRuntimeFrom(settings: RuntimeSettingsReader, own: OwnSiteLimits): SiteRuntime {

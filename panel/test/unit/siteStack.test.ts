@@ -803,6 +803,14 @@ describe('the nginx file, with the page cache on', () => {
       ['; post_max_size = 2G\npost_max_size = 64M', undefined],
       ['post_max_size = 2G\npost_max_size = 64M', undefined],
       ['post_max_size = 64M\npost_max_size = 2G', 2064],
+      // As PHP reads them: the leading number, and the last character's unit.
+      ['post_max_size = 1.5G', 1040],
+      ['post_max_size = -1', 0],
+      ['post_max_size =', 0],
+      ['\uFEFFpost_max_size = 2G', 2064],
+      // A path that takes more than the rest of the site.
+      ['post_max_size = 64M\n[PATH=/var/www/html/big]\npost_max_size = 2G', 2064],
+      ['post_max_size = 2G\n[PATH=/var/www/html/small]\npost_max_size = 2M', 2064],
     ])('reads %j from uploads.ini as %j', (ini, expected) => {
       expect(siteBodyLimitMb(ini)).toBe(expected);
     });

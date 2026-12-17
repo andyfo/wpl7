@@ -107,7 +107,7 @@ at the same path, so every path the panel hands to Docker is valid on the host.
 | Path | What it holds |
 |---|---|
 | `/srv/sites/<slug>/wordpress/` | The site's files, owned by uid 33 |
-| `/srv/sites/<slug>/config/` | The site's PHP limits in `uploads.ini`, its relay login and its protection settings. `runtime/` holds what its nginx, PHP-FPM, OPcache, Redis and `wp-cache.php` read, and its default mail sender |
+| `/srv/sites/<slug>/config/` | The site's PHP settings in `uploads.ini`, the max upload size among them, its relay login and its protection settings. `runtime/` holds what its nginx, PHP-FPM, OPcache, Redis and `wp-cache.php` read, and its default mail sender |
 | `/srv/sites/<slug>/quarantine/` | Files a malware scan moved out of the site. Mounted into no site |
 | `/srv/sites/<slug>/site.json` | A description of the site, for recovery by hand |
 | `/srv/sites/<slug>/db-uploads/` | A dump uploaded for an import, until the import is done. Mounted into no site |

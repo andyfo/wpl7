@@ -138,7 +138,8 @@ one.
 - A container app's backup of an uploaded image no longer on the server does not restore. Upload
   the image again first.
 - An older backup holds a deleted site's domains, but not its settings such as its cache and
-  limits. A site made again from one gets the defaults for those.
+  limits. A site made again from one gets the defaults for those. A `post_max_size` set by hand in
+  its `uploads.ini` comes back as the site's own max upload size.
 - A site hosted elsewhere is restored by hand, as above.
 - The panel's own database is restored by hand, never from the panel.
 - The files a restore set aside are deleted by the nightly housekeeping, a day or more later.

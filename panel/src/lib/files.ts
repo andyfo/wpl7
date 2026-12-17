@@ -28,6 +28,12 @@ export interface WriteOpts {
    * container reloading its config - sees the old content or the new, never half of it.
    */
   atomic?: boolean;
+  /**
+   * Rewrite the file in place, as a plain write does, but only once all of the new content is
+   * there: a dropped connection leaves the file as it was, never cut short. For a file a
+   * container mounts on its own, which must keep its inode, and holds what nothing else does.
+   */
+  staged?: boolean;
 }
 
 export interface FileStat {
@@ -150,6 +156,7 @@ export class LocalFiles implements FilesPort {
   }
 
   async writeFile(path: string, content: string | Buffer, opts: WriteOpts = {}): Promise<void> {
+    // `staged` is a plain write here: the content is all in hand before the file is opened.
     if (!opts.atomic) {
       await fsp.writeFile(path, content, opts.mode !== undefined ? { mode: opts.mode } : undefined);
       if (opts.mode !== undefined) await fsp.chmod(path, opts.mode);
@@ -341,6 +348,25 @@ export class ExecFiles implements FilesPort {
         Readable.from([content]),
       );
       if (res.exitCode !== 0) throw new Error(`write ${path} failed: ${res.stderr.trim()}`);
+      return;
+    }
+    if (opts.staged) {
+      // Received next to the file, counted, and only then copied into it, in one command on the
+      // server: `>` keeps the file's inode, and what a dropped connection cut short never gets there.
+      const res = await this.exec.runWithInput(
+        'sh',
+        [
+          '-c',
+          `set -e; t="$1.wpl7-tmp.$$"; trap 'rm -f -- "$t"' EXIT; cat > "$t"; ` +
+            `n=$(wc -c < "$t" | tr -d ' '); [ "$n" = "$2" ] || { echo "got $n of $2 bytes" >&2; exit 1; }; cat -- "$t" > "$1"`,
+          'sh',
+          path,
+          String(Buffer.byteLength(content)),
+        ],
+        Readable.from([content]),
+      );
+      if (res.exitCode !== 0) throw new Error(`write ${path} failed: ${res.stderr.trim()}`);
+      await this.chmod(path, opts.mode);
       return;
     }
     const res = await this.exec.runWithInput('sh', ['-c', `cat > ${shellQuotePath(path)}`], Readable.from([content]));

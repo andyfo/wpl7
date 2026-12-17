@@ -262,9 +262,9 @@ export const JOB_TYPE_INFO = {
     category: 'servers',
   },
   'server.applySiteLimits': {
-    label: 'Apply container limits',
+    label: 'Apply site limits',
     description:
-      'Brings every site container on the server to its CPU, memory and process limits - its own, or else those in Settings - and its caches to what Settings says, in place, without a restart. Lifting a CPU cap is the exception: those sites each get a "Recreate site container" job.',
+      'Brings every site container on the server to its CPU, memory and process limits and its max upload size - its own, or else those in Settings - and its caches to what Settings says, in place, without a restart. Lifting a CPU cap is the exception: those sites each get a "Recreate site container" job.',
     category: 'servers',
   },
   'server.refreshSiteImages': {

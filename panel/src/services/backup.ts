@@ -423,6 +423,7 @@ export class BackupService {
             cpuLimit: site.cpuLimit,
             memoryLimitMb: site.memoryLimitMb,
             pidsLimit: site.pidsLimit,
+            uploadMaxMb: site.uploadMaxMb,
             backupsEnabled: site.backupsEnabled === 1,
             offsiteEnabled: site.offsiteEnabled === 1,
             backupKeepDays: site.backupKeepDays,

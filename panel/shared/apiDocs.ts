@@ -328,11 +328,11 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
       {
         method: 'PUT',
         path: '/api/sites/:slug/limits',
-        summary: 'Set the site container\'s own CPU, memory and process limits, or put them back on the panel\'s settings',
+        summary: 'Set the site\'s own CPU, memory, process and upload limits, or put them back on the panel\'s settings',
         input:
-          '{cpuLimit?, memoryLimitMb?, pidsLimit?} - each a number, or null for Settings\' value; left out = unchanged. CPU in cores; 0 = uncapped, for CPU and processes; a process limit is at least 64',
+          '{cpuLimit?, memoryLimitMb?, pidsLimit?, uploadMaxMb?} - each a number, or null for Settings\' value; left out = unchanged. CPU in cores; 0 = uncapped, for CPU and processes; a process limit is at least 64; uploadMaxMb: the largest upload PHP takes, in MB (upload_max_filesize; post_max_size gets 1 MB more for the rest of the form), 1 to 10240, refused (400) for a container app',
         returns:
-          '{site: SiteDetail, job} - job: the server.applySiteLimits that changes the container in place (lifting a CPU cap recreates it); 200 and null when nothing it runs with changed',
+          '{site: SiteDetail, job} - job: the server.applySiteLimits that changes the container in place (lifting a CPU cap recreates it) and reloads PHP-FPM for a new max upload size; 200 and null when nothing it runs with changed',
         job: true,
         level: 'full',
         levelReason: 'More for one site is less for the other sites on its server',
@@ -2449,7 +2449,7 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
         path: '/api/settings',
         summary: 'Every panel setting',
         returns:
-          '{settings, ownBackupKeepDays: [{slug, days}], ownBackupSettings: [{slug, title, serverName, schedule, onServer, remoteCopies, keepDays, remoteKeepDays, beforeUpdates}], ownBackupBeforeUpdates: [{slug, value}], ownSiteLimits: [{slug, cpuLimit, memoryLimitMb, pidsLimit}]} - the sites with a keep period, backup settings, a backup-before-updates setting, or container limits of their own (null = Settings\')',
+          '{settings, ownBackupKeepDays: [{slug, days}], ownBackupSettings: [{slug, title, serverName, schedule, onServer, remoteCopies, keepDays, remoteKeepDays, beforeUpdates}], ownBackupBeforeUpdates: [{slug, value}], ownSiteLimits: [{slug, cpuLimit, memoryLimitMb, pidsLimit, uploadMaxMb}]} - the sites with a keep period, backup settings, a backup-before-updates setting, or limits of their own (null = Settings\')',
         level: 'read',
       },
       {
@@ -2458,7 +2458,7 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
         summary: 'Change settings: schedules, retentions, limits, site defaults',
         input: 'any subset of the settings object; remoteBackupRetention and remoteBackupKeepDays take null = as on the server; backupRetention 0 keeps no backups on the server once copied, and needs a destination that copies scheduled backups and a number in remoteBackupRetention; a change that leaves a site with nowhere to keep its backups is refused (400), naming it',
         // Not `job: true`: the answer is a 200, and usually with no jobs in it.
-        returns: '{settings, jobs[]} - jobs: one per server when a site container limit changed',
+        returns: '{settings, jobs[]} - jobs: one per server when a site limit, the max upload size included, or a page cache default changed',
         danger: true,
         level: 'full',
       },

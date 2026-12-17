@@ -10,6 +10,7 @@ import { UsersService, type TotpEnrollment, type TotpState } from '../services/u
 import { generatePassword } from '../lib/crypto.js';
 import { DEFAULT_DETECTION_RULES, DEFAULT_TRUSTED_PROXIES } from '../../shared/security.js';
 import { MAX_KEEP_SECONDS } from '../../shared/cacheRules.js';
+import { DEFAULT_UPLOAD_MAX_MB } from '../services/uploadsIni.js';
 
 export interface SeedResult {
   /**
@@ -132,6 +133,8 @@ export async function seed(db: Db, config: Config): Promise<SeedResult> {
   s.seedRaw('site.cpuLimit', 2);
   s.seedRaw('site.memoryLimitMb', 512);
   s.seedRaw('site.pidsLimit', 512);
+  // What every site's uploads.ini said before the panel set it.
+  s.seedRaw('site.uploadMaxMb', DEFAULT_UPLOAD_MAX_MB);
   // On for every site, including those that exist on the day this is installed: pages are only
   // stored when WordPress says they may be, and one switch takes it all away again. Ten hours is
   // as long as a page can be kept (shared/cacheRules.ts).

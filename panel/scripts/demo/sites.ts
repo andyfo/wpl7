@@ -108,6 +108,7 @@ export function seedSites(world: TestWorld): void {
         cpuLimit: site.limits?.cpuLimit ?? null,
         memoryLimitMb: site.limits?.memoryLimitMb ?? null,
         pidsLimit: site.limits?.pidsLimit ?? null,
+        uploadMaxMb: site.limits?.uploadMaxMb ?? null,
         objectCache: site.redis ? 1 : 0,
         createdAt: createdAt(site),
         updatedAt: createdAt(site),

@@ -16,6 +16,7 @@ import { jobs, sites, type SiteRow } from '../../src/db/schema.js';
 import { JobContext } from '../../src/jobs/context.js';
 import { hostExec } from '../../src/lib/exec.js';
 import type { EphemeralOpts, SiteContainerSpec } from '../../src/services/docker.js';
+import { syncUploadsIni } from '../../src/services/siteCaches.js';
 import { migrateArrivedFiles } from '../../src/services/siteMigration.js';
 import { SITE_STACK_LABEL } from '../../src/services/siteStack.js';
 import { siteImage, sitePaths } from '../../src/services/siteSpec.js';
@@ -563,16 +564,38 @@ describe('config/runtime in archives', () => {
     expect(fs.readFileSync(path.join(dir, 'php.ini'), 'utf8')).not.toContain(STALE);
   });
 
-  it('a restore: an old archive’s uploads.ini still comes back, as it always has, and the page cache’s limit follows it', async () => {
+  it('a restore: an old archive’s hand-set uploads.ini comes back as the site’s own max upload size, and the page cache’s limit follows it', async () => {
     const w = await makeWorld({ exec: hostExec });
     const { site, dir } = await siteWithStaleRuntime(w);
     const p = sitePaths(w.config, site.slug);
-    fs.writeFileSync(p.uploadsIni, 'post_max_size = 2000M\n');
+    // From before the panel set uploads: none of its lines in it.
+    fs.writeFileSync(p.uploadsIni, 'upload_max_filesize = 2000M\npost_max_size = 2000M\nmemory_limit = 512M\n');
     const backup = await w.core.backup.create(site, 'manual', {});
-    fs.writeFileSync(p.uploadsIni, 'post_max_size = 64M\n');
+    fs.writeFileSync(p.uploadsIni, 'upload_max_filesize = 64M\npost_max_size = 64M\n');
     const job = w.worker.enqueue('backup.restore', { backupId: backup.id, skipPreRestoreBackup: true }, { id: site.id, slug: site.slug, serverId: 1 });
     expect((await runJob(w, job.id)).status).toBe('succeeded');
-    expect(fs.readFileSync(p.uploadsIni, 'utf8')).toContain('2000M');
-    expect(fs.readFileSync(path.join(dir, 'nginx-site.conf'), 'utf8')).toMatch(/client_max_body_size 20\d\dm/i);
+    expect(w.deps.sites.bySlug(site.slug).uploadMaxMb).toBe(2000);
+    const ini = fs.readFileSync(p.uploadsIni, 'utf8');
+    expect(ini).toContain('; Set in the WPL7 panel');
+    expect(ini).toContain('upload_max_filesize = 2000M\npost_max_size = 2001M\n');
+    expect(ini).toContain('memory_limit = 512M');
+    expect(fs.readFileSync(path.join(dir, 'nginx-site.conf'), 'utf8')).toContain('client_max_body_size 2017m;');
+  });
+
+  it('a restore: a newer archive’s uploads.ini comes back with the site’s max upload size as it is now', async () => {
+    const w = await makeWorld({ exec: hostExec });
+    const site = await createSite(w);
+    const p = sitePaths(w.config, site.slug);
+    w.db.update(sites).set({ uploadMaxMb: 512 }).where(eq(sites.id, site.id)).run();
+    await syncUploadsIni(w.servers.handleFor(1), w.core, w.deps.sites.bySlug(site.slug));
+    fs.appendFileSync(p.uploadsIni, 'max_input_vars = 9000\n');
+    const backup = await w.core.backup.create(site, 'manual', {});
+    w.db.update(sites).set({ uploadMaxMb: 1024 }).where(eq(sites.id, site.id)).run();
+    const job = w.worker.enqueue('backup.restore', { backupId: backup.id, skipPreRestoreBackup: true }, { id: site.id, slug: site.slug, serverId: 1 });
+    expect((await runJob(w, job.id)).status).toBe('succeeded');
+    expect(w.deps.sites.bySlug(site.slug).uploadMaxMb).toBe(1024);
+    const ini = fs.readFileSync(p.uploadsIni, 'utf8');
+    expect(ini).toContain('upload_max_filesize = 1024M\npost_max_size = 1025M\n');
+    expect(ini).toContain('max_input_vars = 9000');
   });
 });

@@ -270,12 +270,15 @@ export async function ensureSiteMountSources(
     }
   }
 
-  // Only written when absent: the PHP ini is the one file here an operator may have edited.
+  // There before anything else is: the runtime files below bring the panel's lines in it to the
+  // site's max upload size, and an operator's own lines stay as they are.
   if (!(await server.files.exists(p.uploadsIni))) await server.files.writeFile(p.uploadsIni, DEFAULT_UPLOADS_INI);
   await writeSiteRelayConfig(server, s.config, site, ctx);
   await s.security.prepareHardening(server, site);
   // Read here rather than taken from the caller: a job holds the row it began with, which can be
-  // an hour old by now, and a cache setting changed since must not be put back by this start.
+  // an hour old by now, and a cache setting changed since must not be put back by this start. The
+  // site's uploads.ini comes with them: the operator's lines as they are, the panel's max upload
+  // size as the site has it now (services/siteCaches.ts syncUploadsIni).
   await s.worker.inRuntimeTurn(site.id, async () => {
     const current = s.db.select().from(sites).where(eq(sites.id, site.id)).get();
     if (current) await writeSiteRuntimeFiles(server, s, current, ctx);

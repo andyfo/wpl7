@@ -2,6 +2,7 @@
 import type { ContainerLimits } from './docker.js';
 import { siteApps, type SiteApp } from '../../shared/schemas.js';
 import { HARMLESS_COOKIES, cachePathRegex, cacheRegexEscape, cacheRuleReason, usableCacheRules, type CacheRule, type SiteCacheRules } from '../../shared/cacheRules.js';
+import { largestPostMb } from './uploadsIni.js';
 
 /**
  * What a site's container is made of, as the panel has to know it. A container built from an
@@ -160,17 +161,16 @@ const BODY_LIMIT_MARGIN_MB = 16;
 
 /**
  * What nginx has to take for a site whose PHP settings allow more than the image's ceiling, so
- * that nothing that worked before is refused. Read from `uploads.ini`, which operators edit. A
- * `post_max_size` of 0 is PHP's "no limit", and then this is too. Undefined: the ceiling will do.
+ * that nothing PHP takes is refused before it gets there. Read from `uploads.ini`: the site's max
+ * upload size is its post_max_size (services/uploadsIni.ts), and a path or host section in it can
+ * allow more. A `post_max_size` of 0 is PHP's "no limit", and then this is too. Undefined: the
+ * ceiling will do.
  */
 export function siteBodyLimitMb(uploadsIni: string): number | undefined {
-  // The last one counts, as when PHP reads the file.
-  const found = [...uploadsIni.matchAll(/^[ \t]*post_max_size[ \t]*=[ \t]*["']?(\d+)[ \t]*([KkMmGg]?)/gm)].at(-1);
-  if (!found) return undefined;
-  const value = Number(found[1]);
-  if (value === 0) return 0;
-  const unit = { k: 1 / 1024, m: 1, g: 1024 }[found[2]!.toLowerCase()] ?? 1 / (1024 * 1024);
-  const needed = Math.ceil(value * unit) + BODY_LIMIT_MARGIN_MB;
+  const post = largestPostMb(uploadsIni);
+  if (post === null) return undefined;
+  if (post === 0) return 0;
+  const needed = post + BODY_LIMIT_MARGIN_MB;
   return needed > BODY_LIMIT_MB ? needed : undefined;
 }
 

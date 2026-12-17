@@ -402,10 +402,10 @@ export const SHOTS: Shot[] = [
   },
   {
     name: 'site-limits',
-    what: 'A site’s container limits: memory of its own, CPU and processes on the defaults',
+    what: 'A site’s limits: memory and max upload size of its own, CPU and processes on the defaults',
     path: '/sites/northwind-bakery',
     theme: 'light',
-    prepare: steps(tab('Settings'), scrollTo('Container limits')),
+    prepare: steps(tab('Settings'), scrollTo('Limits')),
   },
   {
     name: 'sites-bulk',
