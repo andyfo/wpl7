@@ -81,14 +81,14 @@ const LINKED: Linked[] = [
   },
 ];
 
-/** Sixteen months of days: growing slowly, quieter at weekends, with Google's last two days still coming in. */
+/** Sixteen months of days: growing slowly, quieter at weekends, with Google's last days still coming in. */
 function days(site: Linked): FakeRow[] {
   const random = rng(seedOf(`search-${site.slug}`));
   const today = pacificDay(Date.now());
   const rows: FakeRow[] = [];
   const span = 486;
-  // Google's newest day is two days back.
-  for (let back = span; back >= 2; back--) {
+  // Google's newest day is yesterday: `dataState: 'all'` gives the days it has not made final too.
+  for (let back = span; back >= 1; back--) {
     const day = addDays(today, -back);
     const growth = 0.35 + 0.65 * ((span - back) / span);
     const weekday = new Date(`${day}T00:00:00Z`).getUTCDay();
