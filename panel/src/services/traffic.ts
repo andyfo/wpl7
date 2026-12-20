@@ -1,5 +1,5 @@
 // @docs sites/visitors
-import { and, desc, eq, gte, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import type { Db } from '../db/index.js';
 import {
   siteTraffic,
@@ -9,8 +9,11 @@ import {
   siteTrafficReferrers,
   siteVisitors,
   sites,
+  trafficExclusions,
 } from '../db/schema.js';
+import { CidrSet, cidrCovers, cidrInputProblem, parseCidr, parseIp } from '../../shared/cidr.js';
 import { generateSecret, sha256Hex } from '../lib/crypto.js';
+import { badRequest, conflict, notFound } from '../lib/errors.js';
 import {
   crawlerName,
   isBotUserAgent,
@@ -26,7 +29,7 @@ import type { ServerRegistry } from '../servers/registry.js';
 import { TRAEFIK_CONTAINER } from './stack.js';
 import type { SettingsService } from './settings.js';
 import type { Logger } from './index.js';
-import type { SiteTrafficDto, SiteTrafficPoint } from '../../shared/types.js';
+import type { SiteTrafficDto, SiteTrafficPoint, TrafficExclusionDto } from '../../shared/types.js';
 
 const HOUR_MS = 3600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -279,11 +282,14 @@ export class TrafficService {
     const crawlers = new Map<string, { siteId: number; day: number; crawler: string; requests: number; lastSeenAt: number }>();
     const ips = new Map<string, IpRow>();
     const storeIps = this.storeIps;
+    const excluded = this.excludedMatcher();
 
     for (const event of events) {
       if (!event.slug) continue; // the panel, the dashboard, a host matching no router
       const siteId = siteIdBySlug.get(event.slug);
       if (siteId === undefined) continue; // a site deleted since it was served
+      // An address the operator left out: not a request, a visitor or a busy address here.
+      if (excluded(siteId, event.clientIp)) continue;
       const bot = isBotUserAgent(event.userAgent);
       // The panel's own uptime probe is not traffic; it is the panel looking at itself.
       // LEGACY(ceo) - delete `ceo-panel-probe` in 0.3.0, once no unread access log predates
@@ -764,6 +770,89 @@ export class TrafficService {
   /** Forget every stored address immediately - what turning the setting off has to mean. */
   forgetIps(): number {
     return this.db.delete(siteTrafficIps).run().changes;
+  }
+
+  // ------------------------------------------------------------ addresses left out
+
+  /**
+   * Whether a request is one the statistics leave out. Read once per batch, so an entry added or
+   * removed applies from the next minute's read on.
+   */
+  private excludedMatcher(): (siteId: number, clientIp: string) => boolean {
+    const rows = this.db.select({ address: trafficExclusions.address, siteId: trafficExclusions.siteId }).from(trafficExclusions).all();
+    if (rows.length === 0) return () => false;
+    const everySite = new CidrSet(rows.filter((r) => r.siteId === null).map((r) => r.address));
+    const perSite = new Map<number, string[]>();
+    for (const r of rows) if (r.siteId !== null) perSite.set(r.siteId, [...(perSite.get(r.siteId) ?? []), r.address]);
+    const ownSets = new Map([...perSite].map(([siteId, list]) => [siteId, new CidrSet(list)]));
+    return (siteId, clientIp) => {
+      const ip = parseIp(clientIp);
+      if (!ip) return false;
+      return everySite.has(ip) || (ownSets.get(siteId)?.has(ip) ?? false);
+    };
+  }
+
+  /** Entries where `where` holds, newest first, with the slug of the site each is for. */
+  private exclusionRows(where?: SQL): TrafficExclusionDto[] {
+    return this.db
+      .select({ row: trafficExclusions, slug: sites.slug })
+      .from(trafficExclusions)
+      .leftJoin(sites, eq(sites.id, trafficExclusions.siteId))
+      .where(where)
+      .orderBy(desc(trafficExclusions.createdAt), desc(trafficExclusions.id))
+      .all()
+      .map(({ row, slug }) => ({
+        id: row.id,
+        address: row.address,
+        siteSlug: row.siteId === null ? null : slug,
+        note: row.note,
+        createdBy: row.createdBy,
+        createdAt: row.createdAt,
+      }));
+  }
+
+  /** What applies on one site: its own entries and the ones for every site. */
+  private appliesTo(siteId: number): SQL {
+    return or(isNull(trafficExclusions.siteId), eq(trafficExclusions.siteId, siteId))!;
+  }
+
+  /** Every address left out, or the ones that apply to one site. */
+  exclusions(siteId?: number): TrafficExclusionDto[] {
+    return this.exclusionRows(siteId === undefined ? undefined : this.appliesTo(siteId));
+  }
+
+  /**
+   * Leave an address or a range out of one site's statistics (`siteId`), or out of every site's
+   * (null). Refused when an entry that applies there covers it already.
+   */
+  addExclusion(
+    input: { address: string; siteId: number | null; note: string | null; by: string | null },
+    now = Date.now(),
+  ): TrafficExclusionDto {
+    const problem = cidrInputProblem(input.address);
+    if (problem) throw badRequest(problem);
+    const cidr = parseCidr(input.address)!;
+    const there = input.siteId === null ? isNull(trafficExclusions.siteId) : this.appliesTo(input.siteId);
+    for (const entry of this.exclusionRows(there)) {
+      const range = parseCidr(entry.address);
+      if (range && cidrCovers(range, cidr)) {
+        throw conflict(`Already not counted: ${entry.address}${entry.siteSlug === null ? ' on all sites' : ''}`);
+      }
+    }
+    const row = this.db
+      .insert(trafficExclusions)
+      .values({ address: cidr.text, siteId: input.siteId, note: input.note?.trim() || null, createdBy: input.by, createdAt: now })
+      .returning()
+      .get();
+    return this.exclusionRows(eq(trafficExclusions.id, row.id))[0]!;
+  }
+
+  /** Count an address again, from the next read on. Returns the entry it removed. */
+  removeExclusion(id: number): TrafficExclusionDto {
+    const entry = this.exclusionRows(eq(trafficExclusions.id, id))[0];
+    if (!entry) throw notFound(`Entry #${id} not found`);
+    this.db.delete(trafficExclusions).where(eq(trafficExclusions.id, id)).run();
+    return entry;
   }
 }
 

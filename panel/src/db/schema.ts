@@ -786,6 +786,31 @@ export const siteTrafficReferrers = sqliteTable(
   (t) => [primaryKey({ columns: [t.siteId, t.day, t.referrer] })],
 );
 
+/**
+ * Addresses and ranges the visitor statistics leave out: the operator's own office, a monitor
+ * that looks like a browser. The ingest skips their requests before counting anything, so they
+ * are not in the counts, the lists or Busiest addresses - from when the row is added until it is
+ * removed. Nothing is subtracted or filled in afterwards: the rollups cannot tell one address's
+ * share apart. Statistics only: Security still sees every request.
+ */
+export const trafficExclusions = sqliteTable(
+  'traffic_exclusions',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    /** Canonical address or range (shared/cidr.ts): `203.0.113.7`, `2001:db8:1:2::/64`. */
+    address: text('address').notNull(),
+    /** The one site it applies to; NULL = every site. */
+    siteId: integer('site_id').references(() => sites.id, { onDelete: 'cascade' }),
+    note: text('note'),
+    createdBy: text('created_by'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [
+    uniqueIndex('traffic_exclusions_all_idx').on(t.address).where(sql`site_id IS NULL`),
+    uniqueIndex('traffic_exclusions_site_idx').on(t.siteId, t.address).where(sql`site_id IS NOT NULL`),
+  ],
+);
+
 export const serverStats = sqliteTable(
   'server_stats',
   {

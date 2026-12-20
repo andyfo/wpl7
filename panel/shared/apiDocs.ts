@@ -406,6 +406,28 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
         returns: 'SiteTrafficDto',
         level: 'read',
       },
+      {
+        method: 'GET',
+        path: '/api/traffic/exclusions',
+        summary: 'Addresses visitor statistics do not count, newest first',
+        input: '?siteSlug= (only the ones that apply to that site: its own and those for all sites)',
+        returns: '{items: TrafficExclusionDto[]}',
+        level: 'read',
+      },
+      {
+        method: 'POST',
+        path: '/api/traffic/exclusions',
+        summary: 'Stop counting an address or a range in visitor statistics, from the next minute on',
+        input: '{address, siteSlug? (left out: all sites), note?}',
+        returns: '201 TrafficExclusionDto; 409 when one that applies there covers it',
+        level: 'manage',
+      },
+      {
+        method: 'DELETE',
+        path: '/api/traffic/exclusions/:id',
+        summary: 'Count an address again, from the next minute on; nothing missed is filled in',
+        level: 'manage',
+      },
     ],
   },
   {

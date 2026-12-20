@@ -2129,6 +2129,18 @@ export const siteTrafficQuery = z.object({
   days: queryNumber(z.coerce.number().int().min(1).max(365).default(30)),
 }).strict();
 
+/** The addresses visitor statistics leave out; `siteSlug` = the ones that apply to that site. */
+export const trafficExclusionsQuery = z.object({ siteSlug: siteSlugParam.optional() }).strict();
+
+export const trafficExclusionCreateBody = z
+  .object({
+    address: z.string().trim().min(2).max(64),
+    /** The one site it applies to; left out = every site. */
+    siteSlug: siteSlugParam.optional(),
+    note: z.string().trim().max(200).optional(),
+  })
+  .strict();
+
 // ---------------------------------------------------------------------------
 // Mail
 

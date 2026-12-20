@@ -65,7 +65,7 @@ for a reason; remove one once there is nothing left to watch.
 | [The WordPress image's entrypoint, as an import and `wpl7-start` rely on it](#the-wordpress-images-entrypoint-as-an-import-and-wpl7-start-rely-on-it) | Medium | 2026-11-24 06:45 UTC | Acts on a `php-fpm` first argument; seeds only an empty folder; writes wp-config.php only when absent, from the site folder's `wp-config-docker.php` before its own |
 | [WPL7 Connect's floor: WordPress 5.2 and PHP 7.0](#wpl7-connects-floor-wordpress-52-and-php-70) | Medium | 2026-12-08 19:26 UTC | PHP 7.0 on 0.52% (with 7.1 0.83%), WordPress before 5.2 2.95%; the 7.0 leg passes; PHP 8.6.0 out, matrix still ends at 8.5, move proposed; Docker test not run at this check |
 | [WordPress's upgrader, as WPL7 Connect drives it](#wordpresss-upgrader-as-wpl7-connect-drives-it) | Medium | 2026-12-08 19:26 UTC | 7.2.0 out 2026-12-08: since the last check only `update-core.php`'s file lists changed (r65543, r65716); the field guide has nothing on the upgraders; Docker test not run at this check |
-| [WordPress's shutdown, as WPL7 Connect answers an activation that ended PHP](#wordpresss-shutdown-as-wpl7-connect-answers-an-activation-that-ended-php) | Medium | 2026-11-20 09:48 UTC | WordPress 7.1.4 and 7.1.5: output is flushed at `shutdown` priority 1, and the fatal error handler stays out of an activation; the Docker test passes |
+| [WordPress's shutdown, as WPL7 Connect answers an activation that ended PHP](#wordpresss-shutdown-as-wpl7-connect-answers-an-activation-that-ended-php) | Medium | 2026-12-20 07:50 UTC | WordPress 7.2.0 and trunk hold every line relied on; the one commit since (r66011) only adds a `require` to wp-settings.php; Docker test not run at this check |
 | [WP-CLI: a plugin's status after a failed install or activation](#wp-cli-a-plugins-status-after-a-failed-install-or-activation) | Low | 2026-11-20 09:58 UTC | WP-CLI 2.12.0: `--skip-plugins` lets go of `active_plugins` at `plugins_loaded`, so the listing has each plugin's real status; an activation that fails during `install --activate` is only a warning |
 | [WordPress 7.2: sudo mode and Application Passwords](#wordpress-72-sudo-mode-and-application-passwords) | Medium | 2026-12-08 19:26 UTC | 7.2.0 out 2026-12-08 without sudo mode; Application Passwords authenticate as in 7.1.5; tests not run at this check; retarget to 7.3 or remove, proposed |
 | [WP Godmode's `godmode` command on WPL7 Connect](#wp-godmodes-godmode-command-on-wpl7-connect) | Medium | 2026-12-04 10:37 UTC | 2.0.3 registers it but is not released; 2.0.2 is the latest. The panel's calls pass in a Docker test; no chat ran. The docs name 2.0.3 |
@@ -75,9 +75,9 @@ for a reason; remove one once there is nothing left to watch.
 | [sodium_compat for PHP 7.0 in CI](#sodium_compat-for-php-70-in-ci) | Low | 2026-10-09 15:55 UTC | 1.24.2 is the newest 1.x and takes PHP 7; 2.x needs 8.1 |
 | [WP-CLI 2.12 in the plugins' Docker tests](#wp-cli-212-in-the-plugins-docker-tests) | Low | 2026-12-03 17:25 UTC | 2.12.0 is the last 2.x; WP-CLI 3 needs PHP 7.2.24, and the oldest cases run 7.1 |
 | [GNU tar: its words for a file that changes while it is read](#gnu-tar-its-words-for-a-file-that-changes-while-it-is-read) | Low | 2026-11-25 10:47 UTC | 1.35 on Ubuntu 24.04 and 26.04: exit 1 and three messages for a file changed, removed or shorter while read; exit 2 for one it cannot read |
-| [The MariaDB image's bash and client, as the database browser and imports rely on them](#the-mariadb-images-bash-and-client-as-the-database-browser-and-imports-rely-on-them) | Medium | 2026-11-19 08:16 UTC | `mariadb:11.4` (11.4.13 on Ubuntu 24.04, rebuilt 2026-11-11) has bash 5.2 with `/dev/tcp`, and its client refuses a dump's commands; the engine test passes |
+| [The MariaDB image's bash and client, as the database browser and imports rely on them](#the-mariadb-images-bash-and-client-as-the-database-browser-and-imports-rely-on-them) | Medium | 2026-12-20 07:50 UTC | `mariadb:11.4` is now 11.4.14 (rebuilt 2026-12-16) on Ubuntu 24.04.5: bash 5.2.21 opens `/dev/tcp`, client 15.2 still refuses the four commands; the engine test passes, 19 of 19, on arm64 |
 | [Adminer: the pinned build and its advisories](#adminer-the-pinned-build-and-its-advisories) | High | 2026-12-08 19:13 UTC | 6.3.2 (2026-12-04) is out, bug fixes only, no new advisory; still pinned at 6.3.1-wpl7.1, move proposed; hooks unchanged in its file; base still PHP 8.4.28 |
-| [wordpress.org's directory, as the panel's closed flag reads it](#wordpressorgs-directory-as-the-panels-closed-flag-reads-it) | Medium | 2026-11-19 11:43 UTC | The feed still calls `bbpress` and `bbpress-private-replies` closed and misses `captcha`; the directory answers as `wporgListing` reads them |
+| [wordpress.org's directory, as the panel's closed flag reads it](#wordpressorgs-directory-as-the-panels-closed-flag-reads-it) | Medium | 2026-12-20 07:49 UTC | The feed no longer calls the five bbPress plugins closed (`closed: 0`) and still misses `captcha`; the directory answers as `wporgListing` reads them |
 | [Google's crawler address lists](#googles-crawler-address-lists) | Medium | 2026-12-03 16:52 UTC | Both answer: 589 prefixes, none wider than a /27 or a /64; Google's page names no new list |
 | [ssh2: how a channel closes, as the panel's SSH channels rely on it](#ssh2-how-a-channel-closes-as-the-panels-ssh-channels-rely-on-it) | Low | 2026-11-15 10:57 UTC | 1.17.0 is the latest; channels half-open by default, `destroy()` never marks one destroyed, `'close'` waits for `'end'` or an unreadable stream |
 | [ssh2: ed25519 keys from its own generator](#ssh2-ed25519-keys-from-its-own-generator) | Low | 2026-11-24 14:29 UTC | Open upstream since 2024, fix #1515 waiting for review; 1.17.0 cuts 1 key in 256 short; the panel does not use it |
@@ -1310,11 +1310,12 @@ for a reason; remove one once there is nothing left to watch.
 ## WordPress's shutdown, as WPL7 Connect answers an activation that ended PHP
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-20 09:48 UTC. In WordPress 7.1.4, `default-filters.php` hooks
-  `wp_ob_end_flush_all` to `shutdown` at priority 1, `wp-settings.php` registers
-  `shutdown_action_hook` as a shutdown function, and `WP_Fatal_Error_Handler::handle()` returns at
-  once while `WP_SANDBOX_SCRAPING` is defined, which `plugin_sandbox_scrape()` does. The Docker
-  test's activation cases pass on 7.1.5.
+- **Last checked:** 2026-12-20 07:50 UTC. Since the last check, only r66011 (2026-12-14) touched
+  the four files: it adds a `require` to `wp-settings.php`. At tag 7.2.0 and on trunk,
+  `default-filters.php` hooks `wp_ob_end_flush_all` to `shutdown` at priority 1, `wp-settings.php`
+  registers `shutdown_action_hook` as a shutdown function, and `WP_Fatal_Error_Handler::handle()`
+  returns at once while `WP_SANDBOX_SCRAPING` is defined, which `plugin_sandbox_scrape()` does. The
+  Docker test was not run at this check; it last passed on 7.1.5, on 2026-11-20.
 - **The problem:** a plugin can end PHP while WordPress activates it, after WordPress saved it as
   active. Breakdance's first activation does: `exit(wp_redirect(...))` to its onboarding page.
   WPL7 Connect then answers the panel from WordPress's `shutdown` action, at `PHP_INT_MIN`, ahead
@@ -1597,11 +1598,11 @@ for a reason; remove one once there is nothing left to watch.
 ## The MariaDB image's bash and client, as the database browser and imports rely on them
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-19 08:16 UTC. `mariadb:11.4` was rebuilt on 2026-11-11 and is still
-  MariaDB 11.4.13 on Ubuntu 24.04.5. Its bash is 5.2.21 and opens `/dev/tcp`. Its client, 15.2,
-  refuses `\!`, `system`, `source` and `LOAD DATA LOCAL INFILE` with the import flags. The engine
-  test `panel/test/engine/dbBrowser.test.ts` passes on it, 19 of 19, run on the image's arm64
-  build.
+- **Last checked:** 2026-12-20 07:50 UTC. `mariadb:11.4` was rebuilt on 2026-12-16 and is now
+  MariaDB 11.4.14 on Ubuntu 24.04.5. Its bash is still 5.2.21 and opens `/dev/tcp`. Its client,
+  still 15.2, refuses `\!`, `system`, `source` and `LOAD DATA LOCAL INFILE` with the import flags.
+  The engine test `panel/test/engine/dbBrowser.test.ts` passes on it, 19 of 19, run on the image's
+  arm64 build.
 - **The problem:** two things lean on the image.
   - A site's **Database** tab reaches MariaDB through `docker exec`. The relay (`RELAY_CMD` in
     `panel/src/services/dbBrowser.ts`) is `bash -c 'exec 3<>/dev/tcp/127.0.0.1/3306 …'` inside
@@ -1680,12 +1681,13 @@ for a reason; remove one once there is nothing left to watch.
 ## wordpress.org's directory, as the panel's closed flag reads it
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-19 11:43 UTC. Unchanged: the feed still says `closed: 1` for
-  `bbpress` (2.6.22 now) and `bbpress-private-replies`, and `closed: null` for `captcha`. The
-  directory answers as below: a 200 with `slug` and `version` for `bbpress`, a 404 with
-  `error: "closed"`, `closed: true`, `reason: "author-request"` and the sentence for
-  `wp-gdpr-compliance`, "Plugin not found." and "Theme not found" for slugs it does not have, and
-  a 200 for `twentytwentyfive`.
+- **Last checked:** 2026-12-20 07:49 UTC. The feed changed: it now says `closed: 0` for all five
+  bbPress plugins it called closed on 2026-10-20, three of them with `closed_reason: "unknown"`,
+  which the panel reads as open. It still says `closed: null` for `captcha`, `display-widgets` and
+  `wp-symposium`. The directory answers as below: a 200 with `slug` and `version` for `bbpress`
+  (2.6.25 now), a 404 with `error: "closed"`, `closed: true`, `reason: "author-request"` and the
+  sentence for `wp-gdpr-compliance`, "Plugin not found." and "Theme not found" for slugs it does
+  not have, and a 200 for `twentytwentyfive`.
   At 2026-10-20 12:22 UTC the feed said `closed: 1` for five plugins that wordpress.org lists: `bbpress` (2.6.20, updated 2026-10-15), `bbpress-private-replies`,
   `bbpress-new-topic-notifications`, `bbpress-enable-tinymce-visual-tab` and
   `bbpress-direct-quotes`. Archived copies of bbPress's page from 2026-09-11 to 2026-10-15 show

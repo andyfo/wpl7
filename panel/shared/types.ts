@@ -1693,6 +1693,21 @@ export interface SiteTrafficDto {
   countryData: boolean;
 }
 
+/**
+ * An address or range the visitor statistics leave out (services/traffic.ts): its requests are
+ * not counted from `createdAt` until the entry is removed.
+ */
+export interface TrafficExclusionDto {
+  id: number;
+  /** Canonical address or range: `203.0.113.7`, `2001:db8:1:2::/64`. */
+  address: string;
+  /** The one site it applies to; null = every site. */
+  siteSlug: string | null;
+  note: string | null;
+  createdBy: string | null;
+  createdAt: number;
+}
+
 export interface SiteMonitorDto {
   slug: string;
   serverId: number;
