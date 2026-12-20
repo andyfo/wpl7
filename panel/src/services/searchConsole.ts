@@ -59,6 +59,8 @@ const KEY = {
 
 interface StoredAccount {
   email: string | null;
+  /** Google's id of the account (the id_token's `sub`): an email can change hands, this cannot. */
+  sub?: string | null;
   connectedAt: number;
   connectedBy: string | null;
   scopes: string[];
@@ -122,6 +124,8 @@ const BACKFILL_DAYS = 500;
 /** Days fetched again before the first one Google may still change: late numbers land there too. */
 const REFETCH_DAYS = 3;
 const PROPERTIES_CACHE_MS = 60_000;
+/** How often each linked site's numbers are fetched: Google adds a day a day, and late numbers to the last few. */
+export const SYNC_EVERY_MS = 6 * 3600_000;
 /** How long the top searches and pages answer from memory: Google's numbers are days behind anyway. */
 const LIVE_CACHE_MS = 3600_000;
 const ROBOTS_CACHE_MS = 10 * 60_000;
@@ -264,15 +268,22 @@ async function googleError(res: Response): Promise<GoogleError> {
 }
 
 /** The `email` claim of the ID token. Read without checking its signature: it came straight from Google's token endpoint, over TLS. */
-function emailOf(idToken: string | undefined): string | null {
+/** Who signed in, from the id_token Google sent straight back to the panel: its signature needs no check. */
+function claimsOf(idToken: string | undefined): { email: string | null; sub: string | null } {
   const payload = idToken?.split('.')[1];
-  if (!payload) return null;
+  if (!payload) return { email: null, sub: null };
   try {
-    const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as { email?: unknown };
-    return typeof claims.email === 'string' ? claims.email : null;
+    const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as { email?: unknown; sub?: unknown };
+    return { email: typeof claims.email === 'string' ? claims.email : null, sub: typeof claims.sub === 'string' ? claims.sub : null };
   } catch {
-    return null;
+    return { email: null, sub: null };
   }
+}
+
+/** Whether a sitemap is on one of the site's addresses and, for a URL-prefix property, under its address. */
+export function sitemapFits(url: URL, hosts: string[], property: string): boolean {
+  if (!/^https?:$/.test(url.protocol) || !hosts.includes(url.hostname.toLowerCase())) return false;
+  return property.startsWith('sc-domain:') || url.href.startsWith(property);
 }
 
 /** At most `limit` bytes of a body: robots.txt is the site's to make as large as it likes. */
@@ -326,7 +337,9 @@ export class SearchConsoleService {
   private refreshing: Promise<string> | null = null;
   private propertiesCache: { at: number; list: SearchConsolePropertyDto[] } | null = null;
   private live = new Map<string, { at: number; queries: SearchRowDto[]; pages: SearchRowDto[] }>();
-  private robots = new Map<number, { at: number; url: string | null }>();
+  private robots = new Map<string, { at: number; url: string | null }>();
+  /** When each link's last fetch was tried, failed ones included, so one that keeps failing waits its turn too. */
+  private tried = new Map<number, number>();
 
   constructor(
     private readonly db: Db,
@@ -447,20 +460,24 @@ export class SearchConsoleService {
       return this.fail(`Google did not complete the sign-in. ${message(err)}`);
     }
     const scopes = (tokens.scope ?? '').split(' ').filter(Boolean);
+    const { email, sub } = claimsOf(tokens.id_token);
+    // Revoking ends every grant the account gave the client's project, the stored one's included:
+    // only another account's, or a grant nothing else stands on, is revoked.
+    const sameAccount = this.isConnectedAccount(email, sub);
     if (!scopes.includes(SCOPE_SEARCH_CONSOLE)) {
       const given = tokens.refresh_token ?? tokens.access_token;
-      if (given) await this.revoke(given);
+      if (given && !sameAccount) await this.revoke(given);
       return this.fail("Search Console was not allowed on Google's screen. Connect again and tick it.");
     }
     if (!tokens.refresh_token) return this.fail('Google sent no refresh token. Connect again.');
 
     const old = this.str(KEY.refreshToken);
-    if (old && old !== tokens.refresh_token) await this.revoke(old);
-    const email = emailOf(tokens.id_token);
+    if (old && old !== tokens.refresh_token && !sameAccount) await this.revoke(old);
     const now = Date.now();
     this.settings.setRaw(KEY.refreshToken, tokens.refresh_token);
     this.settings.setRaw(KEY.account, {
       email,
+      sub,
       connectedAt: now,
       connectedBy: pending.by,
       scopes,
@@ -471,6 +488,15 @@ export class SearchConsoleService {
     this.forgetAnswers();
     this.log.info(`Search Console: connected${email ? ` as ${email}` : ''}`);
     return 'connected';
+  }
+
+  /** Whether a sign-in is the connected account's own; unknown counts as the same, which revokes nothing. */
+  private isConnectedAccount(email: string | null, sub: string | null): boolean {
+    const account = this.account();
+    if (!account || !this.str(KEY.refreshToken)) return false;
+    if (sub && account.sub) return sub === account.sub;
+    if (email && account.email) return email.toLowerCase() === account.email.toLowerCase();
+    return true;
   }
 
   private fail(problem: string): ConnectResult {
@@ -554,6 +580,11 @@ export class SearchConsoleService {
     } catch (err) {
       // Removed in the Google account, expired, or one of more than Google keeps for a client: for good.
       if (err instanceof GoogleError && err.reason === 'invalid_grant') {
+        // Connected again while this refresh was out: the new access stands.
+        if (this.str(KEY.refreshToken) !== refreshToken) {
+          if (this.access && this.access.expiresAt > Date.now() + 60_000) return this.access.token;
+          throw err;
+        }
         this.clearAccount();
         this.settings.setRaw(KEY.problem, "Google no longer accepts the panel's access: it was removed or it expired. Connect again.");
         this.log.warn('Search Console: Google refused the stored access (invalid_grant); the account is disconnected');
@@ -701,7 +732,9 @@ export class SearchConsoleService {
       .run();
     // The fetch keeps its own error on the link, for the tab to show; the link stands either way.
     await this.sync(site.id).catch(() => undefined);
-    return this.linkDto(this.linkRow(site.id)!, hostsOf(site));
+    const linked = this.linkRow(site.id);
+    if (!linked) throw conflict(`"${site.slug}" was unlinked meanwhile.`);
+    return this.linkDto(linked, hostsOf(site));
   }
 
   /** Unlink, and delete the numbers kept for the site. */
@@ -711,6 +744,7 @@ export class SearchConsoleService {
       return tx.delete(siteSearchConsole).where(eq(siteSearchConsole.siteId, siteId)).run().changes;
     });
     for (const key of this.live.keys()) if (key.startsWith(`${siteId}|`)) this.live.delete(key);
+    this.tried.delete(siteId);
     return removed > 0;
   }
 
@@ -729,16 +763,20 @@ export class SearchConsoleService {
 
   /**
    * Fetch a linked site's daily numbers: everything Google has the first time, then from a few days
-   * before the first day Google may still change. Every day from the start is replaced, so a day
-   * Google no longer counts is gone. The error is kept on the link, and thrown.
+   * before the first day Google may still change, or before the last fetch's day. Every day from the
+   * start is replaced, so a day Google no longer counts is gone; days before it are final, and stay
+   * whatever Google answers now. The error is kept on the link, and thrown.
    */
   async sync(siteId: number): Promise<number> {
     const row = this.linkRow(siteId);
     const site = this.db.select({ domains: sites.domains }).from(sites).where(eq(sites.id, siteId)).get();
     if (!row || !site) return 0;
+    this.tried.set(siteId, Date.now());
     const today = pacificDay(Date.now());
-    const last = this.db.select({ day: max(siteSearchDaily.day) }).from(siteSearchDaily).where(eq(siteSearchDaily.siteId, siteId)).get()?.day ?? null;
-    const resume = last && row.incompleteFrom && row.incompleteFrom < last ? row.incompleteFrom : last;
+    // Not the newest stored day: Google leaves out days without impressions, and starting from that
+    // would let a quiet site's history wear away, a few days at every fetch.
+    const fetched = row.syncedAt ? pacificDay(row.syncedAt) : null;
+    const resume = fetched && row.incompleteFrom && row.incompleteFrom < fetched ? row.incompleteFrom : fetched;
     const startDate = resume ? addDays(resume, -REFETCH_DAYS) : addDays(today, -BACKFILL_DAYS);
     try {
       const answer = await this.query(row.property, hostsOf(site), { startDate, endDate: today, dimensions: ['date'], rowLimit: 25_000 });
@@ -771,10 +809,20 @@ export class SearchConsoleService {
     }
   }
 
-  /** Every linked site's numbers, the longest unfetched first. Stops at an account Google no longer takes. */
-  async syncAll(): Promise<{ synced: number; failed: number }> {
+  /**
+   * Fetch the linked sites' numbers, the longest-waiting first, and stop at an account Google no
+   * longer takes. `due` leaves out each link fetched, or tried, within `SYNC_EVERY_MS`: how a tick
+   * every few minutes fetches each every six hours, however long the panel was down.
+   */
+  async syncAll(opts: { due?: boolean } = {}): Promise<{ synced: number; failed: number }> {
     if (!this.connected()) return { synced: 0, failed: 0 };
-    const rows = this.db.select({ siteId: siteSearchConsole.siteId }).from(siteSearchConsole).orderBy(asc(siteSearchConsole.syncedAt)).all();
+    const cutoff = Date.now() - SYNC_EVERY_MS;
+    const rows = this.db
+      .select({ siteId: siteSearchConsole.siteId, syncedAt: siteSearchConsole.syncedAt })
+      .from(siteSearchConsole)
+      .orderBy(asc(siteSearchConsole.syncedAt))
+      .all()
+      .filter((r) => !opts.due || this.lastTry(r) <= cutoff);
     let synced = 0;
     let failed = 0;
     for (const { siteId } of rows) {
@@ -790,9 +838,21 @@ export class SearchConsoleService {
     return { synced, failed };
   }
 
+  /** When `syncAll({ due: true })` next has a link to fetch; null with no account or no link. */
+  nextDue(): number | null {
+    if (!this.connected()) return null;
+    const rows = this.db.select({ siteId: siteSearchConsole.siteId, syncedAt: siteSearchConsole.syncedAt }).from(siteSearchConsole).all();
+    if (rows.length === 0) return null;
+    return Math.min(...rows.map((r) => this.lastTry(r))) + SYNC_EVERY_MS;
+  }
+
+  private lastTry(row: { siteId: number; syncedAt: number | null }): number {
+    return Math.max(row.syncedAt ?? 0, this.tried.get(row.siteId) ?? 0);
+  }
+
   /**
-   * A period's numbers: the totals and the days from what is stored, ending on the newest stored
-   * day, as Search Console's own periods end on its newest; the top searches and pages from Google.
+   * A period's numbers: the totals and the days from what is stored, ending on the newest day Google
+   * had, as Search Console's own periods do; the top searches and pages from Google.
    */
   async report(site: SiteRow, period: SearchPeriod): Promise<SiteSearchReportDto> {
     const row = this.linkRow(site.id);
@@ -814,7 +874,10 @@ export class SearchConsoleService {
       .where(eq(siteSearchDaily.siteId, site.id))
       .get();
     if (!bounds?.first || !bounds.last) return out;
-    const to = bounds.last;
+    // The day before the last fetch, when that is later than the newest stored day: a site nobody
+    // saw lately has zeros there, not an old week.
+    const fetched = row.syncedAt ? addDays(pacificDay(row.syncedAt), -1) : null;
+    const to = fetched && fetched > bounds.last ? fetched : bounds.last;
     const from = period === 'all' ? bounds.first : periodStart(to, period);
     const stored = new Map(
       this.db
@@ -892,43 +955,53 @@ export class SearchConsoleService {
   async sitemaps(site: SiteRow): Promise<SiteSearchSitemapsDto> {
     const row = this.requireLink(site);
     const answer = await this.call<{ sitemap?: GoogleSitemap[] }>('GET', `${GOOGLE.webmasters}/sites/${encodeURIComponent(row.property)}/sitemaps`);
-    return { sitemaps: (answer.sitemap ?? []).map(sitemapDto), suggested: await this.suggestedSitemap(site) };
+    return { sitemaps: (answer.sitemap ?? []).map(sitemapDto), suggested: await this.suggestedSitemap(site, row.property) };
   }
 
-  /** Submit a sitemap on one of the site's own hostnames. */
+  /** Submit a sitemap on one of the site's own hostnames, and under the property's address for a URL-prefix one. */
   async submitSitemap(site: SiteRow, url: string): Promise<SiteSearchSitemapsDto> {
     const row = this.requireLink(site);
-    const hosts = hostsOf(site);
     let parsed: URL;
     try {
       parsed = new URL(url);
     } catch {
       throw badRequest(`${url} is not a web address.`);
     }
-    if (!/^https?:$/.test(parsed.protocol) || !hosts.includes(parsed.hostname.toLowerCase())) {
-      throw badRequest(`A sitemap has to be on the site's own address: ${hosts.join(', ')}.`);
+    if (!sitemapFits(parsed, hostsOf(site), row.property)) {
+      throw badRequest(
+        row.property.startsWith('sc-domain:')
+          ? `A sitemap has to be on the site's own address: ${hostsOf(site).join(', ')}.`
+          : `A sitemap has to be under ${row.property}, the linked property.`,
+      );
     }
     await this.call('PUT', `${GOOGLE.webmasters}/sites/${encodeURIComponent(row.property)}/sitemaps/${encodeURIComponent(parsed.href)}`);
     return this.sitemaps(site);
   }
 
-  /** The first sitemap the site's robots.txt names on its own hostnames, or the usual address. */
-  private async suggestedSitemap(site: SiteRow): Promise<string | null> {
-    const base = this.siteBase(site);
-    if (!base) return null;
-    const hit = this.robots.get(site.id);
-    if (hit && hit.at > Date.now() - ROBOTS_CACHE_MS) return hit.url;
+  /** The first sitemap the site's robots.txt names that the property takes, or the usual address. */
+  private async suggestedSitemap(site: SiteRow, property: string): Promise<string | null> {
     const hosts = hostsOf(site);
+    // A URL-prefix property takes sitemaps under its own address only.
+    const prefix = property.startsWith('sc-domain:') ? null : property;
+    let base: string | null;
+    try {
+      base = prefix ? new URL(prefix).origin : this.siteBase(site);
+    } catch {
+      base = null;
+    }
+    if (!base || !hosts.includes(new URL(base).hostname.toLowerCase())) return null;
+    const key = `${site.id}|${property}`;
+    const hit = this.robots.get(key);
+    if (hit && hit.at > Date.now() - ROBOTS_CACHE_MS) return hit.url;
     let url: string | null = null;
     try {
-      const res = await this.fetchImpl(`${base}/robots.txt`, { signal: AbortSignal.timeout(5000) });
-      const text = res.ok ? await textCapped(res, 64 * 1024) : '';
+      const text = await this.robotsTxt(`${base}/robots.txt`, hosts);
       for (const line of text.split(/\r?\n/)) {
         const m = /^\s*sitemap\s*:\s*(\S+)/i.exec(line);
         if (!m) continue;
         try {
           const named = new URL(m[1]!);
-          if (hosts.includes(named.hostname.toLowerCase())) {
+          if (sitemapFits(named, hosts, property)) {
             url = named.href;
             break;
           }
@@ -939,9 +1012,28 @@ export class SearchConsoleService {
     } catch {
       // The site did not answer: the usual address.
     }
-    url ??= `${base}/${site.app === 'wordpress' ? 'wp-sitemap.xml' : 'sitemap.xml'}`;
-    this.robots.set(site.id, { at: Date.now(), url });
+    const file = site.app === 'wordpress' ? 'wp-sitemap.xml' : 'sitemap.xml';
+    url ??= prefix ? `${prefix.replace(/\/?$/, '/')}${file}` : `${base}/${file}`;
+    this.robots.set(key, { at: Date.now(), url });
     return url;
+  }
+
+  /**
+   * A site's robots.txt. Redirects are followed only to the site's own addresses: the site decides
+   * where they point, and the panel must not be sent to ask anything else.
+   */
+  private async robotsTxt(url: string, hosts: string[]): Promise<string> {
+    for (let hop = 0; hop < 4; hop++) {
+      const res = await this.fetchImpl(url, { redirect: 'manual', signal: AbortSignal.timeout(5000) });
+      if (res.status < 300 || res.status >= 400) return res.ok ? textCapped(res, 64 * 1024) : '';
+      await res.body?.cancel();
+      const location = res.headers.get('location');
+      if (!location) return '';
+      const next = new URL(location, url);
+      if (!/^https?:$/.test(next.protocol) || !hosts.includes(next.hostname.toLowerCase())) return '';
+      url = next.href;
+    }
+    return '';
   }
 
   // ------------------------------------------------------------ adding a site (jobs/handlers/searchConsole.ts)

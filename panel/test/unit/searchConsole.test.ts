@@ -3,11 +3,12 @@
  * site, the numbers fetched and kept, a period's report, and sitemaps - against a fake Google.
  */
 import { eq } from 'drizzle-orm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { siteSearchConsole, siteSearchDaily, sites, type SiteRow } from '../../src/db/schema.js';
 import {
   SCOPE_SEARCH_CONSOLE,
   SCOPE_VERIFY,
+  SYNC_EVERY_MS,
   addMonths,
   matchRank,
   narrowTo,
@@ -56,6 +57,13 @@ function addSite(w: TestWorld, slug: string, domains: string[], extra: Partial<t
     .returning()
     .get();
 }
+
+/** Google's day n days before today, in Pacific Time. */
+const daysAgo = (n: number) => {
+  const x = new Date(`${pacificDay(Date.now())}T00:00:00Z`);
+  x.setUTCDate(x.getUTCDate() - n);
+  return x.toISOString().slice(0, 10);
+};
 
 const row = (day: string, clicks: number, impressions: number, position: number): FakeRow => ({
   keys: [day],
@@ -153,6 +161,34 @@ describe('Search Console: connecting a Google account', () => {
     expect(sc.connected()).toBe(false);
     expect(google.revoked).toHaveLength(1);
   });
+
+  it("connects the same account again without ending its access, and ends another account's", async () => {
+    const { sc, google } = await connected();
+    google.properties.set('sc-domain:example.com', { permission: 'siteOwner' });
+    const again = new URL(sc.startConnect('admin')).searchParams.get('state')!;
+    expect(await sc.finishConnect({ state: again, code: google.issueCode(ALL_SCOPES) })).toBe('connected');
+    // Revoking the old token would end the new one too: Google ends the whole grant.
+    expect(google.revoked).toEqual([]);
+    const unticked = new URL(sc.startConnect('admin')).searchParams.get('state')!;
+    expect(await sc.finishConnect({ state: unticked, code: google.issueCode(['openid', 'email', SCOPE_VERIFY]) })).toBe('failed');
+    expect(google.revoked).toEqual([]);
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // Past the access token's hour, the stored refresh token still works.
+      vi.setSystemTime(start + 2 * 3600_000);
+      expect(await sc.properties(true)).toEqual([expect.objectContaining({ property: 'sc-domain:example.com' })]);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const owners = [...google.refreshTokens];
+    const other = new URL(sc.startConnect('admin')).searchParams.get('state')!;
+    expect(await sc.finishConnect({ state: other, code: google.issueCode(ALL_SCOPES, 'other@example.com') })).toBe('connected');
+    expect(google.revoked).toHaveLength(1);
+    expect([...google.refreshTokens].filter((t) => owners.includes(t))).toEqual([]);
+    expect(sc.status().account?.email).toBe('other@example.com');
+  });
 });
 
 describe('Search Console: which properties cover a site', () => {
@@ -212,9 +248,10 @@ describe('Search Console: the numbers', () => {
     expect(first).not.toHaveProperty('dimensionFilterGroups');
     expect(w.db.select().from(siteSearchDaily).all()).toHaveLength(3);
 
+    // The period ends the day before the fetch: Google had nothing for the site after d(3).
     const report = await sc.report(site, '7d');
-    expect(report.from).toBe(d(9));
-    expect(report.to).toBe(d(3));
+    expect(report.from).toBe(d(7));
+    expect(report.to).toBe(d(1));
     expect(report.days).toHaveLength(7);
     expect(report.days.find((x) => x.day === d(4))).toEqual({ day: d(4), clicks: 0, impressions: 0, position: null });
     expect(report.totals.clicks).toBe(40);
@@ -228,7 +265,7 @@ describe('Search Console: the numbers', () => {
 
     // The next fetch starts a few days before the first day Google may still change.
     await sc.sync(site.id);
-    expect(google.bodiesOf('searchAnalytics/query').at(-1)!.startDate).toBe(d(6));
+    expect(google.bodiesOf('searchAnalytics/query').at(-1)!.startDate).toBe(d(5));
 
     expect(sc.unlink(site.id)).toBe(true);
     expect(w.db.select().from(siteSearchDaily).all()).toEqual([]);
@@ -265,6 +302,50 @@ describe('Search Console: the numbers', () => {
     await expect(sc.syncAll()).resolves.toEqual({ synced: 0, failed: 1 });
     expect(w.db.select().from(siteSearchConsole).where(eq(siteSearchConsole.siteId, site.id)).get()!.syncError).toMatch(/sufficient permission/);
   });
+  it("keeps a quiet site's history when Google answers nothing for it", async () => {
+    const { w, sc, google } = await connected();
+    google.properties.set('sc-domain:example.com', { permission: 'siteOwner' });
+    google.daily.set('sc-domain:example.com', [row(daysAgo(400), 5, 50, 3)]);
+    const site = addSite(w, 'acme', ['example.com']);
+    await sc.link(site, 'sc-domain:example.com', null);
+    const week = await sc.report(site, '7d');
+    expect([week.from, week.to]).toEqual([daysAgo(7), daysAgo(1)]);
+    expect(week.totals).toMatchObject({ clicks: 0, impressions: 0 });
+    expect((await sc.report(site, 'all')).totals.clicks).toBe(5);
+
+    // Past Google's 16 months the day is gone at Google: the next fetch starts from the last one, not before it.
+    google.daily.set('sc-domain:example.com', []);
+    await sc.sync(site.id);
+    expect(google.bodiesOf('searchAnalytics/query').at(-1)!.startDate).toBe(daysAgo(3));
+    expect(w.db.select().from(siteSearchDaily).all()).toHaveLength(1);
+  });
+
+  it('fetches each link every six hours from a tick that runs more often, a failing one too', async () => {
+    const { w, sc, google } = await connected();
+    google.properties.set('sc-domain:example.com', { permission: 'siteOwner' });
+    google.properties.set('sc-domain:example.org', { permission: 'siteOwner' });
+    await sc.link(addSite(w, 'acme', ['example.com']), 'sc-domain:example.com', null);
+    await sc.link(addSite(w, 'globex', ['example.org']), 'sc-domain:example.org', null);
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // Both were fetched when they were linked.
+      await expect(sc.syncAll({ due: true })).resolves.toEqual({ synced: 0, failed: 0 });
+      expect(sc.nextDue()).toBeGreaterThan(start + SYNC_EVERY_MS - 5000);
+      expect(sc.nextDue()).toBeLessThanOrEqual(start + SYNC_EVERY_MS);
+
+      vi.setSystemTime(start + SYNC_EVERY_MS + 60_000);
+      google.properties.delete('sc-domain:example.org');
+      await expect(sc.syncAll({ due: true })).resolves.toEqual({ synced: 1, failed: 1 });
+      // The failed one waits six hours like the other, rather than being asked again every tick.
+      vi.setSystemTime(start + SYNC_EVERY_MS + 11 * 60_000);
+      await expect(sc.syncAll({ due: true })).resolves.toEqual({ synced: 0, failed: 0 });
+      // Run now asks for every link.
+      await expect(sc.syncAll()).resolves.toEqual({ synced: 1, failed: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('Search Console: sitemaps', () => {
@@ -276,11 +357,31 @@ describe('Search Console: sitemaps', () => {
     await sc.link(site, 'https://example.com/', null);
     expect(await sc.sitemaps(site)).toEqual({ sitemaps: [], suggested: 'https://example.com/sitemap_index.xml' });
 
-    await expect(sc.submitSitemap(site, 'https://cdn.example.net/sitemap.xml')).rejects.toThrow(/site's own address/);
+    await expect(sc.submitSitemap(site, 'https://cdn.example.net/sitemap.xml')).rejects.toThrow(/has to be under https:\/\/example\.com\//);
     const after = await sc.submitSitemap(site, 'https://example.com/sitemap_index.xml');
     expect(after.sitemaps).toEqual([
       expect.objectContaining({ path: 'https://example.com/sitemap_index.xml', isPending: true, errors: 0, warnings: 0 }),
     ]);
+  });
+
+  it("follows robots.txt's redirects only on the site's own addresses, and keeps a URL-prefix property's sitemaps under it", async () => {
+    const { w, sc, google } = await connected();
+    google.properties.set('https://www.example.com/', { permission: 'siteOwner' });
+    google.properties.set('sc-domain:example.org', { permission: 'siteOwner' });
+    google.robotsRedirect.set('www.example.com', 'https://203.0.113.10/robots.txt');
+    google.robots.set('203.0.113.10', 'Sitemap: https://www.example.com/elsewhere.xml\n');
+    google.robotsRedirect.set('example.org', 'https://www.example.org/robots.txt');
+    google.robots.set('www.example.org', 'Sitemap: https://www.example.org/sitemap_index.xml\n');
+
+    const com = addSite(w, 'acme', ['example.com', 'www.example.com']);
+    await sc.link(com, 'https://www.example.com/', null);
+    expect((await sc.sitemaps(com)).suggested).toBe('https://www.example.com/wp-sitemap.xml');
+    expect(google.calls.some((c) => c.url.includes('203.0.113.10'))).toBe(false);
+    await expect(sc.submitSitemap(com, 'https://example.com/wp-sitemap.xml')).rejects.toThrow(/under https:\/\/www\.example\.com\//);
+
+    const org = addSite(w, 'globex', ['example.org', 'www.example.org']);
+    await sc.link(org, 'sc-domain:example.org', null);
+    expect((await sc.sitemaps(org)).suggested).toBe('https://www.example.org/sitemap_index.xml');
   });
 
   it("suggests WordPress's own sitemap when robots.txt names none", async () => {

@@ -29,9 +29,12 @@ const json = (status: number, body: unknown) =>
 const apiError = (status: number, message: string, statusText = 'INVALID_ARGUMENT') =>
   json(status, { error: { code: status, message, status: statusText } });
 
+/** Google's id of an account: the same for the same address here. */
+export const fakeSub = (email: string) => `sub-${email}`;
+
 function idToken(email: string): string {
   const part = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
-  return `${part({ alg: 'RS256' })}.${part({ email, email_verified: true })}.signature`;
+  return `${part({ alg: 'RS256' })}.${part({ sub: fakeSub(email), email, email_verified: true })}.signature`;
 }
 
 export class FakeGoogle {
@@ -41,6 +44,8 @@ export class FakeGoogle {
   refreshTokens = new Set<string>();
   accessTokens = new Set<string>();
   revoked: string[] = [];
+  /** Whose grant each token belongs to: revoking one token ends every token of that grant, as Google's does. */
+  private grantOf = new Map<string, string>();
   /** By siteUrl: `sc-domain:example.com` or `https://example.com/`. */
   properties = new Map<string, FakeProperty>();
   /** Daily rows by property, the `date` dimension's answer. */
@@ -57,6 +62,8 @@ export class FakeGoogle {
   /** Identifiers Google has verified: a property added for one of them is the account's own. */
   verified = new Set<string>();
   robots = new Map<string, string>();
+  /** A host whose robots.txt answers with a redirect to this address instead. */
+  robotsRedirect = new Map<string, string>();
   private seq = 0;
 
   /** A code the next callback can bring: a sign-in that allowed these scopes. */
@@ -81,7 +88,10 @@ export class FakeGoogle {
       if (u.pathname === '/revoke') {
         const token = form.get('token') ?? '';
         this.revoked.push(token);
-        this.refreshTokens.delete(token);
+        const grant = this.grantOf.get(token);
+        for (const set of [this.refreshTokens, this.accessTokens]) {
+          for (const t of [...set]) if (t === token || (grant !== undefined && this.grantOf.get(t) === grant)) set.delete(t);
+        }
         return new Response('', { status: 200 });
       }
       if (form.get('client_id') !== FAKE_CLIENT_ID || form.get('client_secret') !== FAKE_CLIENT_SECRET) {
@@ -95,6 +105,8 @@ export class FakeGoogle {
         const access = `access-${++this.seq}`;
         this.refreshTokens.add(refresh);
         this.accessTokens.add(access);
+        this.grantOf.set(refresh, grant.email);
+        this.grantOf.set(access, grant.email);
         return json(200, {
           access_token: access,
           expires_in: 3599,
@@ -106,11 +118,14 @@ export class FakeGoogle {
         });
       }
       if (form.get('grant_type') === 'refresh_token') {
-        if (!this.refreshTokens.has(form.get('refresh_token') ?? '')) {
+        const refresh = form.get('refresh_token') ?? '';
+        if (!this.refreshTokens.has(refresh)) {
           return json(400, { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' });
         }
         const access = `access-${++this.seq}`;
         this.accessTokens.add(access);
+        const grant = this.grantOf.get(refresh);
+        if (grant !== undefined) this.grantOf.set(access, grant);
         return json(200, { access_token: access, expires_in: 3599, token_type: 'Bearer' });
       }
       return json(400, { error: 'unsupported_grant_type' });
@@ -124,6 +139,8 @@ export class FakeGoogle {
 
     // A site's robots.txt.
     if (u.pathname === '/robots.txt') {
+      const to = this.robotsRedirect.get(u.hostname);
+      if (to) return new Response('moved', { status: 301, headers: { location: to } });
       const text = this.robots.get(u.hostname);
       return text === undefined ? new Response('not found', { status: 404 }) : new Response(text, { status: 200 });
     }

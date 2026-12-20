@@ -93,7 +93,11 @@ function LinkCard({ slug, view }: { slug: string; view: SiteSearchConsoleDto }) 
                   <td className="py-2 pr-3 text-xs text-neutral-600">{PERMISSION[m.permission]}</td>
                   <td className="py-2 text-right">
                     {m.permission === 'unverified' ? (
-                      <span className="text-xs text-neutral-500">Verify it with Add below</span>
+                      <span className="text-xs text-neutral-500">
+                        {m.property === view.add.dns.property || m.property === view.add.file.property
+                          ? 'Verify it with Add below'
+                          : 'Verify it in Search Console'}
+                      </span>
                     ) : (
                       <Button small variant="secondary" disabled={link.isPending} onClick={() => link.mutate(m.property)}>
                         Link

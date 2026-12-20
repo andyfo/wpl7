@@ -16,8 +16,11 @@ export const siteSearchConsoleAddPayload = z.object({
   by: z.string().nullable().optional(),
 });
 
-/** Google looks for a new TXT record for about two minutes: DNS takes a moment to answer with it. */
-const DNS_ATTEMPTS = 7;
+/**
+ * Google is asked for about six minutes about a new TXT record: its resolvers may hold the domain's
+ * TXT records from before, an SPF lookup's say, for five minutes on Cloudflare's automatic TTL.
+ */
+const DNS_ATTEMPTS = 19;
 const FILE_ATTEMPTS = 3;
 
 const unquote = (s: string) => s.replace(/^"|"$/g, '');

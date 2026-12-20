@@ -84,7 +84,7 @@ must have [gone live](/docs/reference/glossary/#go-live) first. Choose one of tw
 The record needs a [Cloudflare token](/docs/integrations/cloudflare/) that reaches the domain. The
 file needs the site running, and a [site hosted elsewhere](/docs/sites/external/) connected. Both
 stay afterwards, because Google checks them again from time to time. Google may not see a new
-record at once, so the job checks again for about two minutes.
+record at once, so the job checks again for about six minutes.
 
 ## Read the numbers
 
@@ -103,6 +103,7 @@ months at most.
 
 **Sitemaps** lists the sitemaps Google has for the property, with their errors. **Submit sitemap**
 sends one. It comes filled in from the site's `robots.txt`, or with `/wp-sitemap.xml` on WordPress.
+A URL prefix property takes only sitemaps under its own address.
 
 **Unlink** deletes the numbers kept for the site. The property stays in Search Console, and so does
 its DNS record or file.
@@ -116,6 +117,8 @@ its DNS record or file.
 - A [container app](/docs/reference/glossary/#container-app) can be added by DNS only, as it has no
   web root.
 - A site is linked to one property.
+- A site linked to its own domain property counts the domain's subdomains too, as Search Console
+  does.
 - Nothing older than 16 months before the link is fetched. Google no longer has it.
 
 ## Related

@@ -43,7 +43,8 @@ export function registerSearchConsoleRoutes(app: FastifyInstance, deps: AppDeps)
    * Where Google sends the browser back. Open: the session cookie is SameSite=Strict, so it does not
    * come along on a redirect from Google; the state, made by a Connect, is what ties the two together.
    */
-  r.get('/api/search-console/callback', { schema: { querystring: searchConsoleCallbackQuery } }, async (req, reply) => {
+  // Not logged: Google's address carries the sign-in code.
+  r.get('/api/search-console/callback', { schema: { querystring: searchConsoleCallbackQuery }, logLevel: 'silent' }, async (req, reply) => {
     const result = await sc.finishConnect(req.query);
     return reply.redirect(`${SETTINGS_PATH}&google=${result}`);
   });

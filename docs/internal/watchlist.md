@@ -1060,8 +1060,9 @@ for a reason; remove one once there is nothing left to watch.
   - [Limits](https://developers.google.com/webmaster-tools/limits): 1,200 Search Analytics queries
     a minute per site and per user.
 - **What we rely on:** `panel/src/services/searchConsole.ts` fetches a linked site's days with
-  `dimensions: ['date']` and `dataState: 'all'`. It fetches again from `first_incomplete_date`, and
-  from 3 days before the newest day it has. Top searches and pages come live, 10 rows each.
+  `dimensions: ['date']` and `dataState: 'all'`. It fetches again from 3 days before
+  `first_incomplete_date` or the last fetch's day, whichever is earlier, and keeps the days before
+  that whatever Google answers later. Top searches and pages come live, 10 rows each.
   `propertyKind` and `matchRank` read `sc-domain:` and URL-prefix names, and skip any other kind.
   Add asks `getToken`, places the record or file, calls `insert` again while Google answers 400,
   then `sites.add`. `test/googleFake.ts` answers as Google does, and every test runs against it.
@@ -1090,14 +1091,16 @@ for a reason; remove one once there is nothing left to watch.
     `access_type=offline` with `prompt=consent` returns a `refresh_token`.
     `refresh_token_expires_in` comes only with time-limited access. `scope` lists what was
     granted, which granular consent can leave short. `invalid_grant` means revoked or expired.
-    Redirect URIs must be HTTPS, localhost aside, and not an IP address.
+    Redirect URIs must be HTTPS, localhost aside, and not an IP address. Revoking a token "removes
+    all OAuth 2.0 scopes previously granted to a project", ending every token of that grant.
   - Neither `webmasters` nor `siteverification.verify_only` is on Google's restricted list.
 - **What we rely on:** **Settings → Search Console** says to make a Personal mode client of the type
   Web application (`SearchConsoleTab.tsx`, and the docs page's steps). `SearchConsoleService` asks
   for `openid email webmasters siteverification.verify_only`, offline, with `prompt=consent`. It
   refuses a connection without `webmasters`, and turns Add off without `verify_only`. It reads the
-  email from the `id_token`, disconnects on `invalid_grant`, and shows `refresh_token_expires_in`
-  as the day Google ends the access.
+  email and `sub` from the `id_token`, disconnects on `invalid_grant`, and shows
+  `refresh_token_expires_in` as the day Google ends the access. Connecting the same account again
+  revokes nothing, since that would end the new token too; another account's old token is revoked.
 - **The problem:** the setup steps describe Google's screens, which change. If Personal mode got a
   token lifetime, or went away, every linked site's numbers would stop until someone connects again.
   Settings shows that as a problem, and the sites' tabs as "Not updating".
