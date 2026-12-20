@@ -942,7 +942,7 @@ function VisitorsTab({ slug }: { slug: string }) {
         )}
       </Card>
 
-      <NotCountedCard items={exclusions.data} onAdd={() => setExcluding('')} />
+      <NotCountedCard items={exclusions.data} error={exclusions.error} onAdd={() => setExcluding('')} />
 
       <p className="text-xs text-neutral-500">
         Visitors are counted from a one-way hash of address and browser, under a key discarded every night. Addresses

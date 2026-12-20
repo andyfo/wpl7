@@ -776,7 +776,9 @@ export class TrafficService {
 
   /**
    * Whether a request is one the statistics leave out. Read once per batch, so an entry added or
-   * removed applies from the next minute's read on.
+   * removed applies from the next minute's read on - to every request that read holds, including
+   * a backlog from before the entry was added. Rare (the panel was down), and only ever the listed
+   * address's own requests, so a timestamp per entry is not worth keeping.
    */
   private excludedMatcher(): (siteId: number, clientIp: string) => boolean {
     const rows = this.db.select({ address: trafficExclusions.address, siteId: trafficExclusions.siteId }).from(trafficExclusions).all();

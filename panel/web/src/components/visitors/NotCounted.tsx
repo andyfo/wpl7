@@ -74,7 +74,7 @@ export function DontCountDialog({ address: initial, siteSlug, onClose }: { addre
 }
 
 /** The addresses this site's statistics leave out - its own and those for all sites - each with a way back. */
-export function NotCountedCard({ items, onAdd }: { items: TrafficExclusionDto[] | undefined; onAdd: () => void }) {
+export function NotCountedCard({ items, error, onAdd }: { items: TrafficExclusionDto[] | undefined; error: unknown; onAdd: () => void }) {
   const remove = useRemoveTrafficExclusion();
   return (
     <Card
@@ -86,7 +86,7 @@ export function NotCountedCard({ items, onAdd }: { items: TrafficExclusionDto[] 
       }
     >
       {!items ? (
-        <Spinner />
+        error ? <ErrorNote error={error} /> : <Spinner />
       ) : items.length === 0 ? (
         <EmptyState>Every address is counted.</EmptyState>
       ) : (

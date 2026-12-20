@@ -1,5 +1,5 @@
 -- Addresses and ranges the visitor statistics leave out, on one site (site_id) or on every site
--- (NULL). The ingest skips their requests from when a row is added until it is removed.
+-- (NULL). Every read of the access log skips their requests while the row exists.
 CREATE TABLE `traffic_exclusions` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`address` text NOT NULL,

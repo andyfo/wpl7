@@ -788,10 +788,12 @@ export const siteTrafficReferrers = sqliteTable(
 
 /**
  * Addresses and ranges the visitor statistics leave out: the operator's own office, a monitor
- * that looks like a browser. The ingest skips their requests before counting anything, so they
- * are not in the counts, the lists or Busiest addresses - from when the row is added until it is
- * removed. Nothing is subtracted or filled in afterwards: the rollups cannot tell one address's
- * share apart. Statistics only: Security still sees every request.
+ * that looks like a browser. Every read of the access log while the row exists skips their
+ * requests before counting anything, so they are not in the counts, the lists or Busiest
+ * addresses. The read goes by the row as it stands, not by when a request was made: a backlog
+ * read after the panel was down follows the list of the moment. Nothing is subtracted or filled in
+ * afterwards: the rollups cannot tell one address's share apart. Statistics only: Security still
+ * sees every request.
  */
 export const trafficExclusions = sqliteTable(
   'traffic_exclusions',

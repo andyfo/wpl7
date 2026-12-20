@@ -1694,8 +1694,8 @@ export interface SiteTrafficDto {
 }
 
 /**
- * An address or range the visitor statistics leave out (services/traffic.ts): its requests are
- * not counted from `createdAt` until the entry is removed.
+ * An address or range the visitor statistics leave out (services/traffic.ts): every read of the
+ * access log while the entry exists, one a minute, skips its requests.
  */
 export interface TrafficExclusionDto {
   id: number;
