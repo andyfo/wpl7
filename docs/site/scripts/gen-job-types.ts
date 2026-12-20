@@ -38,8 +38,78 @@ const SOURCES = FROM.filter((f) => f.startsWith('panel/'));
 interface SourceFile {
   rel: string;
   text: string;
+  /**
+   * `text` with its comments and the words of its strings blanked out: what a name is looked for
+   * in, so that the word "deploy" in a comment or a message is not a call of `deploy()`.
+   */
+  code: string;
   /** Character ranges of import statements, where a name is not a use. */
   imports: [number, number][];
+}
+
+/**
+ * `text` with comments, quoted strings and the text of templates turned into spaces, and the code
+ * inside a template's `${…}` kept. The same length, and the same lines, as `text`.
+ */
+function codeOnly(text: string): string {
+  const out = text.split('');
+  const blank = (from: number, to: number) => {
+    for (let k = from; k < Math.min(to, text.length); k++) if (out[k] !== '\n') out[k] = ' ';
+  };
+  /** Code from `start`; in a template's `${…}`, up to and past the `}` that closes it. */
+  const code = (start: number, inTemplate: boolean): number => {
+    let depth = 0;
+    for (let i = start; i < text.length; i++) {
+      const c = text[i]!;
+      const next = text[i + 1];
+      if (c === '/' && next === '/') {
+        const end = text.indexOf('\n', i);
+        const stop = end === -1 ? text.length : end;
+        blank(i, stop);
+        i = stop - 1;
+      } else if (c === '/' && next === '*') {
+        const end = text.indexOf('*/', i + 2);
+        const stop = end === -1 ? text.length : end + 2;
+        blank(i, stop);
+        i = stop - 1;
+      } else if (c === "'" || c === '"') {
+        // A quoted string ends at its quote, or at the end of the line it should not run past.
+        let j = i + 1;
+        while (j < text.length && text[j] !== c && text[j] !== '\n') j += text[j] === '\\' ? 2 : 1;
+        blank(i, j + 1);
+        i = j;
+      } else if (c === '`') {
+        i = template(i + 1) - 1;
+      } else if (c === '{') {
+        depth++;
+      } else if (c === '}') {
+        if (inTemplate && depth === 0) return i + 1;
+        depth--;
+      }
+    }
+    return text.length;
+  };
+  /** A template's text from `start`, just past its backtick; returns the index past the closing one. */
+  const template = (start: number): number => {
+    let i = start;
+    while (i < text.length) {
+      const c = text[i]!;
+      if (c === '\\') {
+        blank(i, i + 2);
+        i += 2;
+      } else if (c === '`') {
+        return i + 1;
+      } else if (c === '$' && text[i + 1] === '{') {
+        i = code(i + 2, true);
+      } else {
+        blank(i, i + 1);
+        i++;
+      }
+    }
+    return text.length;
+  };
+  code(0, false);
+  return out.join('');
 }
 
 function loadSources(): SourceFile[] {
@@ -53,7 +123,7 @@ function loadSources(): SourceFile[] {
       } else if (/\.ts$/.test(entry.name) && !/\.test\.ts$/.test(entry.name)) {
         const text = fs.readFileSync(abs, 'utf8');
         const imports = [...text.matchAll(/^import[\s\S]*?from\s+['"][^'"]+['"];?/gm)].map((m) => [m.index, m.index + m[0].length] as [number, number]);
-        out.push({ rel: toPosix(path.relative(REPO_ROOT, abs)), text, imports });
+        out.push({ rel: toPosix(path.relative(REPO_ROOT, abs)), text, code: codeOnly(text), imports });
       }
     }
   };
@@ -272,6 +342,30 @@ function scheduleStarter(file: SourceFile, at: number, depth = 0): Starter[] {
   return out;
 }
 
+/**
+ * What `file` calls `name`, a top-level function or const of `definer`: the name itself in
+ * `definer`, the name it is imported under elsewhere, or null when `file` does not import it.
+ */
+function localName(file: SourceFile, definer: SourceFile, name: string): string | null {
+  if (file === definer) return name;
+  const isDefiner = (spec: string) => {
+    const target = toPosix(path.join(path.dirname(file.rel), spec)).replace(/\.js$/, '');
+    return [`${target}.ts`, `${target}/index.ts`].includes(definer.rel);
+  };
+  for (const [a, b] of file.imports) {
+    const statement = file.text.slice(a, b);
+    const spec = /from\s+['"](\.[^'"]*)['"]/.exec(statement)?.[1];
+    if (!spec || !isDefiner(spec)) continue;
+    for (const part of (/\{([^}]*)\}/.exec(statement)?.[1] ?? '').split(',')) {
+      const m = /^\s*(?:type\s+)?([\w$]+)(?:\s+as\s+([\w$]+))?\s*$/.exec(part);
+      if (m && m[1] === name) return m[2] ?? name;
+    }
+  }
+  // `(await import('./x.js')).name(…)`: the module is loaded where it is needed, and named there.
+  for (const m of file.text.matchAll(/\bimport\(\s*['"](\.[^'"]*)['"]\s*\)/g)) if (isDefiner(m[1]!)) return name;
+  return null;
+}
+
 function startersAt(
   files: SourceFile[],
   handlers: Map<string, string>,
@@ -297,7 +391,7 @@ function startersAt(
   seen.add(key);
   const uses: { file: SourceFile; at: number }[] = [];
   const add = (f: SourceFile, re: RegExp) => {
-    for (const m of f.text.matchAll(re)) {
+    for (const m of f.code.matchAll(re)) {
       if (f.imports.some(([a, b]) => m.index >= a && m.index < b)) continue;
       if (f === file && !method && new RegExp(`(?:function|const)\\s+${name}\\b`).test(f.text.slice(Math.max(0, m.index - 20), m.index + name.length + 1))) continue;
       uses.push({ file: f, at: m.index });
@@ -310,7 +404,12 @@ function startersAt(
     if (uses.length === 0 && method.length >= 10) for (const f of files) if (f !== file) add(f, new RegExp(`\\.${method}\\(`, 'g'));
     add(file, new RegExp(`this\\.${method}\\(`, 'g'));
   } else {
-    for (const f of files) add(f, new RegExp(`\\b${name}\\b`, 'g'));
+    // A function or const is reached from its own file, and from files that import it from there:
+    // two files may each have their own `actorOf`, and one's callers are not the other's.
+    for (const f of files) {
+      const local = localName(f, file, name);
+      if (local) add(f, new RegExp(`\\b${local}\\b`, 'g'));
+    }
   }
   // A use that leads nowhere further is the panel acting on its own: at boot, after an update.
   return uses.flatMap((u) => {
