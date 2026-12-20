@@ -34,7 +34,7 @@ import {
   useTabParam,
 } from '../components/ui';
 import { BarChart } from '../components/BarChart';
-import { DontCountDialog, NotCountedCard, exclusionFor } from '../components/sites/NotCounted';
+import { DontCountDialog, NotCountedCard, exclusionFor } from '../components/visitors/NotCounted';
 import { CidrSet } from '../../../shared/cidr';
 import {
   BackupActions,
@@ -946,8 +946,8 @@ function VisitorsTab({ slug }: { slug: string }) {
 
       <p className="text-xs text-neutral-500">
         Visitors are counted from a one-way hash of address and browser, under a key discarded every night. Addresses
-        themselves are kept only as Settings → Monitoring → Visitor statistics says - a blocked address for as long as it is
-        blocked, and 30 days after, and one that is not counted until it is counted again.
+        themselves are kept only as Settings → Monitoring → Visitor statistics says - and a blocked address for as long as it is
+        blocked, and 30 days after. One on Not counted stays until it is counted again.
       </p>
       {blocking && <BlockDialog address={blocking} siteSlug={slug} onClose={() => setBlocking(null)} />}
       {excluding !== null && <DontCountDialog address={excluding || undefined} siteSlug={slug} onClose={() => setExcluding(null)} />}

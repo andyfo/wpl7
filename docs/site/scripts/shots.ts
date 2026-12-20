@@ -368,6 +368,13 @@ export const SHOTS: Shot[] = [
     theme: 'both',
     prepare: steps(tab('Visitors'), button('7 days')),
   },
+  {
+    name: 'site-visitors-not-counted',
+    what: 'A site’s Visitors tab: Busiest addresses with Don’t count, and the addresses not counted',
+    path: '/sites/pixel-press',
+    theme: 'light',
+    prepare: steps(tab('Visitors'), button('7 days'), scrollTo('Busiest addresses')),
+  },
   { name: 'site-backups', what: 'A site’s Backups tab', path: '/sites/northwind-bakery', theme: 'light', prepare: tab('Backups') },
   {
     name: 'site-backup-settings',
