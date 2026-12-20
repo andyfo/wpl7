@@ -170,7 +170,10 @@ const SITE_QUERY_REVIEW: Record<string, Record<string, Verdict>> = {
     ownBackupSettings: both('reads names and backup settings, which sites of either kind have'),
     ownBackupBeforeUpdates: NAMES,
   },
-  'services/traffic.ts': { apply: both("slugs from Traefik's log, which only hosted sites are in") },
+  'services/traffic.ts': {
+    apply: both("slugs from Traefik's log, which only hosted sites are in"),
+    exclusionRows: NAMES,
+  },
   'services/wildcardSites.ts': { sweepWildcardSites: hosted('hostedSites()') },
   'services/wpBulk.ts': { createBatch: both('bulk runs reach both kinds') },
   'services/siteCron.ts': { tick: hosted('hostedSites()'), runningOn: both('by its cron lines, which only a PHP site has, and PHP sites are hosted') },
@@ -335,7 +338,7 @@ const SITE_APP_REVIEW: Record<string, Record<string, AppVerdict>> = {
     ownBackupSettings: apps('reads names and backup settings, which every app has'),
     ownBackupBeforeUpdates: APP_NAMES,
   },
-  'services/traffic.ts': { apply: apps('a PHP site has visitor statistics too') },
+  'services/traffic.ts': { apply: apps('a PHP site has visitor statistics too'), exclusionRows: APP_NAMES },
   'services/wildcardSites.ts': { sweepWildcardSites: ANY_SITE },
   'services/wpBulk.ts': { createBatch: wordpress('isPhpSite(') },
   'services/siteCron.ts': {
@@ -587,6 +590,7 @@ const SITE_IMAGE_REVIEW: Record<string, Record<string, ImageVerdict>> = {
   },
   'services/traffic.ts': {
     apply: images('an app has visitor statistics too'),
+    exclusionRows: images('reads names and ids only'),
   },
   'services/wildcardSites.ts': {
     sweepWildcardSites: images('rebuilds only containers labelled wpl7.role=wordpress, by their router labels, and an app\'s container has neither'),
