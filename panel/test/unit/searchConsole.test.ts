@@ -4,17 +4,20 @@
  */
 import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
-import { siteSearchConsole, siteSearchDaily, sites, type SiteRow } from '../../src/db/schema.js';
+import { siteConnections, siteSearchConsole, siteSearchDaily, sites, type SiteRow } from '../../src/db/schema.js';
 import {
   SCOPE_SEARCH_CONSOLE,
   SCOPE_VERIFY,
   SYNC_EVERY_MS,
   addMonths,
+  guardedGet,
+  hostsOf,
   matchRank,
   narrowTo,
   pacificDay,
   periodStart,
 } from '../../src/services/searchConsole.js';
+import { externalWorld, siteRow } from '../connectWorld.js';
 import { FAKE_CLIENT_ID, FAKE_CLIENT_SECRET, FakeGoogle, type FakeRow } from '../googleFake.js';
 import { makeWorld, type TestWorld } from '../helpers.js';
 
@@ -23,6 +26,7 @@ const ALL_SCOPES = ['openid', 'email', SCOPE_SEARCH_CONSOLE, SCOPE_VERIFY];
 async function world(env: Record<string, string> = {}) {
   const google = new FakeGoogle();
   const w = await makeWorld({ googleFetch: google.fetch, env: { TLS_MODE: 'letsencrypt', ...env } });
+  w.core.searchConsole.pageGet = google.pageGet;
   return { w, google, sc: w.core.searchConsole };
 }
 
@@ -189,6 +193,29 @@ describe('Search Console: connecting a Google account', () => {
     expect([...google.refreshTokens].filter((t) => owners.includes(t))).toEqual([]);
     expect(sc.status().account?.email).toBe('other@example.com');
   });
+
+  it('keeps nothing Google answers for an account that is no longer the connected one', async () => {
+    const { sc, google } = await connected();
+    google.properties.set('sc-domain:example.com', { permission: 'siteOwner' });
+    let release = () => undefined as void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    google.hold = (url) => (url.endsWith('/webmasters/v3/sites') ? held : Promise.resolve());
+    const late = sc.properties(true);
+    await vi.waitFor(() => expect(google.calls.some((c) => c.url.endsWith('/webmasters/v3/sites'))).toBe(true));
+    // Another account connects while the answer is on its way; it has no properties.
+    const state = new URL(sc.startConnect('admin')).searchParams.get('state')!;
+    expect(await sc.finishConnect({ state, code: google.issueCode(ALL_SCOPES, 'other@example.com') })).toBe('connected');
+    google.properties.clear();
+    release();
+    // Whoever asked gets the answer; nobody after them does.
+    expect(await late).toHaveLength(1);
+    google.hold = null;
+    expect(await sc.properties()).toEqual([]);
+    await sc.disconnect();
+    await expect(sc.properties()).rejects.toThrow(/No Google account is connected/);
+  });
 });
 
 describe('Search Console: which properties cover a site', () => {
@@ -205,6 +232,39 @@ describe('Search Console: which properties cover a site', () => {
     expect(narrowTo('sc-domain:example.com', ['www.example.com', 'example.com'])).toBeNull();
     expect(narrowTo('sc-domain:example.com', ['shop.example.com'])).toEqual(['shop.example.com']);
     expect(narrowTo('https://example.com/', ['shop.example.com'])).toBeNull();
+    // A former domain's property covers none of the site's names: narrowed, it would count nothing.
+    expect(narrowTo('sc-domain:example.org', ['example.com', 'www.example.com'])).toBeNull();
+  });
+
+  it("puts a container app's dev hostname last, so Add makes the property of its own domain", async () => {
+    const { w, sc } = await connected();
+    const app = addSite(w, 'board', ['board.dev.example.net', 'board.example.com'], { app: 'container', devHostname: 'board.dev.example.net' });
+    expect(hostsOf(app)).toEqual(['board.example.com', 'board.dev.example.net']);
+    expect((await sc.addOptions(app)).dns.property).toBe('sc-domain:board.example.com');
+    // A site that has only its dev hostname keeps it.
+    expect(hostsOf({ domains: '["board.dev.example.net"]', devHostname: 'board.dev.example.net' })).toEqual(['board.dev.example.net']);
+  });
+
+  it('adds a site hosted elsewhere at the address WPL7 Connect found, and by file only where WordPress serves it', async () => {
+    const t = await connected();
+    const { fake, site } = await externalWorld({ world: t.w });
+    const home = (url: string, siteurl = url) =>
+      t.w.db
+        .update(siteConnections)
+        .set({ homeUrl: url, report: JSON.stringify({ ...fake.report(), home: url, siteurl }) })
+        .where(eq(siteConnections.siteId, site.id))
+        .run();
+
+    home('http://shop.example.org/blog');
+    expect((await t.sc.addOptions(siteRow(t.w))).file).toEqual({ property: 'http://shop.example.org/blog/', problem: null });
+    expect(t.sc.addTarget(siteRow(t.w), 'file')).toMatchObject({ identifier: 'http://shop.example.org/blog/', method: 'FILE' });
+
+    // WordPress in a folder of its own: the file would land in that folder, not at the home.
+    home('https://shop.example.org', 'https://shop.example.org/wp');
+    expect((await t.sc.addOptions(siteRow(t.w))).file).toEqual({
+      property: 'https://shop.example.org/',
+      problem: "The file has to be at https://shop.example.org/, outside WordPress's folder.",
+    });
   });
 
   it("lists the account's matching properties, closest first, and leaves platform properties out", async () => {
@@ -266,6 +326,11 @@ describe('Search Console: the numbers', () => {
     // The next fetch starts a few days before the first day Google may still change.
     await sc.sync(site.id);
     expect(google.bodiesOf('searchAnalytics/query').at(-1)!.startDate).toBe(d(5));
+    // The reference page's spelling of it counts too.
+    google.metadataSpelling = 'snake';
+    google.firstIncompleteDate = d(1);
+    await sc.sync(site.id);
+    expect(sc.linkRow(site.id)!.incompleteFrom).toBe(d(1));
 
     expect(sc.unlink(site.id)).toBe(true);
     expect(w.db.select().from(siteSearchDaily).all()).toEqual([]);
@@ -280,6 +345,26 @@ describe('Search Console: the numbers', () => {
     expect(google.bodiesOf('searchAnalytics/query')[0]!.dimensionFilterGroups).toEqual([
       { groupType: 'and', filters: [{ dimension: 'page', operator: 'includingRegex', expression: '^https?://(shop\\.example\\.com)(:[0-9]+)?(/|$)' }] },
     ]);
+  });
+
+  it("counts a former domain's property whole", async () => {
+    const { w, sc, google } = await connected();
+    google.properties.set('sc-domain:example.org', { permission: 'siteOwner' });
+    google.daily.set('sc-domain:example.org', [row(daysAgo(30), 7, 70, 5)]);
+    const site = addSite(w, 'acme', ['example.com']);
+    expect((await sc.link(site, 'sc-domain:example.org', null)).onlyHosts).toBeNull();
+    expect(google.bodiesOf('searchAnalytics/query')[0]).not.toHaveProperty('dimensionFilterGroups');
+    expect((await sc.report(site, '3m')).totals.clicks).toBe(7);
+  });
+
+  it('lets one of two links at once win, and refuses the other', async () => {
+    const { w, sc, google } = await connected();
+    google.properties.set('sc-domain:example.com', { permission: 'siteOwner' });
+    google.properties.set('https://example.com/', { permission: 'siteOwner' });
+    const site = addSite(w, 'acme', ['example.com']);
+    const [first, second] = await Promise.allSettled([sc.link(site, 'sc-domain:example.com', null), sc.link(site, 'https://example.com/', null)]);
+    expect(first).toMatchObject({ status: 'fulfilled', value: { property: 'sc-domain:example.com' } });
+    expect(second).toMatchObject({ status: 'rejected', reason: { statusCode: 409, message: '"acme" is already linked to sc-domain:example.com. Unlink it first.' } });
   });
 
   it('refuses a property the account does not have, or has not verified, and a second link', async () => {
@@ -318,6 +403,27 @@ describe('Search Console: the numbers', () => {
     await sc.sync(site.id);
     expect(google.bodiesOf('searchAnalytics/query').at(-1)!.startDate).toBe(daysAgo(3));
     expect(w.db.select().from(siteSearchDaily).all()).toHaveLength(1);
+  });
+
+  it('keeps the history of a link that was not fetched for longer than Google keeps numbers', async () => {
+    const { w, sc, google } = await connected();
+    google.properties.set('sc-domain:example.com', { permission: 'siteOwner' });
+    google.daily.set('sc-domain:example.com', [row(daysAgo(20), 3, 30, 4), row(daysAgo(2), 6, 60, 4)]);
+    const site = addSite(w, 'acme', ['example.com']);
+    await sc.link(site, 'sc-domain:example.com', null);
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // 550 days on, Google has only the new days: the old ones stay as they were fetched, the
+      // last few before that fetch too, which a fetch otherwise asks Google for again.
+      vi.setSystemTime(start + 550 * 86_400_000);
+      google.daily.set('sc-domain:example.com', [row(daysAgo(2), 1, 10, 2)]);
+      await sc.sync(site.id);
+      expect(w.db.select().from(siteSearchDaily).all().map((r) => r.clicks).sort()).toEqual([1, 3, 6]);
+      expect((await sc.report(site, 'all')).totals.clicks).toBe(10);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('fetches each link every six hours from a tick that runs more often, a failing one too', async () => {
@@ -382,6 +488,27 @@ describe('Search Console: sitemaps', () => {
     const org = addSite(w, 'globex', ['example.org', 'www.example.org']);
     await sc.link(org, 'sc-domain:example.org', null);
     expect((await sc.sitemaps(org)).suggested).toBe('https://www.example.org/sitemap_index.xml');
+  });
+
+  it('reads robots.txt only at public addresses, on port 80 or 443', async () => {
+    const { w, sc, google } = await connected();
+    google.properties.set('sc-domain:example.com', { permission: 'siteOwner' });
+    google.properties.set('sc-domain:example.org', { permission: 'siteOwner' });
+    // The site's own name, pointed at the panel's network.
+    google.addresses.set('example.com', '10.0.0.5');
+    google.robots.set('example.com', 'Sitemap: https://example.com/inside.xml\n');
+    const com = addSite(w, 'acme', ['example.com']);
+    await sc.link(com, 'sc-domain:example.com', null);
+    expect((await sc.sitemaps(com)).suggested).toBe('https://example.com/wp-sitemap.xml');
+
+    // A redirect to another port of the site's own name.
+    google.robotsRedirect.set('example.org', 'https://example.org:8443/robots.txt');
+    const org = addSite(w, 'globex', ['example.org']);
+    await sc.link(org, 'sc-domain:example.org', null);
+    expect((await sc.sitemaps(org)).suggested).toBe('https://example.org/wp-sitemap.xml');
+    expect(google.calls.filter((c) => c.url.endsWith('robots.txt')).map((c) => c.url)).toEqual(['https://example.org/robots.txt']);
+
+    await expect(guardedGet()('http://127.0.0.1/robots.txt')).rejects.toThrow(/private or reserved/);
   });
 
   it("suggests WordPress's own sitemap when robots.txt names none", async () => {

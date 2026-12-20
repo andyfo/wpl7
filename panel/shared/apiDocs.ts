@@ -455,7 +455,7 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
         method: 'POST',
         path: '/api/sites/:slug/search-console/add',
         summary: 'Add the site to Search Console, verify it there and link it',
-        input: "{method: 'dns' (a Domain property, by a TXT record in Cloudflare) | 'file' (a URL-prefix one, by a file on the site)}",
+        input: "{method: 'dns' (a Domain property, by a TXT record in Cloudflare; needs Full) | 'file' (a URL-prefix one, by a file on the site)}",
         returns: '202 {job} (site.searchConsoleAdd); 409 with the reason when that way cannot be used',
         job: true,
         level: 'manage',

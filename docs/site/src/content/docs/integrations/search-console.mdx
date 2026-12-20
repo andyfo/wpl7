@@ -69,7 +69,8 @@ site, best first, each with **Link**. **Link another property** offers the rest.
 
 A property that is **Not verified** gives no numbers, so add the site instead. A domain property of
 a parent domain, such as `sc-domain:example.com` for `shop.example.com`, covers other sites too.
-The site then counts only its own pages, and the tab names the addresses it counts.
+The site then counts only its own pages, and the tab names the addresses it counts. A property that
+covers none of the site's addresses, such as an old domain's, counts all its pages.
 
 ## Add a site to Search Console
 
@@ -85,6 +86,10 @@ The record needs a [Cloudflare token](/docs/integrations/cloudflare/) that reach
 file needs the site running, and a [site hosted elsewhere](/docs/sites/external/) connected. Both
 stay afterwards, because Google checks them again from time to time. Google may not see a new
 record at once, so the job checks again for about six minutes.
+
+A site hosted elsewhere is added at the address WPL7 Connect found, such as
+`https://northwindbakery.example/blog/`. Adding it by file needs WordPress at that address, not in a
+folder of its own.
 
 ## Read the numbers
 
@@ -115,7 +120,8 @@ its DNS record or file.
 - Adding by DNS works with Cloudflare only. With another DNS host, add the domain in Search Console
   yourself, and link it.
 - A [container app](/docs/reference/glossary/#container-app) can be added by DNS only, as it has no
-  web root.
+  web root. It is added on its first own domain, not its dev hostname.
+- An API key needs Full access to add a site by DNS record, and Manage access to add it by file.
 - A site is linked to one property.
 - A site linked to its own domain property counts the domain's subdomains too, as Search Console
   does.

@@ -261,7 +261,7 @@ async function main(): Promise<void> {
   core.siteCron = new SiteCronService(core);
   core.apps = new AppsService(core);
   core.phpUpdates = new PhpUpdatesService(core);
-  core.searchConsole = new SearchConsoleService(db, config, settings, dns, log);
+  core.searchConsole = new SearchConsoleService(db, config, settings, dns, core.connections, log);
   // The hourly check of each external site and every uptime probe are what the alerts hear from.
   core.connections.attachEvents({ checked: (site, conn) => core.alerts.connectorChecked(site, conn) });
   core.monitor.attachExternal(core.connections, {

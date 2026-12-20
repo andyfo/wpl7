@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 
 export interface BarDatum {
   /** Bucket start, used for the tooltip label and the sparse axis ticks. */
@@ -30,18 +30,31 @@ export function BarChart({
   emptyLabel?: string;
 }) {
   const [hover, setHover] = useState<number | null>(null);
-  if (data.length === 0) return <span className="text-xs text-neutral-400">{emptyLabel}</span>;
+  const plot = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState<number | null>(null);
+  const hasData = data.length > 0;
+  useLayoutEffect(() => {
+    const el = plot.current;
+    if (!el) return;
+    setWidth(el.clientWidth);
+    const observer = new ResizeObserver(() => setWidth(el.clientWidth));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasData]);
+  if (!hasData) return <span className="text-xs text-neutral-400">{emptyLabel}</span>;
 
   const max = Math.max(...data.map((d) => d.value), 1);
   const peak = data.reduce((a, b) => (b.value > a.value ? b : a));
   const active = hover !== null ? data[hover] : null;
   // Percentage widths rather than a fixed viewBox: the card is fluid, and the 2px gap the
-  // mark spec asks for between adjacent bars has to stay 2px at every width.
+  // mark spec asks for between adjacent bars has to stay 2px at every width. Where that would
+  // leave a bar less than 2px (a year of days in a narrow card), the bars touch instead.
   const slot = 100 / data.length;
+  const gap = width === null || width / data.length >= 4 ? 1 : 0;
 
   return (
     <div className="w-full">
-      <div className="relative flex items-end gap-0" style={{ height }} onMouseLeave={() => setHover(null)}>
+      <div ref={plot} className="relative flex items-end gap-0" style={{ height }} onMouseLeave={() => setHover(null)}>
         {data.map((d, i) => {
           // A zero bucket still gets a hairline: "nobody came" and "no bar drawn at all"
           // are different statements and the chart should not make them look identical.
@@ -49,13 +62,13 @@ export function BarChart({
           return (
             <div
               key={d.ts}
-              className="group relative flex h-full cursor-default items-end justify-center"
+              className="group relative flex h-full min-w-0 cursor-default items-end justify-center"
               style={{ width: `${slot}%` }}
               onMouseEnter={() => setHover(i)}
             >
               <div
-                className={`w-full rounded-t ${d.value === 0 ? 'bg-neutral-200' : hover === i ? 'bg-sky-700' : 'bg-sky-600'}`}
-                style={{ height: h, marginInline: 1 }}
+                className={`w-full ${gap ? 'rounded-t' : ''} ${d.value === 0 ? 'bg-neutral-200' : hover === i ? 'bg-sky-700' : 'bg-sky-600'}`}
+                style={{ height: h, marginInline: gap }}
               />
             </div>
           );

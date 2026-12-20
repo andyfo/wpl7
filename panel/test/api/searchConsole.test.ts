@@ -166,6 +166,20 @@ describe("Search Console: a site's link", () => {
     expect(world.db.select().from(siteSearchConsole).get()).toMatchObject({ property: 'https://example.com/' });
   });
 
+  it('keeps adding by a DNS record to Full; a file in the site is Manage', async () => {
+    const { world, dns, call, keyOf, connect } = await panel();
+    await connect();
+    dns.zones = ['example.com'];
+    addSite(world, 'acme', ['example.com']);
+    const manage = keyOf('manage');
+    const byDns = await call('POST', '/api/sites/acme/search-console/add', { method: 'dns' }, manage);
+    expect(byDns.statusCode).toBe(403);
+    expect(byDns.json().error.message).toBe('This key is Manage; adding a TXT record in Cloudflare (method dns) needs Full');
+    expect(world.db.select().from(jobs).all()).toEqual([]);
+    const byFile = await call('POST', '/api/sites/acme/search-console/add', { method: 'file' }, manage);
+    expect(byFile.statusCode, byFile.body).toBe(202);
+  });
+
   it('says why a site cannot be added that way', async () => {
     const { world, call, connect } = await panel();
     await connect();

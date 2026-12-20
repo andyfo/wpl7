@@ -54,7 +54,7 @@ for a reason; remove one once there is nothing left to watch.
 | [AI assistants' address lists](#ai-assistants-address-lists) | Medium | 2026-12-03 16:52 UTC | All 13 lists pass, 1,222 ranges merged. New: Anthropic's `Claude-Agent` publishes 10 addresses in a TOML file (`/.well-known/sail`) the panel does not read |
 | [Traefik: the Cloudflare token from a file](#traefik-the-cloudflare-token-from-a-file) | Medium | 2026-12-08 19:26 UTC | Traefik v3.7.21 (`traefik:v3.7`) imports lego v5.7.0 (#14343, from v3.7.20); `GetOrFile` and `NewDNSProvider` unchanged; Traefik keeps the client, in 3.8.1 too |
 | [Cloudflare: API tokens as the panel takes them](#cloudflare-api-tokens-as-the-panel-takes-them) | Medium | 2026-12-08 19:26 UTC | Formats page unchanged since 2026-10-23; List Zones takes Zone Read, List DNS Records DNS Read or Write; `cfoat_` still not refused; token creation redesigned 2026-11-06, the panel's hint not compared with it |
-| [Google's Search Console and Site Verification APIs](#googles-search-console-and-site-verification-apis) | Medium | 2026-12-20 13:47 UTC | As built: `siteEntry` and `permissionLevel`; Search Analytics with `dataState=all`, `metadata.first_incomplete_date`, 25,000 rows, 16 months, Pacific Time; platform properties (`sc-creator-profile:`) listed since 2026-12-09, skipped; `DNS_TXT` for `INET_DOMAIN`, `FILE` for `SITE` |
+| [Google's Search Console and Site Verification APIs](#googles-search-console-and-site-verification-apis) | Medium | 2026-12-20 16:31 UTC | As built: `siteEntry` and `permissionLevel`; Search Analytics with `dataState=all`, 25,000 rows, 16 months, Pacific Time; the discovery document names `metadata.firstIncompleteDate`, the reference page `first_incomplete_date`, both read; platform properties (`sc-creator-profile:`) listed since 2026-12-09, skipped; `DNS_TXT` for `INET_DOMAIN`, `FILE` for `SITE` |
 | [Google sign-in: Personal mode, scopes and tokens](#google-sign-in-personal-mode-scopes-and-tokens) | Medium | 2026-12-20 13:47 UTC | Personal mode: creator only, no verification, no 7-day expiry, a one-time choice; the secret shown once; clients unused for 6 months deleted; `webmasters` and `siteverification.verify_only` not restricted |
 | [Cloudflare's and Jetpack's address lists](#cloudflares-and-jetpacks-address-lists) | Low | 2026-09-30 07:23 UTC | All three answer |
 | [Ubuntu's `nftables.service`](#ubuntus-nftablesservice) | Low | 2026-09-29 | Disabled by default on 26.04 |
@@ -1042,12 +1042,15 @@ for a reason; remove one once there is nothing left to watch.
 ## Google's Search Console and Site Verification APIs
 
 - **Priority:** Medium
-- **Last checked:** 2026-12-20 13:47 UTC, against Google's reference pages while the feature was
-  built.
+- **Last checked:** 2026-12-20 16:31 UTC, against Google's reference pages while the feature was
+  built, and the discovery document (revision 20261216) after a review.
   - [Search Analytics](https://developers.google.com/webmaster-tools/v1/searchanalytics/query):
-    `dataState` is `final` by default, `all` adds the newest days and returns
-    `metadata.first_incomplete_date`. `rowLimit` is 1 to 25,000. `includingRegex` on `page` takes
-    RE2. Days are in Pacific Time, final after 2 to 3 days, and kept 16 months.
+    `dataState` is `final` by default, `all` adds the newest days and returns the first day Google
+    may still change. The reference page spells it `metadata.first_incomplete_date`; the
+    [discovery document](https://searchconsole.googleapis.com/$discovery/rest?version=v1)'s
+    `Metadata` schema, like every other field of the API, `firstIncompleteDate`. `rowLimit` is 1
+    to 25,000. `includingRegex` on `page` takes RE2. Days are in Pacific Time, final after 2 to 3
+    days, and kept 16 months.
   - [Sites](https://developers.google.com/webmaster-tools/v1/sites): `siteEntry[]` with `siteUrl`
     and `permissionLevel` (`siteOwner`, `siteFullUser`, `siteRestrictedUser`,
     `siteUnverifiedUser`). Platform properties (`sc-creator-profile:`, YouTube, Instagram, TikTok,
@@ -1060,15 +1063,16 @@ for a reason; remove one once there is nothing left to watch.
   - [Limits](https://developers.google.com/webmaster-tools/limits): 1,200 Search Analytics queries
     a minute per site and per user.
 - **What we rely on:** `panel/src/services/searchConsole.ts` fetches a linked site's days with
-  `dimensions: ['date']` and `dataState: 'all'`. It fetches again from 3 days before
-  `first_incomplete_date` or the last fetch's day, whichever is earlier, and keeps the days before
-  that whatever Google answers later. Top searches and pages come live, 10 rows each.
+  `dimensions: ['date']` and `dataState: 'all'`, and reads the first incomplete day in either
+  spelling. It fetches again from 3 days before that day or the last fetch's day, whichever is
+  earlier, and keeps the days before that whatever Google answers later. It replaces no stored day
+  older than 15 months, which Google may no longer have. Top searches and pages come live, 10 rows each.
   `propertyKind` and `matchRank` read `sc-domain:` and URL-prefix names, and skip any other kind.
   Add asks `getToken`, places the record or file, calls `insert` again while Google answers 400,
   then `sites.add`. `test/googleFake.ts` answers as Google does, and every test runs against it.
 - **The problem:** a renamed field or a changed default shows as a site's "The last fetch failed"
-  note, or as numbers that stop at a date. If `dataState=all` stopped returning
-  `first_incomplete_date`, provisional days would no longer be fetched again. A new kind of website
+  note, or as numbers that stop at a date. If `dataState=all` stopped returning the
+  first incomplete day in either spelling, provisional days would no longer be fetched again. A new kind of website
   property would not be offered for linking.
 - **Check:** the [Search Central blog](https://developers.google.com/search/blog) since the last
   check, for the Search Console API, and the reference pages above. With a connected account, a

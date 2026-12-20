@@ -88,7 +88,8 @@ The panel hands its own mail to your [relay](/docs/reference/glossary/#relay), l
 The panel connects to every server you add over SSH. It asks every running site for its home page
 for the uptime check, and a new domain for its home page when the site goes live. A site linked to
 [Search Console](/docs/integrations/search-console/) is asked for its `robots.txt`, to fill in its
-sitemap. Offsite copies go to the destinations you add.
+sitemap. The panel asks for it only at a public address, never on its own network. Offsite copies go
+to the destinations you add.
 
 ## Installing and updating
 

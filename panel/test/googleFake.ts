@@ -1,7 +1,10 @@
+import { guardedGet, type PageGet } from '../src/services/searchConsole.js';
+
 /**
  * Google, as far as Search Console goes (services/searchConsole.ts): its OAuth token endpoint and
  * revocation, the Search Console API and the Site Verification API, and the sites' robots.txt. Hand
- * `fake.fetch` to makeWorld({ googleFetch }). Every call is recorded in `calls`.
+ * `fake.fetch` to makeWorld({ googleFetch }), and `fake.pageGet` to the service for robots.txt.
+ * Every call is recorded in `calls`.
  */
 export interface FakeProperty {
   permission: 'siteOwner' | 'siteFullUser' | 'siteRestrictedUser' | 'siteUnverifiedUser';
@@ -51,6 +54,8 @@ export class FakeGoogle {
   /** Daily rows by property, the `date` dimension's answer. */
   daily = new Map<string, FakeRow[]>();
   firstIncompleteDate: string | null = null;
+  /** The discovery document's `firstIncompleteDate`, or the reference page's `first_incomplete_date`. */
+  metadataSpelling: 'camel' | 'snake' = 'camel';
   top: { query: FakeRow[]; page: FakeRow[] } = { query: [], page: [] };
   /** A property's own top searches and pages, instead of `top`. */
   topBy = new Map<string, { query: FakeRow[]; page: FakeRow[] }>();
@@ -64,6 +69,16 @@ export class FakeGoogle {
   robots = new Map<string, string>();
   /** A host whose robots.txt answers with a redirect to this address instead. */
   robotsRedirect = new Map<string, string>();
+  /** What a name resolves to; any other name is a public documentation address. */
+  addresses = new Map<string, string>();
+  /** robots.txt as the panel reads it: through the real outbound guard, with `addresses` as DNS. */
+  pageGet: PageGet = guardedGet({
+    lookup: async (host) => [{ address: this.addresses.get(host) ?? '203.0.113.10', family: 4 }],
+    send: async (target) => {
+      const res = await this.fetch(target.url.href);
+      return { status: res.status, location: res.headers.get('location'), text: await res.text() };
+    },
+  });
   private seq = 0;
 
   /** A code the next callback can bring: a sign-in that allowed these scopes. */
@@ -77,7 +92,16 @@ export class FakeGoogle {
     return this.calls.filter((c) => c.url.includes(pathPart) && c.body).map((c) => JSON.parse(c.body!) as Record<string, unknown>);
   }
 
+  /** Awaited once a call is answered, before the answer gets back: how a test holds one up on the way. */
+  hold: ((url: string) => Promise<void>) | null = null;
+
   fetch = async (url: string, init: RequestInit = {}): Promise<Response> => {
+    const res = await this.answer(url, init);
+    if (this.hold) await this.hold(url);
+    return res;
+  };
+
+  private answer = async (url: string, init: RequestInit): Promise<Response> => {
     const method = (init.method ?? 'GET').toUpperCase();
     const body = typeof init.body === 'string' ? init.body : null;
     this.calls.push({ method, url, body });
@@ -196,11 +220,8 @@ export class FakeGoogle {
       const dimension = req.dimensions?.[0];
       if (dimension === 'date') {
         const rows = (this.daily.get(site) ?? []).filter((r) => r.keys[0]! >= req.startDate && r.keys[0]! <= req.endDate);
-        return json(200, {
-          rows,
-          responseAggregationType: 'byProperty',
-          ...(this.firstIncompleteDate ? { metadata: { first_incomplete_date: this.firstIncompleteDate } } : {}),
-        });
+        const metadata = this.metadataSpelling === 'camel' ? { firstIncompleteDate: this.firstIncompleteDate } : { first_incomplete_date: this.firstIncompleteDate };
+        return json(200, { rows, responseAggregationType: 'byProperty', ...(this.firstIncompleteDate ? { metadata } : {}) });
       }
       if (dimension === 'query' || dimension === 'page') {
         return json(200, { rows: (this.topBy.get(site) ?? this.top)[dimension], responseAggregationType: 'byProperty' });

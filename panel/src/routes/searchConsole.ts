@@ -14,6 +14,7 @@ import {
 import { actorName, actorOf, audit } from '../lib/audit.js';
 import { jobToDto, viewerOf } from '../lib/dto.js';
 import { conflict } from '../lib/errors.js';
+import { requireAccess } from '../plugins/auth.js';
 import { SETTINGS_PATH } from '../services/searchConsole.js';
 import type { AppDeps } from './deps.js';
 
@@ -77,6 +78,9 @@ export function registerSearchConsoleRoutes(app: FastifyInstance, deps: AppDeps)
   });
 
   r.post('/api/sites/:slug/search-console/add', { schema: { params: slugParams, body: searchConsoleAddBody } }, async (req, reply) => {
+    // A file in the site is Manage, as the site's files are. A record in the DNS account is DNS
+    // work, which is Full everywhere else: go-live's manageDns too.
+    if (req.body.method === 'dns') requireAccess(req, 'full', 'adding a TXT record in Cloudflare (method dns)');
     const site = deps.sites.bySlug(req.params.slug, { kinds: 'any' });
     const problem = (await sc.addOptions(site))[req.body.method].problem;
     if (problem) throw conflict(problem);
