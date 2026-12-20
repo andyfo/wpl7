@@ -124,9 +124,10 @@ function LinkCard({ slug, view }: { slug: string; view: SiteSearchConsoleDto }) 
           <div className="flex flex-wrap items-center gap-2">
             <select className={`${inputClass} w-auto font-mono text-xs`} value={picked} onChange={(e) => setPicked(e.target.value)}>
               <option value="">Choose a property…</option>
+              {/* A Domain property not among the matches covers none of the site's addresses: it would count nothing. */}
               {others.map((p) => (
-                <option key={p.property} value={p.property}>
-                  {p.property}
+                <option key={p.property} value={p.property} disabled={p.kind === 'domain'}>
+                  {p.kind === 'domain' ? `${p.property} (none of this site's addresses)` : p.property}
                 </option>
               ))}
             </select>
@@ -203,23 +204,26 @@ function Linked({ slug, view }: { slug: string; view: SiteSearchConsoleDto }) {
               {timeAgo(link.linkedAt)}
             </span>
           </div>
-          {link.onlyHosts && <p className="text-xs text-neutral-500">Only pages on {link.onlyHosts.join(', ')}.</p>}
+          {link.onlyHosts && link.onlyHosts.length > 0 && <p className="text-xs text-neutral-500">Only pages on {link.onlyHosts.join(', ')}.</p>}
         </div>
         <Button small variant="ghost" onClick={() => setUnlinking(true)}>
           Unlink
         </Button>
       </div>
 
-      {!view.connected && (
+      {!view.connected ? (
         <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
           Not updating: no Google account is connected.{' '}
           <Link className="underline" to="/settings?tab=search-console">
             Connect one
           </Link>
         </p>
-      )}
-      {view.connected && link.syncError && (
-        <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">The last fetch failed. {link.syncError}</p>
+      ) : link.onlyHosts?.length === 0 ? (
+        <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          Not updating: none of the site's addresses is in this property any more. Unlink it to link another.
+        </p>
+      ) : (
+        link.syncError && <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900">The last fetch failed. {link.syncError}</p>
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2">

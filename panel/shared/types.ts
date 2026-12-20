@@ -1762,7 +1762,11 @@ export interface SiteSearchConsoleLinkDto {
   linkedAt: number;
   syncedAt: number | null;
   syncError: string | null;
-  /** The hostnames a Domain property wider than the site is narrowed to; null = the whole property. */
+  /**
+   * The site's hostnames a Domain property wider than the site is narrowed to; null = the whole
+   * property. Empty when none is in the property any more, after the site's names changed: the link
+   * is paused, and keeps its numbers.
+   */
   onlyHosts: string[] | null;
 }
 

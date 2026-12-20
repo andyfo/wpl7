@@ -432,7 +432,7 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
         method: 'GET',
         path: '/api/sites/:slug/search-console',
         summary: "The site's Search Console link, or the account's properties that cover it and what Add would make",
-        returns: '{connected, link: {property, linkedBy, linkedAt, syncedAt, syncError, onlyHosts[]|null}|null, matches[], matchesError, add: {dns, file}}',
+        returns: '{connected, link: {property, linkedBy, linkedAt, syncedAt, syncError, onlyHosts[]|null (empty: paused, none of its addresses is in the property)}|null, matches[], matchesError, add: {dns, file}}',
         level: 'read',
       },
       {
@@ -440,7 +440,7 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
         path: '/api/sites/:slug/search-console',
         summary: 'Link the site to a Search Console property of the connected account, and fetch its numbers',
         input: '{property} - `sc-domain:example.com` or `https://example.com/`',
-        returns: '{property, linkedBy, linkedAt, syncedAt, syncError, onlyHosts}; 409 when linked already or not verified',
+        returns: "{property, linkedBy, linkedAt, syncedAt, syncError, onlyHosts}; 409 when linked already, not verified, or a Domain property that covers none of the site's addresses",
         level: 'manage',
       },
       {

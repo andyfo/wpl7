@@ -2,6 +2,8 @@
  * Search Console per site (services/searchConsole.ts): the Google sign-in, which properties cover a
  * site, the numbers fetched and kept, a period's report, and sitemaps - against a fake Google.
  */
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
 import { siteConnections, siteSearchConsole, siteSearchDaily, sites, type SiteRow } from '../../src/db/schema.js';
@@ -16,6 +18,7 @@ import {
   narrowTo,
   pacificDay,
   periodStart,
+  pinnedGet,
 } from '../../src/services/searchConsole.js';
 import { externalWorld, siteRow } from '../connectWorld.js';
 import { FAKE_CLIENT_ID, FAKE_CLIENT_SECRET, FakeGoogle, type FakeRow } from '../googleFake.js';
@@ -232,8 +235,11 @@ describe('Search Console: which properties cover a site', () => {
     expect(narrowTo('sc-domain:example.com', ['www.example.com', 'example.com'])).toBeNull();
     expect(narrowTo('sc-domain:example.com', ['shop.example.com'])).toEqual(['shop.example.com']);
     expect(narrowTo('https://example.com/', ['shop.example.com'])).toBeNull();
-    // A former domain's property covers none of the site's names: narrowed, it would count nothing.
-    expect(narrowTo('sc-domain:example.org', ['example.com', 'www.example.com'])).toBeNull();
+    // Only the site's names under the domain; none at all for a domain the site left, never the whole domain.
+    expect(narrowTo('sc-domain:example.com', ['shop.example.com', 'shop.example.org'])).toEqual(['shop.example.com']);
+    expect(narrowTo('sc-domain:example.org', ['example.com', 'www.example.com'])).toEqual([]);
+    // A Domain property of the www name itself covers it.
+    expect(matchRank('sc-domain:www.example.com', hosts)).toBe(2);
   });
 
   it("puts a container app's dev hostname last, so Add makes the property of its own domain", async () => {
@@ -347,14 +353,36 @@ describe('Search Console: the numbers', () => {
     ]);
   });
 
-  it("counts a former domain's property whole", async () => {
+  it("refuses a Domain property that covers none of the site's addresses", async () => {
     const { w, sc, google } = await connected();
     google.properties.set('sc-domain:example.org', { permission: 'siteOwner' });
-    google.daily.set('sc-domain:example.org', [row(daysAgo(30), 7, 70, 5)]);
-    const site = addSite(w, 'acme', ['example.com']);
-    expect((await sc.link(site, 'sc-domain:example.org', null)).onlyHosts).toBeNull();
-    expect(google.bodiesOf('searchAnalytics/query')[0]).not.toHaveProperty('dimensionFilterGroups');
-    expect((await sc.report(site, '3m')).totals.clicks).toBe(7);
+    const site = addSite(w, 'acme', ['example.com', 'www.example.com']);
+    await expect(sc.link(site, 'sc-domain:example.org', null)).rejects.toMatchObject({
+      statusCode: 409,
+      message: "sc-domain:example.org covers none of the site's addresses: example.com, www.example.com.",
+    });
+    expect(sc.linkRow(site.id)).toBeNull();
+  });
+
+  it("pauses a link once none of the site's addresses is in its property, and keeps its numbers", async () => {
+    const { w, sc, google } = await connected();
+    google.properties.set('sc-domain:example.com', { permission: 'siteOwner' });
+    google.daily.set('sc-domain:example.com', [row(daysAgo(20), 3, 30, 4), row(daysAgo(2), 6, 60, 4)]);
+    google.top = { query: [{ keys: ['harbor yoga'], clicks: 2, impressions: 9, ctr: 0.22, position: 2.5 }], page: [] };
+    const site = addSite(w, 'shop', ['shop.example.com']);
+    expect((await sc.link(site, 'sc-domain:example.com', null)).onlyHosts).toEqual(['shop.example.com']);
+
+    // The site moves to a name outside the property: counted whole, the property would be other sites' numbers.
+    w.db.update(sites).set({ domains: JSON.stringify(['shop.example.org']) }).where(eq(sites.id, site.id)).run();
+    const moved = w.db.select().from(sites).where(eq(sites.id, site.id)).get()!;
+    const asked = google.calls.length;
+    await expect(sc.sync(site.id)).resolves.toBe(0);
+    expect(google.calls.length).toBe(asked);
+    expect(w.db.select().from(siteSearchDaily).all().map((r) => r.clicks).sort()).toEqual([3, 6]);
+    expect((await sc.siteView(moved)).link?.onlyHosts).toEqual([]);
+    const report = await sc.report(moved, '28d');
+    expect([report.totals.clicks, report.queries, report.liveError]).toEqual([9, null, null]);
+    expect(google.calls.length).toBe(asked);
   });
 
   it('lets one of two links at once win, and refuses the other', async () => {
@@ -367,12 +395,34 @@ describe('Search Console: the numbers', () => {
     expect(second).toMatchObject({ status: 'rejected', reason: { statusCode: 409, message: '"acme" is already linked to sc-domain:example.com. Unlink it first.' } });
   });
 
+  it('puts a failed fetch on the link it was for, not on one made while Google answered', async () => {
+    const { w, sc, google } = await connected();
+    google.properties.set('sc-domain:example.com', { permission: 'siteOwner' });
+    google.properties.set('https://example.com/', { permission: 'siteOwner' });
+    const site = addSite(w, 'acme', ['example.com']);
+    await sc.link(site, 'sc-domain:example.com', null);
+    google.properties.delete('sc-domain:example.com');
+    let release = () => undefined as void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const first = encodeURIComponent('sc-domain:example.com');
+    google.hold = (url) => (url.includes(`/sites/${first}/searchAnalytics`) ? held : Promise.resolve());
+    const late = sc.sync(site.id);
+    await vi.waitFor(() => expect(google.calls.filter((c) => c.url.includes(`/sites/${first}/searchAnalytics`))).toHaveLength(2));
+    sc.unlink(site.id);
+    await sc.link(site, 'https://example.com/', null);
+    release();
+    await expect(late).rejects.toThrow(/sufficient permission/);
+    expect(sc.linkRow(site.id)).toMatchObject({ property: 'https://example.com/', syncError: null });
+  });
+
   it('refuses a property the account does not have, or has not verified, and a second link', async () => {
     const { w, sc, google } = await connected();
     google.properties.set('https://example.com/', { permission: 'siteUnverifiedUser' });
     google.properties.set('sc-domain:example.com', { permission: 'siteFullUser' });
     const site = addSite(w, 'acme', ['example.com']);
-    await expect(sc.link(site, 'sc-domain:example.org', null)).rejects.toThrow(/not a property of the connected Google account/);
+    await expect(sc.link(site, 'https://example.com/blog/', null)).rejects.toThrow(/not a property of the connected Google account/);
     await expect(sc.link(site, 'https://example.com/', null)).rejects.toThrow(/not verified/);
     await sc.link(site, 'sc-domain:example.com', null);
     await expect(sc.link(site, 'sc-domain:example.com', null)).rejects.toThrow(/already linked/);
@@ -509,6 +559,26 @@ describe('Search Console: sitemaps', () => {
     expect(google.calls.filter((c) => c.url.endsWith('robots.txt')).map((c) => c.url)).toEqual(['https://example.org/robots.txt']);
 
     await expect(guardedGet()('http://127.0.0.1/robots.txt')).rejects.toThrow(/private or reserved/);
+  });
+
+  it('gives up on a page that comes in slower than its deadline, however often a piece arrives', async () => {
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      const drip = setInterval(() => res.write('User-agent: *\n'), 50);
+      res.on('close', () => clearInterval(drip));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const started = Date.now();
+      // The guard's checked address, as the panel would have it: this test's own server stands in.
+      const target = { url: new URL(`http://example.com:${port}/robots.txt`), address: '127.0.0.1', family: 4 as const };
+      await expect(pinnedGet(target, 300)).rejects.toThrow('No answer within 300 ms');
+      expect(Date.now() - started).toBeLessThan(2000);
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 
   it("suggests WordPress's own sitemap when robots.txt names none", async () => {

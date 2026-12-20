@@ -8,6 +8,7 @@ import type { Config } from '../config.js';
 import type { Db } from '../db/index.js';
 import { siteSearchConsole, siteSearchDaily, sites, type SiteRow } from '../db/schema.js';
 import { AppError, badRequest, conflict, notFound } from '../lib/errors.js';
+import { noAnswerWithin } from '../lib/httpProbe.js';
 import { assertAllowedSource, type AllowedSource, type LookupFn } from '../lib/outboundGuard.js';
 import { panelUrl } from '../lib/panelUrl.js';
 import { isContainerApp, isExternal } from '../lib/siteKind.js';
@@ -52,13 +53,22 @@ export function guardedGet(opts: { lookup?: LookupFn; send?: (target: AllowedSou
   return async (url) => (opts.send ?? pinnedGet)(await assertAllowedSource(url, { allowHttp: true, lookup: opts.lookup }));
 }
 
-function pinnedGet(target: AllowedSource): Promise<PageAnswer> {
+/** One GET at the address the guard checked. Exported for its test, which has no guard to pass. */
+export function pinnedGet(target: AllowedSource, timeoutMs = PAGE_TIMEOUT_MS): Promise<PageAnswer> {
   return new Promise((resolve, reject) => {
     const secure = target.url.protocol === 'https:';
     const lookup: LookupFunction = (_hostname, options, callback) => {
       if ((options as { all?: boolean }).all) {
         (callback as (e: null, a: { address: string; family: number }[]) => void)(null, [{ address: target.address, family: target.family }]);
       } else callback(null, target.address, target.family);
+    };
+    let settled = false;
+    let deadline: ReturnType<typeof setTimeout> | undefined;
+    const settle = (done: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      done();
     };
     const req = (secure ? https : http).request(
       {
@@ -69,35 +79,38 @@ function pinnedGet(target: AllowedSource): Promise<PageAnswer> {
         headers: { 'user-agent': 'WPL7', accept: 'text/plain' },
         lookup,
         agent: false,
-        timeout: PAGE_TIMEOUT_MS,
         ...(secure ? { servername: target.url.hostname, rejectUnauthorized: true } : {}),
       },
       (res) => {
         const status = res.statusCode ?? 0;
         const location = typeof res.headers.location === 'string' ? res.headers.location : null;
         if (status < 200 || status >= 300) {
+          settle(() => resolve({ status, location, text: '' }));
           res.destroy();
-          resolve({ status, location, text: '' });
           return;
         }
         // At most PAGE_MAX_BYTES: the site decides how large its answer is.
         const chunks: Buffer[] = [];
         let size = 0;
-        const done = () => resolve({ status, location, text: Buffer.concat(chunks).subarray(0, PAGE_MAX_BYTES).toString('utf8') });
+        const done = () => settle(() => resolve({ status, location, text: Buffer.concat(chunks).subarray(0, PAGE_MAX_BYTES).toString('utf8') }));
         res.on('data', (chunk: Buffer) => {
           chunks.push(chunk);
           size += chunk.length;
           if (size >= PAGE_MAX_BYTES) {
-            res.destroy();
             done();
+            res.destroy();
           }
         });
         res.on('end', done);
-        res.on('error', reject);
+        res.on('error', (err) => settle(() => reject(err)));
       },
     );
-    req.on('timeout', () => req.destroy(new Error(`No answer within ${PAGE_TIMEOUT_MS / 1000} s`)));
-    req.on('error', reject);
+    // For the whole answer, not for each wait between its pieces: the site decides how slowly it sends them too.
+    deadline = setTimeout(() => {
+      settle(() => reject(new Error(noAnswerWithin(timeoutMs))));
+      req.destroy();
+    }, timeoutMs);
+    req.on('error', (err) => settle(() => reject(err)));
     req.end();
   });
 }
@@ -281,6 +294,9 @@ export function hostsOf(site: Pick<SiteRow, 'domains' | 'devHostname'>): string[
 
 const bare = (host: string) => (host.startsWith('www.') ? host.slice(4) : host);
 
+/** Whether a Domain property's domain covers a host: the host is the domain, or a name under it. */
+const under = (host: string, domain: string) => host === domain || host.endsWith(`.${domain}`);
+
 /**
  * How closely a property covers the site, lower is closer; null = not at all. The site's own Domain
  * property first, then its https:// prefix, a Domain property of another of its names, a prefix of
@@ -292,8 +308,8 @@ export function matchRank(property: string, hosts: string[]): number | null {
   if (property.startsWith('sc-domain:')) {
     const domain = property.slice('sc-domain:'.length).toLowerCase();
     if (domain === bare(primary)) return 0;
-    if (hosts.some((h) => bare(h) === domain)) return 2;
-    if (hosts.some((h) => h.endsWith(`.${domain}`))) return 4;
+    if (hosts.some((h) => h === domain || bare(h) === domain)) return 2;
+    if (hosts.some((h) => under(h, domain))) return 4;
     return null;
   }
   let url: URL;
@@ -310,17 +326,20 @@ export function matchRank(property: string, hosts: string[]): number | null {
 
 /**
  * The hostnames a linked property's numbers are narrowed to, or null for the whole property. A
- * Domain property is the site's own when it is the site's domain (without `www.`); one of a parent
- * domain also counts the domain's other sites, so it is narrowed to this site's pages. One that
- * covers none of the site's names, a former domain's say, counts whole: narrowed, it would count
- * nothing.
+ * Domain property is the site's own when it is the site's domain (without `www.`), and counts whole.
+ * Another one, a parent domain's say, also counts the domain's other sites, so it counts the site's
+ * names under it only. None at all after the site's names changed: such a link is paused, and is
+ * never widened to the whole property, which would mix other sites into the site's numbers.
  */
 export function narrowTo(property: string, hosts: string[]): string[] | null {
   if (!property.startsWith('sc-domain:') || hosts.length === 0) return null;
   const domain = property.slice('sc-domain:'.length).toLowerCase();
   if (domain === bare(hosts[0]!)) return null;
-  return hosts.some((h) => h === domain || h.endsWith(`.${domain}`)) ? hosts : null;
+  return hosts.filter((h) => under(h, domain));
 }
+
+/** A link whose Domain property covers none of the site's names any more: nothing of the site's is in it. */
+const paused = (property: string, hosts: string[]) => narrowTo(property, hosts)?.length === 0;
 
 /** Google's filter for pages on these hosts: an RE2 expression. */
 export function pageFilter(hosts: string[]) {
@@ -825,6 +844,11 @@ export class SearchConsoleService {
   /** Link the site to a property of the account, and fetch its numbers. */
   async link(site: SiteRow, property: string, by: string | null): Promise<SiteSearchConsoleLinkDto> {
     if (this.linkRow(site.id)) throw conflict(`"${site.slug}" is already linked. Unlink it first.`);
+    const hosts = hostsOf(site);
+    // It would count nothing: a Domain property counts only the site's names under it (narrowTo).
+    if (property.startsWith('sc-domain:') && matchRank(property, hosts) === null) {
+      throw conflict(`${property} covers none of the site's addresses: ${hosts.join(', ')}.`);
+    }
     const found = (await this.properties(true)).find((p) => p.property === property);
     if (!found) throw badRequest(`${property} is not a property of the connected Google account.`);
     if (found.permission === 'unverified') {
@@ -886,6 +910,9 @@ export class SearchConsoleService {
     const site = this.db.select({ domains: sites.domains, devHostname: sites.devHostname }).from(sites).where(eq(sites.id, siteId)).get();
     if (!row || !site) return 0;
     this.tried.set(siteId, Date.now());
+    const hosts = hostsOf(site);
+    // Paused: none of the site's names is in the property any more. What it has stays as it is.
+    if (paused(row.property, hosts)) return 0;
     const today = pacificDay(Date.now());
     // Not the newest stored day: Google leaves out days without impressions, and starting from that
     // would let a quiet site's history wear away, a few days at every fetch.
@@ -895,12 +922,12 @@ export class SearchConsoleService {
     const kept = addMonths(today, -REPLACE_MONTHS);
     const replaceFrom = startDate < kept ? kept : startDate;
     try {
-      const answer = await this.query(row.property, hostsOf(site), { startDate, endDate: today, dimensions: ['date'], rowLimit: 25_000 });
+      const answer = await this.query(row.property, hosts, { startDate, endDate: today, dimensions: ['date'], rowLimit: 25_000 });
       const rows = (answer.rows ?? []).filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(r.keys?.[0] ?? ''));
       this.db.transaction((tx) => {
-        // Unlinked, or linked to another property, while Google was asked: these numbers are no one's.
+        // Unlinked, or linked anew, while Google was asked: these numbers are no one's.
         const now = tx.select().from(siteSearchConsole).where(eq(siteSearchConsole.siteId, siteId)).get();
-        if (!now || now.property !== row.property) return;
+        if (!now || now.property !== row.property || now.linkedAt !== row.linkedAt) return;
         tx.delete(siteSearchDaily).where(and(eq(siteSearchDaily.siteId, siteId), gte(siteSearchDaily.day, replaceFrom))).run();
         for (const r of rows) {
           const day = { clicks: Math.round(r.clicks ?? 0), impressions: Math.round(r.impressions ?? 0), position: r.position ?? 0 };
@@ -915,7 +942,12 @@ export class SearchConsoleService {
       });
       return rows.length;
     } catch (err) {
-      this.db.update(siteSearchConsole).set({ syncError: message(err) }).where(eq(siteSearchConsole.siteId, siteId)).run();
+      // The link this fetch was for, not one made meanwhile.
+      this.db
+        .update(siteSearchConsole)
+        .set({ syncError: message(err) })
+        .where(and(eq(siteSearchConsole.siteId, siteId), eq(siteSearchConsole.property, row.property), eq(siteSearchConsole.linkedAt, row.linkedAt)))
+        .run();
       throw err;
     }
   }
@@ -1019,6 +1051,8 @@ export class SearchConsoleService {
       out.liveError = 'No Google account is connected.';
       return out;
     }
+    // A paused link has no searches or pages of the site's to ask for: the tab says why.
+    if (paused(row.property, hostsOf(site))) return out;
     // Google has the searches and pages of its 16 months only.
     const oldest = addDays(addMonths(pacificDay(Date.now()), -16), 1);
     try {
