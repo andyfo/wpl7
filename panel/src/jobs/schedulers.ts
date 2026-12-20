@@ -463,6 +463,23 @@ export class Schedulers {
         },
       },
       {
+        key: 'search-console',
+        group: 'background',
+        name: 'Search Console',
+        description: "Fetches each linked site's daily numbers from Google Search Console: the newest days again until Google calls them final.",
+        pausable: true,
+        pauseWarning: "The sites' Search Console numbers stop growing until you resume.",
+        cadence: () => ({ everyMs: 6 * 3600_000, text: 'Every 6 hours', settingsHref: '/settings?tab=search-console' }),
+        tick: async () => {
+          const { synced, failed } = await s.searchConsole.syncAll();
+          if (synced + failed === 0) return { idle: true };
+          if (failed > 0) {
+            return { outcome: 'failed', error: `${plural(failed, 'site')} not fetched`, message: synced > 0 ? `${plural(synced, 'site')} fetched` : null };
+          }
+          return { message: `${plural(synced, 'site')} fetched` };
+        },
+      },
+      {
         key: 'catalog',
         group: 'background',
         name: 'Recipe catalog',

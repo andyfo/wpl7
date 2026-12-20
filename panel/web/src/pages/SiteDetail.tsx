@@ -35,6 +35,7 @@ import {
 } from '../components/ui';
 import { BarChart } from '../components/BarChart';
 import { DontCountDialog, NotCountedCard, exclusionFor } from '../components/visitors/NotCounted';
+import { SiteSearchConsoleTab } from '../components/searchConsole/SiteSearchConsoleTab';
 import { CidrSet } from '../../../shared/cidr';
 import {
   BackupActions,
@@ -81,6 +82,7 @@ import { moveBody, moveFreeze, type MoveQuiesce } from './siteMove';
 const SITE_TABS = [
   { id: 'overview', label: 'Overview' },
   { id: 'visitors', label: 'Visitors' },
+  { id: 'search', label: 'Search Console' },
   { id: 'backups', label: 'Backups' },
   { id: 'wordpress', label: 'WordPress' },
   { id: 'files', label: 'Files' },
@@ -91,7 +93,7 @@ const SITE_TABS = [
 ];
 
 /** A site hosted elsewhere has no container, FTP logins or traffic log here: what WPL7 Connect reaches. */
-const EXTERNAL_TABS = SITE_TABS.filter((t) => ['overview', 'backups', 'wordpress', 'files', 'database', 'settings'].includes(t.id));
+const EXTERNAL_TABS = SITE_TABS.filter((t) => ['overview', 'search', 'backups', 'wordpress', 'files', 'database', 'settings'].includes(t.id));
 
 /** A PHP site has everything but WordPress. */
 const PHP_TABS = SITE_TABS.filter((t) => t.id !== 'wordpress');
@@ -100,6 +102,7 @@ const PHP_TABS = SITE_TABS.filter((t) => t.id !== 'wordpress');
 const CONTAINER_TABS = [
   { id: 'overview', label: 'Overview' },
   { id: 'visitors', label: 'Visitors' },
+  { id: 'search', label: 'Search Console' },
   { id: 'deploys', label: 'Deploys' },
   { id: 'logs', label: 'Logs' },
   { id: 'database', label: 'Database' },
@@ -169,6 +172,7 @@ export function SiteDetail() {
 
       {tab === 'overview' && (external ? <ExternalOverview slug={slug} /> : <OverviewTab slug={slug} />)}
       {tab === 'visitors' && <VisitorsTab slug={slug} />}
+      {tab === 'search' && <SiteSearchConsoleTab key={slug} slug={slug} />}
       {tab === 'security' && <SiteSecurityTab slug={slug} />}
       {tab === 'backups' && <BackupsTab slug={slug} />}
       {tab === 'wordpress' && <WordPressTab slug={slug} />}

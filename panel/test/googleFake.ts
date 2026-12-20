@@ -1,0 +1,204 @@
+/**
+ * Google, as far as Search Console goes (services/searchConsole.ts): its OAuth token endpoint and
+ * revocation, the Search Console API and the Site Verification API, and the sites' robots.txt. Hand
+ * `fake.fetch` to makeWorld({ googleFetch }). Every call is recorded in `calls`.
+ */
+export interface FakeProperty {
+  permission: 'siteOwner' | 'siteFullUser' | 'siteRestrictedUser' | 'siteUnverifiedUser';
+}
+
+export interface FakeRow {
+  keys: string[];
+  clicks: number;
+  impressions: number;
+  ctr: number;
+  position: number;
+}
+
+export interface FakeCall {
+  method: string;
+  url: string;
+  body: string | null;
+}
+
+export const FAKE_CLIENT_ID = '123456789012-abcdefghijklmnop.apps.googleusercontent.com';
+export const FAKE_CLIENT_SECRET = 'GOCSPX-test-secret-0123456789';
+
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+const apiError = (status: number, message: string, statusText = 'INVALID_ARGUMENT') =>
+  json(status, { error: { code: status, message, status: statusText } });
+
+function idToken(email: string): string {
+  const part = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
+  return `${part({ alg: 'RS256' })}.${part({ email, email_verified: true })}.signature`;
+}
+
+export class FakeGoogle {
+  calls: FakeCall[] = [];
+  /** Codes Google would hand out at the end of a sign-in, and what each grants. */
+  codes = new Map<string, { scopes: string[]; email: string; refreshExpiresIn?: number }>();
+  refreshTokens = new Set<string>();
+  accessTokens = new Set<string>();
+  revoked: string[] = [];
+  /** By siteUrl: `sc-domain:example.com` or `https://example.com/`. */
+  properties = new Map<string, FakeProperty>();
+  /** Daily rows by property, the `date` dimension's answer. */
+  daily = new Map<string, FakeRow[]>();
+  firstIncompleteDate: string | null = null;
+  top: { query: FakeRow[]; page: FakeRow[] } = { query: [], page: [] };
+  /** A property's own top searches and pages, instead of `top`. */
+  topBy = new Map<string, { query: FakeRow[]; page: FakeRow[] }>();
+  sitemaps = new Map<string, Record<string, unknown>[]>();
+  /** Identifiers Google finds the token for; the others answer 400 until `foundAfter` attempts. */
+  verifiable = new Set<string>();
+  foundAfter = new Map<string, number>();
+  verifyAttempts = new Map<string, number>();
+  /** Identifiers Google has verified: a property added for one of them is the account's own. */
+  verified = new Set<string>();
+  robots = new Map<string, string>();
+  private seq = 0;
+
+  /** A code the next callback can bring: a sign-in that allowed these scopes. */
+  issueCode(scopes: string[], email = 'owner@example.com', refreshExpiresIn?: number): string {
+    const code = `code-${++this.seq}`;
+    this.codes.set(code, { scopes, email, refreshExpiresIn });
+    return code;
+  }
+
+  bodiesOf(pathPart: string): Record<string, unknown>[] {
+    return this.calls.filter((c) => c.url.includes(pathPart) && c.body).map((c) => JSON.parse(c.body!) as Record<string, unknown>);
+  }
+
+  fetch = async (url: string, init: RequestInit = {}): Promise<Response> => {
+    const method = (init.method ?? 'GET').toUpperCase();
+    const body = typeof init.body === 'string' ? init.body : null;
+    this.calls.push({ method, url, body });
+    const u = new URL(url);
+
+    if (u.hostname === 'oauth2.googleapis.com') {
+      const form = new URLSearchParams(body ?? '');
+      if (u.pathname === '/revoke') {
+        const token = form.get('token') ?? '';
+        this.revoked.push(token);
+        this.refreshTokens.delete(token);
+        return new Response('', { status: 200 });
+      }
+      if (form.get('client_id') !== FAKE_CLIENT_ID || form.get('client_secret') !== FAKE_CLIENT_SECRET) {
+        return json(401, { error: 'invalid_client', error_description: 'The OAuth client was not found.' });
+      }
+      if (form.get('grant_type') === 'authorization_code') {
+        const grant = this.codes.get(form.get('code') ?? '');
+        if (!grant) return json(400, { error: 'invalid_grant', error_description: 'Malformed auth code.' });
+        this.codes.delete(form.get('code')!);
+        const refresh = `refresh-${++this.seq}`;
+        const access = `access-${++this.seq}`;
+        this.refreshTokens.add(refresh);
+        this.accessTokens.add(access);
+        return json(200, {
+          access_token: access,
+          expires_in: 3599,
+          refresh_token: refresh,
+          ...(grant.refreshExpiresIn ? { refresh_token_expires_in: grant.refreshExpiresIn } : {}),
+          scope: grant.scopes.join(' '),
+          token_type: 'Bearer',
+          id_token: idToken(grant.email),
+        });
+      }
+      if (form.get('grant_type') === 'refresh_token') {
+        if (!this.refreshTokens.has(form.get('refresh_token') ?? '')) {
+          return json(400, { error: 'invalid_grant', error_description: 'Token has been expired or revoked.' });
+        }
+        const access = `access-${++this.seq}`;
+        this.accessTokens.add(access);
+        return json(200, { access_token: access, expires_in: 3599, token_type: 'Bearer' });
+      }
+      return json(400, { error: 'unsupported_grant_type' });
+    }
+
+    if (u.hostname === 'www.googleapis.com') {
+      const token = new Headers(init.headers).get('authorization')?.replace(/^Bearer /, '') ?? '';
+      if (!this.accessTokens.has(token)) return apiError(401, 'Request had invalid authentication credentials.', 'UNAUTHENTICATED');
+      return this.api(method, u, body);
+    }
+
+    // A site's robots.txt.
+    if (u.pathname === '/robots.txt') {
+      const text = this.robots.get(u.hostname);
+      return text === undefined ? new Response('not found', { status: 404 }) : new Response(text, { status: 200 });
+    }
+    throw new Error(`FakeGoogle: nothing answers ${method} ${url}`);
+  };
+
+  private api(method: string, u: URL, body: string | null): Response {
+    const path = u.pathname;
+    if (path === '/siteVerification/v1/token' && method === 'POST') {
+      const req = JSON.parse(body ?? '{}') as { site: { type: string; identifier: string }; verificationMethod: string };
+      const token =
+        req.verificationMethod === 'DNS_TXT' ? `google-site-verification=dns-${req.site.identifier}` : 'google0123456789abcdef.html';
+      return json(200, { method: req.verificationMethod, token });
+    }
+    if (path === '/siteVerification/v1/webResource' && method === 'POST') {
+      const req = JSON.parse(body ?? '{}') as { site: { type: string; identifier: string } };
+      const id = req.site.identifier;
+      const tries = (this.verifyAttempts.get(id) ?? 0) + 1;
+      this.verifyAttempts.set(id, tries);
+      const after = this.foundAfter.get(id);
+      if (this.verifiable.has(id) || (after !== undefined && tries > after)) {
+        this.verified.add(id);
+        return json(200, { id: encodeURIComponent(id), site: req.site, owners: ['owner@example.com'] });
+      }
+      return apiError(400, 'The necessary verification token could not be found on your site.');
+    }
+
+    const prefix = '/webmasters/v3/sites';
+    if (path === prefix && method === 'GET') {
+      return json(200, {
+        siteEntry: [
+          ...[...this.properties].map(([siteUrl, p]) => ({ siteUrl, permissionLevel: p.permission })),
+          // A platform property: never a website.
+          { siteUrl: 'sc-creator-profile:youtube/@example', permissionLevel: 'siteOwner', platformProperty: { platform: 'youtube' } },
+        ],
+      });
+    }
+    if (!path.startsWith(`${prefix}/`)) return apiError(404, 'Not found');
+    const [encodedSite, ...rest] = path.slice(prefix.length + 1).split('/');
+    const site = decodeURIComponent(encodedSite!);
+
+    if (rest.length === 0 && method === 'PUT') {
+      const verified = this.verified.has(site.replace(/^sc-domain:/, ''));
+      this.properties.set(site, { permission: verified ? 'siteOwner' : 'siteUnverifiedUser' });
+      return new Response('', { status: 200 });
+    }
+    const property = this.properties.get(site);
+    if (!property || property.permission === 'siteUnverifiedUser') {
+      return apiError(403, `User does not have sufficient permission for site '${site}'.`, 'PERMISSION_DENIED');
+    }
+    if (rest.join('/') === 'searchAnalytics/query' && method === 'POST') {
+      const req = JSON.parse(body ?? '{}') as { startDate: string; endDate: string; dimensions?: string[] };
+      const dimension = req.dimensions?.[0];
+      if (dimension === 'date') {
+        const rows = (this.daily.get(site) ?? []).filter((r) => r.keys[0]! >= req.startDate && r.keys[0]! <= req.endDate);
+        return json(200, {
+          rows,
+          responseAggregationType: 'byProperty',
+          ...(this.firstIncompleteDate ? { metadata: { first_incomplete_date: this.firstIncompleteDate } } : {}),
+        });
+      }
+      if (dimension === 'query' || dimension === 'page') {
+        return json(200, { rows: (this.topBy.get(site) ?? this.top)[dimension], responseAggregationType: 'byProperty' });
+      }
+      return json(200, {});
+    }
+    if (rest[0] === 'sitemaps') {
+      const list = this.sitemaps.get(site) ?? [];
+      if (rest.length === 1 && method === 'GET') return json(200, list.length ? { sitemap: list } : {});
+      if (rest.length === 2 && method === 'PUT') {
+        const feed = decodeURIComponent(rest[1]!);
+        this.sitemaps.set(site, [...list.filter((s) => s.path !== feed), { path: feed, lastSubmitted: '2026-10-05T10:00:00.000Z', isPending: true, isSitemapsIndex: false, warnings: '0', errors: '0' }]);
+        return new Response('', { status: 200 });
+      }
+    }
+    return apiError(404, 'Not found');
+  }
+}

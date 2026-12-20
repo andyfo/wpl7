@@ -813,6 +813,49 @@ export const trafficExclusions = sqliteTable(
   ],
 );
 
+/**
+ * The Google Search Console property a site's search numbers come from (services/searchConsole.ts):
+ * one at most per site, one the Google account in Settings -> Search Console can read. Linked by
+ * hand, or added and verified by the panel. Unlinking deletes the row and the site's daily numbers.
+ */
+export const siteSearchConsole = sqliteTable('site_search_console', {
+  siteId: integer('site_id')
+    .primaryKey()
+    .references(() => sites.id, { onDelete: 'cascade' }),
+  /** As Search Console names it: `sc-domain:example.com` (Domain) or `https://example.com/` (URL prefix). */
+  property: text('property').notNull(),
+  linkedBy: text('linked_by'),
+  linkedAt: integer('linked_at').notNull(),
+  /** The last fetch of the daily numbers that worked, and the error of the last one, when it failed. */
+  syncedAt: integer('synced_at'),
+  syncError: text('sync_error'),
+  /**
+   * The first day Google may still change (its `first_incomplete_date`): the next fetch starts there,
+   * or a few days earlier. NULL = every stored day is final.
+   */
+  incompleteFrom: text('incomplete_from'),
+});
+
+/**
+ * A linked site's Search Console numbers, one row per day (Pacific Time, Search Console's day).
+ * Kept while the link stands, also past the 16 months Google keeps them.
+ */
+export const siteSearchDaily = sqliteTable(
+  'site_search_daily',
+  {
+    siteId: integer('site_id')
+      .notNull()
+      .references(() => sites.id, { onDelete: 'cascade' }),
+    /** YYYY-MM-DD. */
+    day: text('day').notNull(),
+    clicks: integer('clicks').notNull(),
+    impressions: integer('impressions').notNull(),
+    /** Google's average position that day: a period's is weighted by impressions. */
+    position: real('position').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.siteId, t.day] })],
+);
+
 export const serverStats = sqliteTable(
   'server_stats',
   {

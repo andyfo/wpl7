@@ -43,6 +43,7 @@ import type { SiteCronService } from './siteCron.js';
 import type { AppRoutesService } from './appRoutes.js';
 import type { AppsService } from './apps.js';
 import type { PhpUpdatesService } from './phpUpdates.js';
+import type { SearchConsoleService } from './searchConsole.js';
 
 export interface Logger {
   info(msg: string): void;
@@ -140,5 +141,7 @@ export interface CoreServices {
   apps: AppsService;
   /** PHP's releases, from php.net, and each server's site images kept on the newest. */
   phpUpdates: PhpUpdatesService;
+  /** Google Search Console: the account in Settings, each site's link to a property, and its numbers. */
+  searchConsole: SearchConsoleService;
   log: Logger;
 }

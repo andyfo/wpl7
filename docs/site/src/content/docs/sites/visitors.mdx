@@ -14,6 +14,7 @@ sources:
 ---
 
 import Screenshot from '~/components/Screenshot.astro';
+import Since from '~/components/Since.astro';
 
 A site's **Visitors** tab shows who reads the site: visitors, page views, top pages, referrers
 and countries. The panel builds it from each server's Traefik access log, so the site needs no
@@ -58,7 +59,8 @@ an address on it is kept until you count it again.
 
 ## Leave an address out
 
-Your own visits, or a monitor that looks like a browser, can be left out of the numbers.
+<Since v="0.7.0" /> Your own visits, or a monitor that looks like a browser, can be left out of the
+numbers.
 
 <Screenshot name="site-visitors-not-counted" alt="Busiest addresses with Don't count beside each address, and the Not counted list below" />
 
@@ -104,3 +106,4 @@ every week. Each lookup happens on your server, so no address leaves it.
 - [Settings](/docs/panel/settings/)
 - [The Sites list](/docs/sites/overview/)
 - [What leaves your server](/docs/security/privacy/)
+- [Google Search Console](/docs/integrations/search-console/)

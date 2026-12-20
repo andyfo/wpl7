@@ -375,6 +375,20 @@ export const SHOTS: Shot[] = [
     theme: 'light',
     prepare: steps(tab('Visitors'), button('7 days'), scrollTo('Busiest addresses')),
   },
+  {
+    name: 'site-search-console',
+    what: 'A site’s Search Console tab: clicks, impressions, the top searches and pages',
+    path: '/sites/northwind-bakery',
+    theme: 'light',
+    prepare: tab('Search Console'),
+  },
+  {
+    name: 'site-search-console-link',
+    what: 'A site not linked to Search Console yet: the properties that cover it, and Add',
+    path: '/sites/alpine-dental',
+    theme: 'light',
+    prepare: tab('Search Console'),
+  },
   { name: 'site-backups', what: 'A site’s Backups tab', path: '/sites/northwind-bakery', theme: 'light', prepare: tab('Backups') },
   {
     name: 'site-backup-settings',
@@ -539,6 +553,7 @@ export const SHOTS: Shot[] = [
   { name: 'settings-security', what: 'Settings → Security', path: '/settings?tab=security', theme: 'light' },
   { name: 'settings-mail', what: 'Settings → Mail', path: '/settings?tab=mail', theme: 'light' },
   { name: 'settings-dns', what: 'Settings → DNS', path: '/settings?tab=dns', theme: 'light' },
+  { name: 'settings-search-console', what: 'Settings → Search Console', path: '/settings?tab=search-console', theme: 'light' },
   { name: 'settings-monitoring', what: 'Settings → Monitoring', path: '/settings?tab=monitoring', theme: 'light' },
   { name: 'settings-updates', what: 'Settings → Updates', path: '/settings?tab=updates', theme: 'light' },
   { name: 'login', what: 'The sign-in page', path: '/login', theme: 'both', signedOut: true },

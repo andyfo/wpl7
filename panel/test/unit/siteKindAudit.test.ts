@@ -174,6 +174,7 @@ const SITE_QUERY_REVIEW: Record<string, Record<string, Verdict>> = {
     apply: both("slugs from Traefik's log, which only hosted sites are in"),
     exclusionRows: NAMES,
   },
+  'services/searchConsole.ts': { sync: both("a linked site's domains: a site hosted elsewhere is in Search Console too") },
   'services/wildcardSites.ts': { sweepWildcardSites: hosted('hostedSites()') },
   'services/wpBulk.ts': { createBatch: both('bulk runs reach both kinds') },
   'services/siteCron.ts': { tick: hosted('hostedSites()'), runningOn: both('by its cron lines, which only a PHP site has, and PHP sites are hosted') },
@@ -339,6 +340,7 @@ const SITE_APP_REVIEW: Record<string, Record<string, AppVerdict>> = {
     ownBackupBeforeUpdates: APP_NAMES,
   },
   'services/traffic.ts': { apply: apps('a PHP site has visitor statistics too'), exclusionRows: APP_NAMES },
+  'services/searchConsole.ts': { sync: apps("a linked site's domains, whatever it runs") },
   'services/wildcardSites.ts': { sweepWildcardSites: ANY_SITE },
   'services/wpBulk.ts': { createBatch: wordpress('isPhpSite(') },
   'services/siteCron.ts': {
@@ -592,6 +594,7 @@ const SITE_IMAGE_REVIEW: Record<string, Record<string, ImageVerdict>> = {
     apply: images('an app has visitor statistics too'),
     exclusionRows: images('reads names and ids only'),
   },
+  'services/searchConsole.ts': { sync: images("a linked site's domains, whatever it runs") },
   'services/wildcardSites.ts': {
     sweepWildcardSites: images('rebuilds only containers labelled wpl7.role=wordpress, by their router labels, and an app\'s container has neither'),
   },

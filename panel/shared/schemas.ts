@@ -270,6 +270,8 @@ export const jobTypes = [
   'app.deploy',
   // One of a container app's mounts, filled from an uploaded archive.
   'app.mountUpload',
+  // A site added to Google Search Console and verified there: a DNS record or a file on the site.
+  'site.searchConsoleAdd',
 ] as const;
 export type JobType = (typeof jobTypes)[number];
 
@@ -2140,6 +2142,40 @@ export const trafficExclusionCreateBody = z
     note: z.string().trim().max(200).optional(),
   })
   .strict();
+
+/**
+ * The Google client Settings -> Search Console signs in with (services/searchConsole.ts). The secret
+ * may be left out to keep the one saved; a new client ID without one is refused there.
+ */
+export const searchConsoleClientBody = z
+  .object({
+    clientId: z
+      .string()
+      .trim()
+      .max(200)
+      .regex(/^[\w.-]+\.apps\.googleusercontent\.com$/, 'A client ID ends in .apps.googleusercontent.com'),
+    clientSecret: z.string().trim().min(8).max(200).optional(),
+  })
+  .strict();
+
+/** Where Google sends the browser back to. Google adds parameters of its own: no `.strict()`. */
+export const searchConsoleCallbackQuery = z.object({
+  state: z.string().max(200).optional(),
+  code: z.string().max(2000).optional(),
+  error: z.string().max(200).optional(),
+});
+
+export const searchConsoleLinkBody = z.object({ property: z.string().trim().min(3).max(300) }).strict();
+
+/** `dns`: a Domain property, verified by a TXT record in Cloudflare. `file`: a URL-prefix one, by a file on the site. */
+export const searchConsoleAddBody = z.object({ method: z.enum(['dns', 'file']) }).strict();
+export type SearchConsoleAddMethod = z.infer<typeof searchConsoleAddBody>['method'];
+
+export const SEARCH_PERIODS = ['7d', '28d', '3m', '12m', '16m', 'all'] as const;
+export type SearchPeriod = (typeof SEARCH_PERIODS)[number];
+export const searchConsoleReportQuery = z.object({ period: z.enum(SEARCH_PERIODS).default('28d') }).strict();
+
+export const searchConsoleSitemapBody = z.object({ url: z.string().trim().url().max(500) }).strict();
 
 // ---------------------------------------------------------------------------
 // Mail

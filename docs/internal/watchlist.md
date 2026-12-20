@@ -54,6 +54,8 @@ for a reason; remove one once there is nothing left to watch.
 | [AI assistants' address lists](#ai-assistants-address-lists) | Medium | 2026-12-03 16:52 UTC | All 13 lists pass, 1,222 ranges merged. New: Anthropic's `Claude-Agent` publishes 10 addresses in a TOML file (`/.well-known/sail`) the panel does not read |
 | [Traefik: the Cloudflare token from a file](#traefik-the-cloudflare-token-from-a-file) | Medium | 2026-12-08 19:26 UTC | Traefik v3.7.21 (`traefik:v3.7`) imports lego v5.7.0 (#14343, from v3.7.20); `GetOrFile` and `NewDNSProvider` unchanged; Traefik keeps the client, in 3.8.1 too |
 | [Cloudflare: API tokens as the panel takes them](#cloudflare-api-tokens-as-the-panel-takes-them) | Medium | 2026-12-08 19:26 UTC | Formats page unchanged since 2026-10-23; List Zones takes Zone Read, List DNS Records DNS Read or Write; `cfoat_` still not refused; token creation redesigned 2026-11-06, the panel's hint not compared with it |
+| [Google's Search Console and Site Verification APIs](#googles-search-console-and-site-verification-apis) | Medium | 2026-12-20 13:47 UTC | As built: `siteEntry` and `permissionLevel`; Search Analytics with `dataState=all`, `metadata.first_incomplete_date`, 25,000 rows, 16 months, Pacific Time; platform properties (`sc-creator-profile:`) listed since 2026-12-09, skipped; `DNS_TXT` for `INET_DOMAIN`, `FILE` for `SITE` |
+| [Google sign-in: Personal mode, scopes and tokens](#google-sign-in-personal-mode-scopes-and-tokens) | Medium | 2026-12-20 13:47 UTC | Personal mode: creator only, no verification, no 7-day expiry, a one-time choice; the secret shown once; clients unused for 6 months deleted; `webmasters` and `siteverification.verify_only` not restricted |
 | [Cloudflare's and Jetpack's address lists](#cloudflares-and-jetpacks-address-lists) | Low | 2026-09-30 07:23 UTC | All three answer |
 | [Ubuntu's `nftables.service`](#ubuntus-nftablesservice) | Low | 2026-09-29 | Disabled by default on 26.04 |
 | [The docs site's toolchain and its screenshot image](#the-docs-sites-toolchain-and-its-screenshot-image) | Low | 2026-10-07 07:33 UTC | Starlight 0.42.5, Astro 7.3.6, Playwright 1.63.0, oxipng 10.2.1 are the latest; the `braces` and `postcss-selector-parser` advisories have no fix the site can take |
@@ -1036,6 +1038,74 @@ for a reason; remove one once there is nothing left to watch.
   and [List DNS Records](https://developers.cloudflare.com/api/resources/dns/subresources/records/methods/list/).
 - **When it changes:** widen `cloudflareTokenSchema`, and follow with `DnsAccount.check`, the hint
   in `web/src/components/settings/DnsTab.tsx`, docs/dns.md and `deploy/.env.example`.
+
+## Google's Search Console and Site Verification APIs
+
+- **Priority:** Medium
+- **Last checked:** 2026-12-20 13:47 UTC, against Google's reference pages while the feature was
+  built.
+  - [Search Analytics](https://developers.google.com/webmaster-tools/v1/searchanalytics/query):
+    `dataState` is `final` by default, `all` adds the newest days and returns
+    `metadata.first_incomplete_date`. `rowLimit` is 1 to 25,000. `includingRegex` on `page` takes
+    RE2. Days are in Pacific Time, final after 2 to 3 days, and kept 16 months.
+  - [Sites](https://developers.google.com/webmaster-tools/v1/sites): `siteEntry[]` with `siteUrl`
+    and `permissionLevel` (`siteOwner`, `siteFullUser`, `siteRestrictedUser`,
+    `siteUnverifiedUser`). Platform properties (`sc-creator-profile:`, YouTube, Instagram, TikTok,
+    X) are in the list since 2026-12-09, and the API cannot add them.
+  - [Sitemaps](https://developers.google.com/webmaster-tools/v1/sitemaps): `sitemap[]`, with
+    64-bit counts as strings. Submitting needs `webmasters`.
+  - [Site Verification](https://developers.google.com/site-verification/v1/webResource/getToken):
+    `DNS_TXT` for `INET_DOMAIN`, `FILE` for `SITE`. A file's name is its token, and its content
+    `google-site-verification: <token>`. `insert` needs the token in place first.
+  - [Limits](https://developers.google.com/webmaster-tools/limits): 1,200 Search Analytics queries
+    a minute per site and per user.
+- **What we rely on:** `panel/src/services/searchConsole.ts` fetches a linked site's days with
+  `dimensions: ['date']` and `dataState: 'all'`. It fetches again from `first_incomplete_date`, and
+  from 3 days before the newest day it has. Top searches and pages come live, 10 rows each.
+  `propertyKind` and `matchRank` read `sc-domain:` and URL-prefix names, and skip any other kind.
+  Add asks `getToken`, places the record or file, calls `insert` again while Google answers 400,
+  then `sites.add`. `test/googleFake.ts` answers as Google does, and every test runs against it.
+- **The problem:** a renamed field or a changed default shows as a site's "The last fetch failed"
+  note, or as numbers that stop at a date. If `dataState=all` stopped returning
+  `first_incomplete_date`, provisional days would no longer be fetched again. A new kind of website
+  property would not be offered for linking.
+- **Check:** the [Search Central blog](https://developers.google.com/search/blog) since the last
+  check, for the Search Console API, and the reference pages above. With a connected account, a
+  linked site's Search Console tab shows whether a real fetch works.
+- **When it changes:** change `searchConsole.ts` and `test/googleFake.ts` together, then
+  `docs/site/src/content/docs/integrations/search-console.mdx`.
+
+## Google sign-in: Personal mode, scopes and tokens
+
+- **Priority:** Medium
+- **Last checked:** 2026-12-20 13:47 UTC.
+  - [Personal mode](https://support.google.com/cloud/answer/15544987): only the account that made
+    the app can sign in, others get `client_user_mismatch`. No OAuth verification, no user cap, no
+    7-day expiry. A one-time choice: it never becomes External or Internal. It offers Web
+    application clients with authorized redirect URIs. The secret shows once, in the "OAuth client
+    created" dialog.
+  - Since June 2025, Google deletes OAuth clients unused for six months
+    ([announcement](https://developers.googleblog.com/en/usability-and-safety-updates-to-google-auth-platform/)).
+  - [Web server flow](https://developers.google.com/identity/protocols/oauth2/web-server):
+    `access_type=offline` with `prompt=consent` returns a `refresh_token`.
+    `refresh_token_expires_in` comes only with time-limited access. `scope` lists what was
+    granted, which granular consent can leave short. `invalid_grant` means revoked or expired.
+    Redirect URIs must be HTTPS, localhost aside, and not an IP address.
+  - Neither `webmasters` nor `siteverification.verify_only` is on Google's restricted list.
+- **What we rely on:** **Settings → Search Console** says to make a Personal mode client of the type
+  Web application (`SearchConsoleTab.tsx`, and the docs page's steps). `SearchConsoleService` asks
+  for `openid email webmasters siteverification.verify_only`, offline, with `prompt=consent`. It
+  refuses a connection without `webmasters`, and turns Add off without `verify_only`. It reads the
+  email from the `id_token`, disconnects on `invalid_grant`, and shows `refresh_token_expires_in`
+  as the day Google ends the access.
+- **The problem:** the setup steps describe Google's screens, which change. If Personal mode got a
+  token lifetime, or went away, every linked site's numbers would stop until someone connects again.
+  Settings shows that as a problem, and the sites' tabs as "Not updating".
+- **Check:** the Personal mode page and the web server flow page, and the Google Developers Blog's
+  Google Auth Platform posts since the last check.
+- **When it changes:** the hint in `SearchConsoleTab.tsx`, the steps in
+  `docs/site/src/content/docs/integrations/search-console.mdx`, and `startConnect`,
+  `finishConnect` or `refresh` in `searchConsole.ts`.
 
 ## Cloudflare's and Jetpack's address lists
 

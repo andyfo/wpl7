@@ -187,6 +187,8 @@ export function summarizeJob(type: JobType | string, payload: unknown, names: Na
         return str(p.sourceHost) ? `From ${str(p.sourceHost)}` : null;
       case 'site.shell':
         return str(p.command) ? maskShell(str(p.command)!) : null;
+      case 'site.searchConsoleAdd':
+        return p.method === 'dns' ? 'Verified by a DNS record' : p.method === 'file' ? 'Verified by a file on the site' : null;
       case 'app.mountUpload':
         return str(p.mount) ? `Into ${str(p.mount)}` : null;
       case 'app.deploy': {

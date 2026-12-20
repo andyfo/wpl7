@@ -1,0 +1,304 @@
+/**
+ * Search Console per site (services/searchConsole.ts): the Google sign-in, which properties cover a
+ * site, the numbers fetched and kept, a period's report, and sitemaps - against a fake Google.
+ */
+import { eq } from 'drizzle-orm';
+import { describe, expect, it } from 'vitest';
+import { siteSearchConsole, siteSearchDaily, sites, type SiteRow } from '../../src/db/schema.js';
+import {
+  SCOPE_SEARCH_CONSOLE,
+  SCOPE_VERIFY,
+  addMonths,
+  matchRank,
+  narrowTo,
+  pacificDay,
+  periodStart,
+} from '../../src/services/searchConsole.js';
+import { FAKE_CLIENT_ID, FAKE_CLIENT_SECRET, FakeGoogle, type FakeRow } from '../googleFake.js';
+import { makeWorld, type TestWorld } from '../helpers.js';
+
+const ALL_SCOPES = ['openid', 'email', SCOPE_SEARCH_CONSOLE, SCOPE_VERIFY];
+
+async function world(env: Record<string, string> = {}) {
+  const google = new FakeGoogle();
+  const w = await makeWorld({ googleFetch: google.fetch, env: { TLS_MODE: 'letsencrypt', ...env } });
+  return { w, google, sc: w.core.searchConsole };
+}
+
+/** A signed-in account, as the callback leaves it. */
+async function connected(env: Record<string, string> = {}, scopes = ALL_SCOPES) {
+  const t = await world(env);
+  await t.sc.setClient(FAKE_CLIENT_ID, FAKE_CLIENT_SECRET);
+  const state = new URL(t.sc.startConnect('admin')).searchParams.get('state')!;
+  expect(await t.sc.finishConnect({ state, code: t.google.issueCode(scopes) })).toBe('connected');
+  return t;
+}
+
+function addSite(w: TestWorld, slug: string, domains: string[], extra: Partial<typeof sites.$inferInsert> = {}): SiteRow {
+  const now = Date.now();
+  return w.db
+    .insert(sites)
+    .values({
+      slug,
+      title: slug,
+      domains: JSON.stringify(domains),
+      isLive: 1,
+      phpVersion: '8.3',
+      status: 'running',
+      dbName: slug,
+      dbUser: slug,
+      dbPassword: 'x',
+      containerName: `wp-${slug}`,
+      createdAt: now,
+      updatedAt: now,
+      ...extra,
+    })
+    .returning()
+    .get();
+}
+
+const row = (day: string, clicks: number, impressions: number, position: number): FakeRow => ({
+  keys: [day],
+  clicks,
+  impressions,
+  ctr: impressions ? clicks / impressions : 0,
+  position,
+});
+
+describe('Search Console: connecting a Google account', () => {
+  it('signs in with the client, keeps the refresh token out of every answer, and says who is connected', async () => {
+    const { sc, google } = await world();
+    expect(sc.status()).toMatchObject({ clientId: '', secretSet: false, connectProblem: 'Save the client ID and secret first.', account: null });
+    await sc.setClient(FAKE_CLIENT_ID, FAKE_CLIENT_SECRET);
+    const status = sc.status();
+    expect(status).toMatchObject({
+      clientId: FAKE_CLIENT_ID,
+      secretSet: true,
+      redirectUri: 'https://panel.example.test/api/search-console/callback',
+      connectProblem: null,
+    });
+
+    const url = new URL(sc.startConnect('admin'));
+    expect(url.origin + url.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth');
+    expect(Object.fromEntries(url.searchParams)).toMatchObject({
+      client_id: FAKE_CLIENT_ID,
+      redirect_uri: 'https://panel.example.test/api/search-console/callback',
+      response_type: 'code',
+      access_type: 'offline',
+      prompt: 'consent',
+      scope: ALL_SCOPES.join(' '),
+    });
+    const state = url.searchParams.get('state')!;
+    expect(await sc.finishConnect({ state, code: google.issueCode(ALL_SCOPES, 'owner@example.com') })).toBe('connected');
+    const after = sc.status();
+    expect(after.account).toMatchObject({ email: 'owner@example.com', connectedBy: 'admin', canVerify: true, expiresAt: null });
+    expect(after.problem).toBeNull();
+    expect(JSON.stringify(after)).not.toMatch(/refresh-|GOCSPX/);
+
+    // A state is good for one try.
+    expect(await sc.finishConnect({ state, code: google.issueCode(ALL_SCOPES) })).toBe('expired');
+    expect(await sc.finishConnect({ state: 'made-up', code: google.issueCode(ALL_SCOPES) })).toBe('expired');
+  });
+
+  it('says why Connect cannot be used without a domain or without HTTPS', async () => {
+    expect((await world({ TLS_MODE: 'none' })).sc.status().connectProblem).toMatch(/HTTPS/);
+    const noDomain = await world({ PANEL_DOMAIN: '' });
+    await noDomain.sc.setClient(FAKE_CLIENT_ID, FAKE_CLIENT_SECRET);
+    // `npm run dev`: Google takes localhost.
+    expect(noDomain.sc.status().redirectUri).toBe(`http://localhost:${noDomain.w.config.port}/api/search-console/callback`);
+    (noDomain.w.config as { nodeEnv: string }).nodeEnv = 'production';
+    expect(noDomain.sc.status().connectProblem).toMatch(/PANEL_DOMAIN/);
+    expect(() => noDomain.sc.startConnect('admin')).toThrow(/PANEL_DOMAIN/);
+  });
+
+  it('refuses a sign-in that did not allow Search Console, and hands the access back', async () => {
+    const { sc, google } = await world();
+    await sc.setClient(FAKE_CLIENT_ID, FAKE_CLIENT_SECRET);
+    const state = new URL(sc.startConnect('admin')).searchParams.get('state')!;
+    expect(await sc.finishConnect({ state, code: google.issueCode(['openid', 'email', SCOPE_VERIFY]) })).toBe('failed');
+    expect(sc.connected()).toBe(false);
+    expect(sc.status().problem).toMatch(/Search Console was not allowed/);
+    expect(google.revoked).toHaveLength(1);
+
+    const denied = new URL(sc.startConnect('admin')).searchParams.get('state')!;
+    expect(await sc.finishConnect({ state: denied, error: 'access_denied' })).toBe('denied');
+  });
+
+  it('can link without the permission to verify, and says Add needs it', async () => {
+    const { w, sc } = await connected({}, ['openid', 'email', SCOPE_SEARCH_CONSOLE]);
+    expect(sc.status().account?.canVerify).toBe(false);
+    const site = addSite(w, 'acme', ['example.com']);
+    expect((await sc.addOptions(site)).dns.problem).toMatch(/did not allow verifying sites/);
+  });
+
+  it('disconnects for good when Google no longer takes the refresh token', async () => {
+    const { w, sc, google } = await connected();
+    const site = addSite(w, 'acme', ['example.com']);
+    google.properties.set('sc-domain:example.com', { permission: 'siteOwner' });
+    google.refreshTokens.clear();
+    google.accessTokens.clear();
+    await expect(sc.properties(true)).rejects.toThrow(/no longer accepts/);
+    expect(sc.connected()).toBe(false);
+    expect(sc.status().problem).toMatch(/Connect again/);
+    expect((await sc.siteView(site)).connected).toBe(false);
+  });
+
+  it('ends the connection when the client ID changes, and asks for its secret', async () => {
+    const { sc, google } = await connected();
+    await expect(sc.setClient('999-other.apps.googleusercontent.com', undefined)).rejects.toThrow(/client secret too/);
+    // The same client with a new secret keeps it.
+    await sc.setClient(FAKE_CLIENT_ID, FAKE_CLIENT_SECRET);
+    expect(sc.connected()).toBe(true);
+    await sc.setClient('999-other.apps.googleusercontent.com', 'GOCSPX-another-secret');
+    expect(sc.connected()).toBe(false);
+    expect(google.revoked).toHaveLength(1);
+  });
+});
+
+describe('Search Console: which properties cover a site', () => {
+  it("ranks the site's own Domain property first, and narrows a parent domain's to the site", () => {
+    const hosts = ['example.com', 'www.example.com'];
+    expect(matchRank('sc-domain:example.com', hosts)).toBe(0);
+    expect(matchRank('https://example.com/', hosts)).toBe(1);
+    expect(matchRank('http://www.example.com/', hosts)).toBe(3);
+    expect(matchRank('https://example.com/blog/', hosts)).toBe(5);
+    expect(matchRank('sc-domain:example.org', hosts)).toBeNull();
+    expect(matchRank('sc-creator-profile:youtube/@example', hosts)).toBeNull();
+    expect(matchRank('sc-domain:example.com', ['shop.example.com'])).toBe(4);
+
+    expect(narrowTo('sc-domain:example.com', ['www.example.com', 'example.com'])).toBeNull();
+    expect(narrowTo('sc-domain:example.com', ['shop.example.com'])).toEqual(['shop.example.com']);
+    expect(narrowTo('https://example.com/', ['shop.example.com'])).toBeNull();
+  });
+
+  it("lists the account's matching properties, closest first, and leaves platform properties out", async () => {
+    const { w, sc, google } = await connected();
+    for (const p of ['https://example.com/', 'sc-domain:example.com', 'sc-domain:example.org', 'http://www.example.com/']) {
+      google.properties.set(p, { permission: 'siteOwner' });
+    }
+    google.properties.set('https://example.com/shop/', { permission: 'siteUnverifiedUser' });
+    const site = addSite(w, 'acme', ['example.com', 'www.example.com']);
+    const view = await sc.siteView(site);
+    expect(view.matches.map((m) => [m.property, m.permission])).toEqual([
+      ['sc-domain:example.com', 'owner'],
+      ['https://example.com/', 'owner'],
+      ['http://www.example.com/', 'owner'],
+      ['https://example.com/shop/', 'unverified'],
+    ]);
+    expect((await sc.properties()).map((p) => p.property)).not.toContain('sc-creator-profile:youtube/@example');
+  });
+});
+
+describe('Search Console: the numbers', () => {
+  it('fetches 16 months at link time, totals a period from what is kept, and fills the days nobody saw', async () => {
+    const { w, sc, google } = await connected();
+    google.properties.set('sc-domain:example.com', { permission: 'siteOwner' });
+    const today = pacificDay(Date.now());
+    const d = (n: number) => {
+      const x = new Date(`${today}T00:00:00Z`);
+      x.setUTCDate(x.getUTCDate() - n);
+      return x.toISOString().slice(0, 10);
+    };
+    google.daily.set('sc-domain:example.com', [row(d(400), 1, 10, 9), row(d(5), 10, 100, 4), row(d(3), 30, 300, 8)]);
+    google.firstIncompleteDate = d(2);
+    google.top = { query: [{ keys: ['harbor yoga'], clicks: 20, impressions: 90, ctr: 0.22, position: 2.5 }], page: [] };
+    const site = addSite(w, 'acme', ['example.com']);
+
+    const link = await sc.link(site, 'sc-domain:example.com', 'admin');
+    expect(link).toMatchObject({ property: 'sc-domain:example.com', linkedBy: 'admin', syncError: null, onlyHosts: null });
+    const first = google.bodiesOf('searchAnalytics/query')[0]!;
+    expect(first).toMatchObject({ endDate: today, dimensions: ['date'], dataState: 'all', type: 'web' });
+    expect(first.startDate! < d(480)).toBe(true);
+    expect(first).not.toHaveProperty('dimensionFilterGroups');
+    expect(w.db.select().from(siteSearchDaily).all()).toHaveLength(3);
+
+    const report = await sc.report(site, '7d');
+    expect(report.from).toBe(d(9));
+    expect(report.to).toBe(d(3));
+    expect(report.days).toHaveLength(7);
+    expect(report.days.find((x) => x.day === d(4))).toEqual({ day: d(4), clicks: 0, impressions: 0, position: null });
+    expect(report.totals.clicks).toBe(40);
+    expect(report.totals.impressions).toBe(400);
+    expect(report.totals.ctr).toBeCloseTo(0.1);
+    // Weighted by impressions: (4 x 100 + 8 x 300) / 400.
+    expect(report.totals.position).toBeCloseTo(7);
+    expect(report.incompleteFrom).toBe(d(2));
+    expect(report.queries).toEqual([{ key: 'harbor yoga', clicks: 20, impressions: 90, ctr: 0.22, position: 2.5 }]);
+    expect((await sc.report(site, 'all')).totals.clicks).toBe(41);
+
+    // The next fetch starts a few days before the first day Google may still change.
+    await sc.sync(site.id);
+    expect(google.bodiesOf('searchAnalytics/query').at(-1)!.startDate).toBe(d(6));
+
+    expect(sc.unlink(site.id)).toBe(true);
+    expect(w.db.select().from(siteSearchDaily).all()).toEqual([]);
+    await expect(sc.report(site, '7d')).rejects.toThrow(/not linked/);
+  });
+
+  it("narrows a parent domain's property to the site's own pages", async () => {
+    const { w, sc, google } = await connected();
+    google.properties.set('sc-domain:example.com', { permission: 'siteOwner' });
+    const site = addSite(w, 'shop', ['shop.example.com']);
+    expect((await sc.link(site, 'sc-domain:example.com', null)).onlyHosts).toEqual(['shop.example.com']);
+    expect(google.bodiesOf('searchAnalytics/query')[0]!.dimensionFilterGroups).toEqual([
+      { groupType: 'and', filters: [{ dimension: 'page', operator: 'includingRegex', expression: '^https?://(shop\\.example\\.com)(:[0-9]+)?(/|$)' }] },
+    ]);
+  });
+
+  it('refuses a property the account does not have, or has not verified, and a second link', async () => {
+    const { w, sc, google } = await connected();
+    google.properties.set('https://example.com/', { permission: 'siteUnverifiedUser' });
+    google.properties.set('sc-domain:example.com', { permission: 'siteFullUser' });
+    const site = addSite(w, 'acme', ['example.com']);
+    await expect(sc.link(site, 'sc-domain:example.org', null)).rejects.toThrow(/not a property of the connected Google account/);
+    await expect(sc.link(site, 'https://example.com/', null)).rejects.toThrow(/not verified/);
+    await sc.link(site, 'sc-domain:example.com', null);
+    await expect(sc.link(site, 'sc-domain:example.com', null)).rejects.toThrow(/already linked/);
+  });
+
+  it('keeps the link when a fetch fails, with the error on it', async () => {
+    const { w, sc, google } = await connected();
+    google.properties.set('sc-domain:example.com', { permission: 'siteOwner' });
+    const site = addSite(w, 'acme', ['example.com']);
+    await sc.link(site, 'sc-domain:example.com', null);
+    google.properties.delete('sc-domain:example.com');
+    await expect(sc.syncAll()).resolves.toEqual({ synced: 0, failed: 1 });
+    expect(w.db.select().from(siteSearchConsole).where(eq(siteSearchConsole.siteId, site.id)).get()!.syncError).toMatch(/sufficient permission/);
+  });
+});
+
+describe('Search Console: sitemaps', () => {
+  it("suggests the sitemap robots.txt names, and submits only one on the site's own address", async () => {
+    const { w, sc, google } = await connected();
+    google.properties.set('https://example.com/', { permission: 'siteOwner' });
+    google.robots.set('example.com', 'User-agent: *\nSitemap: https://cdn.example.net/sitemap.xml\nSitemap: https://example.com/sitemap_index.xml\n');
+    const site = addSite(w, 'acme', ['example.com']);
+    await sc.link(site, 'https://example.com/', null);
+    expect(await sc.sitemaps(site)).toEqual({ sitemaps: [], suggested: 'https://example.com/sitemap_index.xml' });
+
+    await expect(sc.submitSitemap(site, 'https://cdn.example.net/sitemap.xml')).rejects.toThrow(/site's own address/);
+    const after = await sc.submitSitemap(site, 'https://example.com/sitemap_index.xml');
+    expect(after.sitemaps).toEqual([
+      expect.objectContaining({ path: 'https://example.com/sitemap_index.xml', isPending: true, errors: 0, warnings: 0 }),
+    ]);
+  });
+
+  it("suggests WordPress's own sitemap when robots.txt names none", async () => {
+    const { w, sc, google } = await connected();
+    google.properties.set('https://example.com/', { permission: 'siteOwner' });
+    const site = addSite(w, 'acme', ['example.com']);
+    await sc.link(site, 'https://example.com/', null);
+    expect((await sc.sitemaps(site)).suggested).toBe('https://example.com/wp-sitemap.xml');
+  });
+});
+
+describe('Search Console: periods', () => {
+  it('counts months as Search Console does, to the last day of a shorter month', () => {
+    expect(addMonths('2026-05-31', -3)).toBe('2026-02-28');
+    expect(addMonths('2026-03-15', -16)).toBe('2024-11-15');
+    expect(periodStart('2026-10-03', '7d')).toBe('2026-09-27');
+    expect(periodStart('2026-10-03', '28d')).toBe('2026-09-06');
+    expect(periodStart('2026-10-03', '3m')).toBe('2026-07-04');
+    expect(periodStart('2026-10-03', '16m')).toBe('2025-06-04');
+  });
+});

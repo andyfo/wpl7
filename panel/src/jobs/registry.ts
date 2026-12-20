@@ -21,6 +21,7 @@ import {
   siteUpdateDomainsPayload,
 } from './handlers/sites.js';
 import { siteObjectCache, siteObjectCachePayload } from './handlers/caches.js';
+import { siteSearchConsoleAdd, siteSearchConsoleAddPayload } from './handlers/searchConsole.js';
 import {
   backupCreate,
   backupCreatePayload,
@@ -255,6 +256,8 @@ const registry: Partial<Record<JobType, RegistryEntry>> = {
   'app.deploy': entry(appDeployPayload, appDeploy, plusBackup(60 * 60_000), appDeployQueuedCancel) as RegistryEntry,
   // Two runs of half an hour at most each (list, unpack), and a restart.
   'app.mountUpload': entry(appMountUploadPayload, appMountUpload, 65 * 60_000, appMountUploadQueuedCancel) as RegistryEntry,
+  // A few calls to Google, and two minutes of waiting at most for it to see a new DNS record.
+  'site.searchConsoleAdd': entry(siteSearchConsoleAddPayload, siteSearchConsoleAdd, 10 * 60_000) as RegistryEntry,
 };
 
 export function getRegistry(): Partial<Record<JobType, RegistryEntry>> {
