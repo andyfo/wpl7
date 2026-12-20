@@ -74,6 +74,10 @@ const PUBLIC_ROUTES = new Set([
   // An upload link's file, sent by an AI app's shell: the link's token, in X-WPL7-Upload-Token,
   // is checked by the route itself (routes/files.ts), and opens one declared file.
   '/api/file-uploads',
+  // Google's redirect back from a sign-in, which the SameSite=Strict session cookie does not come
+  // along on: the one-time state a signed-in Connect made is checked by the route itself
+  // (routes/searchConsole.ts).
+  '/api/search-console/callback',
 ]);
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 

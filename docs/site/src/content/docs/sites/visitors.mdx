@@ -5,6 +5,7 @@ sidebar:
   order: 12
 sources:
   - panel/web/src/pages/SiteDetail.tsx
+  - panel/web/src/components/visitors/NotCounted.tsx
   - panel/web/src/pages/Settings.tsx
   - panel/src/services/traffic.ts
   - panel/src/lib/accessLog.ts
@@ -13,6 +14,7 @@ sources:
 ---
 
 import Screenshot from '~/components/Screenshot.astro';
+import Since from '~/components/Since.astro';
 
 A site's **Visitors** tab shows who reads the site: visitors, page views, top pages, referrers
 and countries. The panel builds it from each server's Traefik access log, so the site needs no
@@ -52,7 +54,30 @@ blocks it on every server. See [Blocked addresses](/docs/security/blocked-addres
 The list is the one part of the statistics that keeps personal data. Under
 **Settings → Monitoring → Visitor statistics**, set **Keep visitor addresses for (days)**, or
 switch off **Record visitor addresses (Busiest addresses, per-site)**. Switching it off deletes
-the addresses already stored, and the other numbers carry on.
+the addresses already stored, and the other numbers carry on. The **Not counted** list stays:
+an address on it is kept until you count it again.
+
+## Leave an address out
+
+<Since v="0.7.0" /> Your own visits, or a monitor that looks like a browser, can be left out of the
+numbers.
+
+<Screenshot name="site-visitors-not-counted" alt="Busiest addresses with Don't count beside each address, and the Not counted list below" />
+
+1. In **Busiest addresses**, choose **Don't count** next to the address. To type one in, choose
+   **Add an address** under **Not counted**.
+2. Check the address. A range such as `192.0.2.0/24` works too. An IPv6 address comes filled in
+   as its `/64`, which covers every address one home or office uses.
+3. Under **Applies to**, choose **This site** or **All sites**, and add a note if you like.
+4. Choose **Don't count**.
+
+From the next minute, the address's requests are left out of every number on the tab: visitors,
+page views, crawlers and Busiest addresses. Security still sees them. What was counted before
+stays.
+
+**Not counted** lists the addresses left out of this site, its own and those for all sites.
+**Count again** takes one off the list, for every site it applied to. Requests it made while it
+was on the list are not filled in.
 
 ## How visitors stay anonymous
 
@@ -70,6 +95,8 @@ every week. Each lookup happens on your server, so no address leaves it.
 - A crawler that presents itself as a browser counts as a visitor.
 - Only requests that reach Traefik count. Pages a CDN serves from its cache never arrive.
 - The first read of a server's log goes back six hours at most. Nothing older is filled in.
+- An address is left out, or counted again, from the panel's next read of the server's log,
+  about a minute later. Visits counted before stay, and visits left out are not filled in later.
 - A request for a path a [container app](/docs/sites/container/) takes of another site's domain
   counts for the app, not for that site.
 
@@ -79,3 +106,4 @@ every week. Each lookup happens on your server, so no address leaves it.
 - [Settings](/docs/panel/settings/)
 - [The Sites list](/docs/sites/overview/)
 - [What leaves your server](/docs/security/privacy/)
+- [Google Search Console](/docs/integrations/search-console/)

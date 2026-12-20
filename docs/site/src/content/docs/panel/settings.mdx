@@ -1,12 +1,13 @@
 ---
 title: Settings
-description: "Every Settings tab: defaults for new sites, backups, security, mail, DNS, monitoring and updates."
+description: "Every Settings tab: defaults for new sites, backups, security, mail, DNS, Search Console, monitoring and updates."
 sidebar:
   order: 1
 sources:
   - panel/web/src/pages/Settings.tsx
   - panel/web/src/components/backups/BackupSettingsFields.tsx
   - panel/web/src/components/settings/DnsTab.tsx
+  - panel/web/src/components/settings/SearchConsoleTab.tsx
   - panel/web/src/components/security/SettingsCards.tsx
   - panel/web/src/components/UpdatesCard.tsx
   - panel/src/services/settings.ts
@@ -17,9 +18,10 @@ sources:
 import Screenshot from '~/components/Screenshot.astro';
 import Since from '~/components/Since.astro';
 
-<Since v="0.3.0-beta.2" /> **Settings** holds what applies to the whole panel, in seven tabs. The
-first five are one form. **Save settings** saves the changes on every tab at once, and a dot marks
-a tab with changes not saved yet. **DNS** and **Updates** act at once, with buttons of their own.
+<Since v="0.3.0-beta.2" /> **Settings** holds what applies to the whole panel, in eight tabs. Five
+of them are one form. **Save settings** saves the changes on every tab at once, and a dot marks a
+tab with changes not saved yet. **DNS**, **Search Console** and **Updates** act at once, with
+buttons of their own.
 
 On the stable channel, the same settings are cards on one long page, without the DNS tab.
 
@@ -107,6 +109,12 @@ The mail relay itself is set in `deploy/.env`, as [How mail works](/docs/mail/ov
 
 <Since v="0.3.0-beta.2" /> This tab holds the Cloudflare token and each server's wildcard
 certificate, as [Cloudflare DNS](/docs/integrations/cloudflare/) describes.
+
+## Search Console
+
+<Since v="0.7.0" /> This tab holds the Google client and the Google account the panel reads each
+site's search numbers with, as [Google Search Console](/docs/integrations/search-console/)
+describes.
 
 ## Monitoring
 

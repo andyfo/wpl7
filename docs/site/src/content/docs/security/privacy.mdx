@@ -20,6 +20,7 @@ sources:
   - panel/src/services/freshDns.ts
   - panel/src/services/housekeeping.ts
   - panel/src/services/connections.ts
+  - panel/src/services/searchConsole.ts
   - panel/src/lib/crawlerVerify.ts
   - panel/src/config.ts
   - deploy/docker-compose.yml
@@ -59,6 +60,7 @@ server's address.
 | Your DNS resolver | Mail checks, going live, moving a site | The names and addresses being checked | Only when you use them |
 | The nameservers of each domain a mail check looks up | Mail checks: the Setup guide, DKIM & DMARC, and the Mail page's reverse DNS | The names being checked | Only when you use them |
 | The old site of an import | While an import pulls it, and once to tell its plugin to stop when you disconnect or delete the import | Signed requests for the list of its files, their contents and its tables' rows | **Disconnect** on the site page, or **Delete import** |
+| Google: sign-in, Search Console and Site Verification | <Since v="0.7.0" /> With a Google account connected: every 6 hours for each linked site, when a site's **Search Console** tab opens, and when you link or add a site or submit a sitemap | The client ID and secret, and the account's tokens. Each linked property, with dates, and the site's own addresses when the property covers other sites too. For **Add to Search Console**, the domain or address to verify. | **Disconnect** in **Settings → Search Console**. Pausing **Search Console** stops only the fetches every 6 hours. |
 | A [site hosted elsewhere](/docs/sites/external/) | Its address every minute, its plugin every hour, and for every scan, update, backup, command and login | A request for its home page. Signed requests to WPL7 Connect, with what each one asks for: updates, files and rows for a backup, a command's arguments. | **Disconnect** on the site's **Settings** tab |
 
 **Send feedback** on the About page sends nothing from the panel. A bug report or a feature request
@@ -84,7 +86,9 @@ The panel hands its own mail to your [relay](/docs/reference/glossary/#relay), l
 ## Your own servers and destinations
 
 The panel connects to every server you add over SSH. It asks every running site for its home page
-for the uptime check, and a new domain for its home page when the site goes live. Offsite copies go
+for the uptime check, and a new domain for its home page when the site goes live. A site linked to
+[Search Console](/docs/integrations/search-console/) is asked for its `robots.txt`, to fill in its
+sitemap. The panel asks for it only at a public address, never on its own network. Offsite copies go
 to the destinations you add.
 
 ## Installing and updating

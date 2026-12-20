@@ -38,6 +38,7 @@ import { fileFromTar } from '../src/services/imageArchive.js';
 import { AppRoutesService } from '../src/services/appRoutes.js';
 import { AppsService } from '../src/services/apps.js';
 import { PhpUpdatesService } from '../src/services/phpUpdates.js';
+import { SearchConsoleService } from '../src/services/searchConsole.js';
 import { repositoryOf } from '../src/services/dockerCleanup.js';
 import { TarWriter } from '../src/lib/tarWriter.js';
 import { SPEC_LABEL, fitCpus, serviceSpecHash } from '../src/services/docker.js';
@@ -1724,6 +1725,8 @@ export async function makeWorld(
     catalogFetch?: typeof fetch;
     /** Answers for php.net and GitHub's PHP advisories; absent = unreachable. */
     phpFetch?: typeof fetch;
+    /** Google's APIs for Search Console (test/googleFake.ts); every call fails without one. */
+    googleFetch?: (url: string, init?: RequestInit) => Promise<Response>;
   } = {},
 ): Promise<TestWorld> {
   const config = opts.config ?? makeTestConfig(opts.env);
@@ -1964,6 +1967,11 @@ export async function makeWorld(
   core.siteCron = new SiteCronService(core);
   core.apps = new AppsService(core);
   core.phpUpdates = new PhpUpdatesService(core, opts.phpFetch ?? (async () => new Response('', { status: 503 })));
+  // No network in tests: Google refuses every call unless a test hands it a FakeGoogle (test/googleFake.ts),
+  // and no site answers for its robots.txt unless a test hands the service the fake's pageGet.
+  core.searchConsole = new SearchConsoleService(db, config, settings, dns, connections, log, opts.googleFetch ?? (async () => new Response('', { status: 503 })));
+  core.searchConsole.verifyWaitMs = 0;
+  core.searchConsole.pageGet = async () => ({ status: 503, location: null, text: '' });
   // The hourly check of each external site and every uptime probe are what the alerts hear from.
   core.connections.attachEvents({ checked: (site, conn) => core.alerts.connectorChecked(site, conn) });
   core.monitor.attachExternal(core.connections, {

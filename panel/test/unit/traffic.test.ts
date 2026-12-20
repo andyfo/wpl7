@@ -445,3 +445,100 @@ describe('countries, crawlers and addresses', () => {
     expect(w.deps.traffic.siteTraffic(siteId, 1, 90).totals.requests).toBe(2);
   });
 });
+
+describe('addresses left out', () => {
+  const OTHER = { RouterName: 'wp-other@docker', ServiceName: 'wp-other@docker' };
+  const GOOGLEBOT = 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
+
+  it("leaves an address out of one site's statistics, and a range out of every site's", async () => {
+    const w = await makeWorld();
+    const acme = addSite(w, 'acme');
+    const other = addSite(w, 'other');
+    const traffic = w.deps.traffic;
+    traffic.addExclusion({ address: '203.0.113.7', siteId: acme, note: 'The office', by: 'admin' });
+    traffic.addExclusion({ address: '2001:db8:1:2::/64', siteId: null, note: null, by: 'admin' });
+
+    await ingest(w, [
+      // The office on acme, a page and a crawler request: neither counts.
+      hit(),
+      hit({ 'request_User-Agent': GOOGLEBOT }),
+      // The same address on the other site counts: it is left out of acme only.
+      hit(OTHER),
+      // Any address in the /64, on either site: left out everywhere.
+      hit({ ClientHost: '2001:db8:1:2:aaaa:bbbb:cccc:dddd' }),
+      hit({ ...OTHER, ClientHost: '2001:db8:1:2::9' }),
+      // Somebody else counts as ever.
+      hit({ ClientHost: '198.51.100.4' }),
+    ]);
+
+    const a = traffic.siteTraffic(acme, 1, 1);
+    expect(a.totals).toMatchObject({ requests: 1, pageViews: 1, visitors: 1, botRequests: 0 });
+    expect(a.topIps.map((r) => r.ip)).toEqual(['198.51.100.4']);
+    expect(a.topCrawlers).toEqual([]);
+    const o = traffic.siteTraffic(other, 1, 1);
+    expect(o.totals).toMatchObject({ requests: 1, pageViews: 1, visitors: 1 });
+    expect(o.topIps.map((r) => r.ip)).toEqual(['203.0.113.7']);
+  });
+
+  it('counts an address again once it is taken off, and fills nothing in', async () => {
+    const w = await makeWorld();
+    const acme = addSite(w, 'acme');
+    const traffic = w.deps.traffic;
+    const entry = traffic.addExclusion({ address: '203.0.113.0/24', siteId: null, note: null, by: null });
+    await ingest(w, [hit(), hit({ RequestPath: '/blog/' })]);
+    expect(traffic.siteTraffic(acme, 1, 1).totals.requests).toBe(0);
+
+    expect(traffic.removeExclusion(entry.id)).toMatchObject({ address: '203.0.113.0/24', siteSlug: null });
+    await ingest(w, [hit({ RequestPath: '/kontakt' })]);
+    expect(traffic.siteTraffic(acme, 1, 1).totals).toMatchObject({ requests: 1, pageViews: 1 });
+    expect(traffic.exclusions()).toEqual([]);
+    expect(() => traffic.removeExclusion(entry.id)).toThrow(/not found/);
+  });
+
+  it("lists what applies to a site - its own and every site's - newest first", async () => {
+    const w = await makeWorld();
+    const acme = addSite(w, 'acme');
+    const other = addSite(w, 'other');
+    const traffic = w.deps.traffic;
+    traffic.addExclusion({ address: '192.0.2.1', siteId: null, note: 'Monitor', by: 'admin' }, 1000);
+    traffic.addExclusion({ address: '192.0.2.2', siteId: acme, note: null, by: null }, 2000);
+    traffic.addExclusion({ address: '192.0.2.3', siteId: other, note: null, by: null }, 3000);
+
+    expect(traffic.exclusions(acme).map((x) => [x.address, x.siteSlug])).toEqual([
+      ['192.0.2.2', 'acme'],
+      ['192.0.2.1', null],
+    ]);
+    expect(traffic.exclusions().map((x) => x.address)).toEqual(['192.0.2.3', '192.0.2.2', '192.0.2.1']);
+    expect(traffic.exclusions(acme)[1]).toMatchObject({ note: 'Monitor', createdBy: 'admin', createdAt: 1000 });
+  });
+
+  it('stores the canonical form, and refuses what it cannot use or already covers', async () => {
+    const w = await makeWorld();
+    const acme = addSite(w, 'acme');
+    const traffic = w.deps.traffic;
+    const add = (address: string, siteId: number | null) => traffic.addExclusion({ address, siteId, note: null, by: null });
+
+    expect(add('2001:DB8:0:0:1::7/64', null).address).toBe('2001:db8::/64');
+    expect(() => add('nonsense', null)).toThrow(/not an IP address/);
+    expect(() => add('10.0.0.0/4', null)).toThrow(/too wide/);
+    // Covered where it would apply: by the same entry, or by a wider one for every site.
+    expect(() => add('2001:db8::5', acme)).toThrow('Already not counted: 2001:db8::/64 on all sites');
+    add('198.51.100.0/24', acme);
+    expect(() => add('198.51.100.0/24', acme)).toThrow('Already not counted: 198.51.100.0/24');
+    // A site's own entry does not cover every site, so this one is new.
+    expect(add('198.51.100.7', null).siteSlug).toBeNull();
+  });
+
+  it("goes with its site, and leaves Security's listeners every request", async () => {
+    const w = await makeWorld();
+    const acme = addSite(w, 'acme');
+    const seen: string[] = [];
+    w.deps.traffic.onEvents((_server, events) => seen.push(...events.map((e) => e.clientIp)));
+    w.deps.traffic.addExclusion({ address: '203.0.113.7', siteId: acme, note: null, by: null });
+    await ingest(w, [hit()]);
+    expect(seen).toEqual(['203.0.113.7']);
+
+    w.db.delete(sites).where(eq(sites.id, acme)).run();
+    expect(w.deps.traffic.exclusions()).toEqual([]);
+  });
+});

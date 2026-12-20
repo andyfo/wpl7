@@ -44,6 +44,7 @@ import type {
   SiteMonitorDto,
   SiteSummary,
   SiteTrafficDto,
+  TrafficExclusionDto,
   SiteWpStatusDto,
   SystemAboutDto,
   SystemVersionDto,
@@ -276,6 +277,30 @@ export const useSiteTraffic = (slug: string, days: number) =>
     queryFn: () => api<SiteTrafficDto>(`/api/sites/${slug}/traffic?days=${days}`),
     refetchInterval: 60_000,
   });
+
+/** The addresses a site's visitor statistics do not count: its own, and those for all sites. */
+export const useTrafficExclusions = (slug: string) =>
+  useQuery({
+    queryKey: ['traffic-exclusions', slug],
+    queryFn: () => api<{ items: TrafficExclusionDto[] }>(`/api/traffic/exclusions?siteSlug=${slug}`).then((r) => r.items),
+  });
+
+export function useAddTrafficExclusion() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { address: string; siteSlug?: string; note?: string }) =>
+      api<TrafficExclusionDto>('/api/traffic/exclusions', { method: 'POST', body }),
+    onSettled: () => qc.invalidateQueries({ queryKey: ['traffic-exclusions'] }),
+  });
+}
+
+export function useRemoveTrafficExclusion() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: number) => api<void>(`/api/traffic/exclusions/${id}`, { method: 'DELETE' }),
+    onSettled: () => qc.invalidateQueries({ queryKey: ['traffic-exclusions'] }),
+  });
+}
 
 /**
  * A site's FTP logins and how to connect. Polled fast while a change is on its way to the

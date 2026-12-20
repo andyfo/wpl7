@@ -41,6 +41,7 @@ import { registerMiscRoutes } from './routes/misc.js';
 import { registerSystemRoutes } from './routes/system.js';
 import { registerServerRoutes } from './routes/servers.js';
 import { registerDnsRoutes } from './routes/dns.js';
+import { registerSearchConsoleRoutes } from './routes/searchConsole.js';
 import { registerTerminalRoutes } from './routes/terminal.js';
 import { registerMailRoutes } from './routes/mail.js';
 import { registerSecurityRoutes } from './routes/security.js';
@@ -135,6 +136,7 @@ export async function buildServer(
   registerSystemRoutes(app, deps);
   registerServerRoutes(app, deps);
   registerDnsRoutes(app, deps);
+  registerSearchConsoleRoutes(app, deps);
   registerTerminalRoutes(app, deps);
   registerMailRoutes(app, deps);
   registerSecurityRoutes(app, deps);

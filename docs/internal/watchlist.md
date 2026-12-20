@@ -54,6 +54,8 @@ for a reason; remove one once there is nothing left to watch.
 | [AI assistants' address lists](#ai-assistants-address-lists) | Medium | 2026-12-03 16:52 UTC | All 13 lists pass, 1,222 ranges merged. New: Anthropic's `Claude-Agent` publishes 10 addresses in a TOML file (`/.well-known/sail`) the panel does not read |
 | [Traefik: the Cloudflare token from a file](#traefik-the-cloudflare-token-from-a-file) | Medium | 2026-12-08 19:26 UTC | Traefik v3.7.21 (`traefik:v3.7`) imports lego v5.7.0 (#14343, from v3.7.20); `GetOrFile` and `NewDNSProvider` unchanged; Traefik keeps the client, in 3.8.1 too |
 | [Cloudflare: API tokens as the panel takes them](#cloudflare-api-tokens-as-the-panel-takes-them) | Medium | 2026-12-08 19:26 UTC | Formats page unchanged since 2026-10-23; List Zones takes Zone Read, List DNS Records DNS Read or Write; `cfoat_` still not refused; token creation redesigned 2026-11-06, the panel's hint not compared with it |
+| [Google's Search Console and Site Verification APIs](#googles-search-console-and-site-verification-apis) | Medium | 2026-12-20 16:31 UTC | As built: `siteEntry` and `permissionLevel`; Search Analytics with `dataState=all`, 25,000 rows, 16 months, Pacific Time; the discovery document names `metadata.firstIncompleteDate`, the reference page `first_incomplete_date`, both read; platform properties (`sc-creator-profile:`) listed since 2026-12-09, skipped; `DNS_TXT` for `INET_DOMAIN`, `FILE` for `SITE` |
+| [Google sign-in: Personal mode, scopes and tokens](#google-sign-in-personal-mode-scopes-and-tokens) | Medium | 2026-12-20 13:47 UTC | Personal mode: creator only, no verification, no 7-day expiry, a one-time choice; the secret shown once; clients unused for 6 months deleted; `webmasters` and `siteverification.verify_only` not restricted |
 | [Cloudflare's and Jetpack's address lists](#cloudflares-and-jetpacks-address-lists) | Low | 2026-09-30 07:23 UTC | All three answer |
 | [Ubuntu's `nftables.service`](#ubuntus-nftablesservice) | Low | 2026-09-29 | Disabled by default on 26.04 |
 | [The docs site's toolchain and its screenshot image](#the-docs-sites-toolchain-and-its-screenshot-image) | Low | 2026-10-07 07:33 UTC | Starlight 0.42.5, Astro 7.3.6, Playwright 1.63.0, oxipng 10.2.1 are the latest; the `braces` and `postcss-selector-parser` advisories have no fix the site can take |
@@ -65,7 +67,7 @@ for a reason; remove one once there is nothing left to watch.
 | [The WordPress image's entrypoint, as an import and `wpl7-start` rely on it](#the-wordpress-images-entrypoint-as-an-import-and-wpl7-start-rely-on-it) | Medium | 2026-11-24 06:45 UTC | Acts on a `php-fpm` first argument; seeds only an empty folder; writes wp-config.php only when absent, from the site folder's `wp-config-docker.php` before its own |
 | [WPL7 Connect's floor: WordPress 5.2 and PHP 7.0](#wpl7-connects-floor-wordpress-52-and-php-70) | Medium | 2026-12-08 19:26 UTC | PHP 7.0 on 0.52% (with 7.1 0.83%), WordPress before 5.2 2.95%; the 7.0 leg passes; PHP 8.6.0 out, matrix still ends at 8.5, move proposed; Docker test not run at this check |
 | [WordPress's upgrader, as WPL7 Connect drives it](#wordpresss-upgrader-as-wpl7-connect-drives-it) | Medium | 2026-12-08 19:26 UTC | 7.2.0 out 2026-12-08: since the last check only `update-core.php`'s file lists changed (r65543, r65716); the field guide has nothing on the upgraders; Docker test not run at this check |
-| [WordPress's shutdown, as WPL7 Connect answers an activation that ended PHP](#wordpresss-shutdown-as-wpl7-connect-answers-an-activation-that-ended-php) | Medium | 2026-11-20 09:48 UTC | WordPress 7.1.4 and 7.1.5: output is flushed at `shutdown` priority 1, and the fatal error handler stays out of an activation; the Docker test passes |
+| [WordPress's shutdown, as WPL7 Connect answers an activation that ended PHP](#wordpresss-shutdown-as-wpl7-connect-answers-an-activation-that-ended-php) | Medium | 2026-12-20 07:50 UTC | WordPress 7.2.0 and trunk hold every line relied on; the one commit since (r66011) only adds a `require` to wp-settings.php; Docker test not run at this check |
 | [WP-CLI: a plugin's status after a failed install or activation](#wp-cli-a-plugins-status-after-a-failed-install-or-activation) | Low | 2026-11-20 09:58 UTC | WP-CLI 2.12.0: `--skip-plugins` lets go of `active_plugins` at `plugins_loaded`, so the listing has each plugin's real status; an activation that fails during `install --activate` is only a warning |
 | [WordPress 7.2: sudo mode and Application Passwords](#wordpress-72-sudo-mode-and-application-passwords) | Medium | 2026-12-08 19:26 UTC | 7.2.0 out 2026-12-08 without sudo mode; Application Passwords authenticate as in 7.1.5; tests not run at this check; retarget to 7.3 or remove, proposed |
 | [WP Godmode's `godmode` command on WPL7 Connect](#wp-godmodes-godmode-command-on-wpl7-connect) | Medium | 2026-12-04 10:37 UTC | 2.0.3 registers it but is not released; 2.0.2 is the latest. The panel's calls pass in a Docker test; no chat ran. The docs name 2.0.3 |
@@ -75,9 +77,9 @@ for a reason; remove one once there is nothing left to watch.
 | [sodium_compat for PHP 7.0 in CI](#sodium_compat-for-php-70-in-ci) | Low | 2026-10-09 15:55 UTC | 1.24.2 is the newest 1.x and takes PHP 7; 2.x needs 8.1 |
 | [WP-CLI 2.12 in the plugins' Docker tests](#wp-cli-212-in-the-plugins-docker-tests) | Low | 2026-12-03 17:25 UTC | 2.12.0 is the last 2.x; WP-CLI 3 needs PHP 7.2.24, and the oldest cases run 7.1 |
 | [GNU tar: its words for a file that changes while it is read](#gnu-tar-its-words-for-a-file-that-changes-while-it-is-read) | Low | 2026-11-25 10:47 UTC | 1.35 on Ubuntu 24.04 and 26.04: exit 1 and three messages for a file changed, removed or shorter while read; exit 2 for one it cannot read |
-| [The MariaDB image's bash and client, as the database browser and imports rely on them](#the-mariadb-images-bash-and-client-as-the-database-browser-and-imports-rely-on-them) | Medium | 2026-11-19 08:16 UTC | `mariadb:11.4` (11.4.13 on Ubuntu 24.04, rebuilt 2026-11-11) has bash 5.2 with `/dev/tcp`, and its client refuses a dump's commands; the engine test passes |
+| [The MariaDB image's bash and client, as the database browser and imports rely on them](#the-mariadb-images-bash-and-client-as-the-database-browser-and-imports-rely-on-them) | Medium | 2026-12-20 07:50 UTC | `mariadb:11.4` is now 11.4.14 (rebuilt 2026-12-16) on Ubuntu 24.04.5: bash 5.2.21 opens `/dev/tcp`, client 15.2 still refuses the four commands; the engine test passes, 19 of 19, on arm64 |
 | [Adminer: the pinned build and its advisories](#adminer-the-pinned-build-and-its-advisories) | High | 2026-12-08 19:13 UTC | 6.3.2 (2026-12-04) is out, bug fixes only, no new advisory; still pinned at 6.3.1-wpl7.1, move proposed; hooks unchanged in its file; base still PHP 8.4.28 |
-| [wordpress.org's directory, as the panel's closed flag reads it](#wordpressorgs-directory-as-the-panels-closed-flag-reads-it) | Medium | 2026-11-19 11:43 UTC | The feed still calls `bbpress` and `bbpress-private-replies` closed and misses `captcha`; the directory answers as `wporgListing` reads them |
+| [wordpress.org's directory, as the panel's closed flag reads it](#wordpressorgs-directory-as-the-panels-closed-flag-reads-it) | Medium | 2026-12-20 07:49 UTC | The feed no longer calls the five bbPress plugins closed (`closed: 0`) and still misses `captcha`; the directory answers as `wporgListing` reads them |
 | [Google's crawler address lists](#googles-crawler-address-lists) | Medium | 2026-12-03 16:52 UTC | Both answer: 589 prefixes, none wider than a /27 or a /64; Google's page names no new list |
 | [ssh2: how a channel closes, as the panel's SSH channels rely on it](#ssh2-how-a-channel-closes-as-the-panels-ssh-channels-rely-on-it) | Low | 2026-11-15 10:57 UTC | 1.17.0 is the latest; channels half-open by default, `destroy()` never marks one destroyed, `'close'` waits for `'end'` or an unreadable stream |
 | [ssh2: ed25519 keys from its own generator](#ssh2-ed25519-keys-from-its-own-generator) | Low | 2026-11-24 14:29 UTC | Open upstream since 2024, fix #1515 waiting for review; 1.17.0 cuts 1 key in 256 short; the panel does not use it |
@@ -1037,6 +1039,81 @@ for a reason; remove one once there is nothing left to watch.
 - **When it changes:** widen `cloudflareTokenSchema`, and follow with `DnsAccount.check`, the hint
   in `web/src/components/settings/DnsTab.tsx`, docs/dns.md and `deploy/.env.example`.
 
+## Google's Search Console and Site Verification APIs
+
+- **Priority:** Medium
+- **Last checked:** 2026-12-20 16:31 UTC, against Google's reference pages while the feature was
+  built, and the discovery document (revision 20261216) after a review.
+  - [Search Analytics](https://developers.google.com/webmaster-tools/v1/searchanalytics/query):
+    `dataState` is `final` by default, `all` adds the newest days and returns the first day Google
+    may still change. The reference page spells it `metadata.first_incomplete_date`; the
+    [discovery document](https://searchconsole.googleapis.com/$discovery/rest?version=v1)'s
+    `Metadata` schema, like every other field of the API, `firstIncompleteDate`. `rowLimit` is 1
+    to 25,000. `includingRegex` on `page` takes RE2. Days are in Pacific Time, final after 2 to 3
+    days, and kept 16 months.
+  - [Sites](https://developers.google.com/webmaster-tools/v1/sites): `siteEntry[]` with `siteUrl`
+    and `permissionLevel` (`siteOwner`, `siteFullUser`, `siteRestrictedUser`,
+    `siteUnverifiedUser`). Platform properties (`sc-creator-profile:`, YouTube, Instagram, TikTok,
+    X) are in the list since 2026-12-09, and the API cannot add them.
+  - [Sitemaps](https://developers.google.com/webmaster-tools/v1/sitemaps): `sitemap[]`, with
+    64-bit counts as strings. Submitting needs `webmasters`.
+  - [Site Verification](https://developers.google.com/site-verification/v1/webResource/getToken):
+    `DNS_TXT` for `INET_DOMAIN`, `FILE` for `SITE`. A file's name is its token, and its content
+    `google-site-verification: <token>`. `insert` needs the token in place first.
+  - [Limits](https://developers.google.com/webmaster-tools/limits): 1,200 Search Analytics queries
+    a minute per site and per user.
+- **What we rely on:** `panel/src/services/searchConsole.ts` fetches a linked site's days with
+  `dimensions: ['date']` and `dataState: 'all'`, and reads the first incomplete day in either
+  spelling. It fetches again from 3 days before that day or the last fetch's day, whichever is
+  earlier, and keeps the days before that whatever Google answers later. It replaces no stored day
+  older than 15 months, which Google may no longer have. Top searches and pages come live, 10 rows each.
+  `propertyKind` and `matchRank` read `sc-domain:` and URL-prefix names, and skip any other kind.
+  Add asks `getToken`, places the record or file, calls `insert` again while Google answers 400,
+  then `sites.add`. `test/googleFake.ts` answers as Google does, and every test runs against it.
+- **The problem:** a renamed field or a changed default shows as a site's "The last fetch failed"
+  note, or as numbers that stop at a date. If `dataState=all` stopped returning the
+  first incomplete day in either spelling, provisional days would no longer be fetched again. A new kind of website
+  property would not be offered for linking.
+- **Check:** the [Search Central blog](https://developers.google.com/search/blog) since the last
+  check, for the Search Console API, and the reference pages above. With a connected account, a
+  linked site's Search Console tab shows whether a real fetch works.
+- **When it changes:** change `searchConsole.ts` and `test/googleFake.ts` together, then
+  `docs/site/src/content/docs/integrations/search-console.mdx`.
+
+## Google sign-in: Personal mode, scopes and tokens
+
+- **Priority:** Medium
+- **Last checked:** 2026-12-20 13:47 UTC.
+  - [Personal mode](https://support.google.com/cloud/answer/15544987): only the account that made
+    the app can sign in, others get `client_user_mismatch`. No OAuth verification, no user cap, no
+    7-day expiry. A one-time choice: it never becomes External or Internal. It offers Web
+    application clients with authorized redirect URIs. The secret shows once, in the "OAuth client
+    created" dialog.
+  - Since June 2025, Google deletes OAuth clients unused for six months
+    ([announcement](https://developers.googleblog.com/en/usability-and-safety-updates-to-google-auth-platform/)).
+  - [Web server flow](https://developers.google.com/identity/protocols/oauth2/web-server):
+    `access_type=offline` with `prompt=consent` returns a `refresh_token`.
+    `refresh_token_expires_in` comes only with time-limited access. `scope` lists what was
+    granted, which granular consent can leave short. `invalid_grant` means revoked or expired.
+    Redirect URIs must be HTTPS, localhost aside, and not an IP address. Revoking a token "removes
+    all OAuth 2.0 scopes previously granted to a project", ending every token of that grant.
+  - Neither `webmasters` nor `siteverification.verify_only` is on Google's restricted list.
+- **What we rely on:** **Settings → Search Console** says to make a Personal mode client of the type
+  Web application (`SearchConsoleTab.tsx`, and the docs page's steps). `SearchConsoleService` asks
+  for `openid email webmasters siteverification.verify_only`, offline, with `prompt=consent`. It
+  refuses a connection without `webmasters`, and turns Add off without `verify_only`. It reads the
+  email and `sub` from the `id_token`, disconnects on `invalid_grant`, and shows
+  `refresh_token_expires_in` as the day Google ends the access. Connecting the same account again
+  revokes nothing, since that would end the new token too; another account's old token is revoked.
+- **The problem:** the setup steps describe Google's screens, which change. If Personal mode got a
+  token lifetime, or went away, every linked site's numbers would stop until someone connects again.
+  Settings shows that as a problem, and the sites' tabs as "Not updating".
+- **Check:** the Personal mode page and the web server flow page, and the Google Developers Blog's
+  Google Auth Platform posts since the last check.
+- **When it changes:** the hint in `SearchConsoleTab.tsx`, the steps in
+  `docs/site/src/content/docs/integrations/search-console.mdx`, and `startConnect`,
+  `finishConnect` or `refresh` in `searchConsole.ts`.
+
 ## Cloudflare's and Jetpack's address lists
 
 - **Priority:** Low
@@ -1310,11 +1387,12 @@ for a reason; remove one once there is nothing left to watch.
 ## WordPress's shutdown, as WPL7 Connect answers an activation that ended PHP
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-20 09:48 UTC. In WordPress 7.1.4, `default-filters.php` hooks
-  `wp_ob_end_flush_all` to `shutdown` at priority 1, `wp-settings.php` registers
-  `shutdown_action_hook` as a shutdown function, and `WP_Fatal_Error_Handler::handle()` returns at
-  once while `WP_SANDBOX_SCRAPING` is defined, which `plugin_sandbox_scrape()` does. The Docker
-  test's activation cases pass on 7.1.5.
+- **Last checked:** 2026-12-20 07:50 UTC. Since the last check, only r66011 (2026-12-14) touched
+  the four files: it adds a `require` to `wp-settings.php`. At tag 7.2.0 and on trunk,
+  `default-filters.php` hooks `wp_ob_end_flush_all` to `shutdown` at priority 1, `wp-settings.php`
+  registers `shutdown_action_hook` as a shutdown function, and `WP_Fatal_Error_Handler::handle()`
+  returns at once while `WP_SANDBOX_SCRAPING` is defined, which `plugin_sandbox_scrape()` does. The
+  Docker test was not run at this check; it last passed on 7.1.5, on 2026-11-20.
 - **The problem:** a plugin can end PHP while WordPress activates it, after WordPress saved it as
   active. Breakdance's first activation does: `exit(wp_redirect(...))` to its onboarding page.
   WPL7 Connect then answers the panel from WordPress's `shutdown` action, at `PHP_INT_MIN`, ahead
@@ -1597,11 +1675,11 @@ for a reason; remove one once there is nothing left to watch.
 ## The MariaDB image's bash and client, as the database browser and imports rely on them
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-19 08:16 UTC. `mariadb:11.4` was rebuilt on 2026-11-11 and is still
-  MariaDB 11.4.13 on Ubuntu 24.04.5. Its bash is 5.2.21 and opens `/dev/tcp`. Its client, 15.2,
-  refuses `\!`, `system`, `source` and `LOAD DATA LOCAL INFILE` with the import flags. The engine
-  test `panel/test/engine/dbBrowser.test.ts` passes on it, 19 of 19, run on the image's arm64
-  build.
+- **Last checked:** 2026-12-20 07:50 UTC. `mariadb:11.4` was rebuilt on 2026-12-16 and is now
+  MariaDB 11.4.14 on Ubuntu 24.04.5. Its bash is still 5.2.21 and opens `/dev/tcp`. Its client,
+  still 15.2, refuses `\!`, `system`, `source` and `LOAD DATA LOCAL INFILE` with the import flags.
+  The engine test `panel/test/engine/dbBrowser.test.ts` passes on it, 19 of 19, run on the image's
+  arm64 build.
 - **The problem:** two things lean on the image.
   - A site's **Database** tab reaches MariaDB through `docker exec`. The relay (`RELAY_CMD` in
     `panel/src/services/dbBrowser.ts`) is `bash -c 'exec 3<>/dev/tcp/127.0.0.1/3306 …'` inside
@@ -1680,12 +1758,13 @@ for a reason; remove one once there is nothing left to watch.
 ## wordpress.org's directory, as the panel's closed flag reads it
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-19 11:43 UTC. Unchanged: the feed still says `closed: 1` for
-  `bbpress` (2.6.22 now) and `bbpress-private-replies`, and `closed: null` for `captcha`. The
-  directory answers as below: a 200 with `slug` and `version` for `bbpress`, a 404 with
-  `error: "closed"`, `closed: true`, `reason: "author-request"` and the sentence for
-  `wp-gdpr-compliance`, "Plugin not found." and "Theme not found" for slugs it does not have, and
-  a 200 for `twentytwentyfive`.
+- **Last checked:** 2026-12-20 07:49 UTC. The feed changed: it now says `closed: 0` for all five
+  bbPress plugins it called closed on 2026-10-20, three of them with `closed_reason: "unknown"`,
+  which the panel reads as open. It still says `closed: null` for `captcha`, `display-widgets` and
+  `wp-symposium`. The directory answers as below: a 200 with `slug` and `version` for `bbpress`
+  (2.6.25 now), a 404 with `error: "closed"`, `closed: true`, `reason: "author-request"` and the
+  sentence for `wp-gdpr-compliance`, "Plugin not found." and "Theme not found" for slugs it does
+  not have, and a 200 for `twentytwentyfive`.
   At 2026-10-20 12:22 UTC the feed said `closed: 1` for five plugins that wordpress.org lists: `bbpress` (2.6.20, updated 2026-10-15), `bbpress-private-replies`,
   `bbpress-new-topic-notifications`, `bbpress-enable-tinymce-visual-tab` and
   `bbpress-direct-quotes`. Archived copies of bbPress's page from 2026-09-11 to 2026-10-15 show

@@ -8,6 +8,7 @@ import type { ExecPort, ExecResult } from '../../src/lib/exec.js';
 import { SYSTEM_INFO_SCRIPT } from '../../src/servers/systemInfo.js';
 import type { DnsResolver } from '../../src/services/mailDns.js';
 import { FakeGitHub, FakeWporg, makeWorld, type TestWorld } from '../../test/helpers.js';
+import { demoGoogle } from './searchConsole.js';
 import { ADMIN_PASSWORD, ADMIN_USER, DEV_DOMAIN, PANEL_DOMAIN, SERVERS, type DemoServer } from './data.js';
 import { DNS_TXT, DNS_A, DNS_PTR } from './dnsRecords.js';
 import { WPORG_PLUGINS } from './plugins.js';
@@ -108,6 +109,7 @@ export async function buildWorld(): Promise<TestWorld> {
     resolver: demoResolver,
     github,
     wporg,
+    googleFetch: demoGoogle.fetch,
   });
   return world;
 }

@@ -66,6 +66,12 @@ export const JOB_TYPE_INFO = {
       "Puts a container app's new image in place: pulls it by digest or loads the upload, checks it, holds the app's routes, replaces the container and waits for its health check. When that fails, the old container comes back.",
     category: 'sites',
   },
+  'site.searchConsoleAdd': {
+    label: 'Add to Search Console',
+    description:
+      "Adds the site to Google Search Console and verifies it there, with a DNS record in Cloudflare or a file in the site's web root. Both stay, as Google checks them again. Then the site is linked to it.",
+    category: 'sites',
+  },
   'app.mountUpload': {
     label: 'Fill app mount',
     description:

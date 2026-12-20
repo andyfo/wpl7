@@ -786,6 +786,76 @@ export const siteTrafficReferrers = sqliteTable(
   (t) => [primaryKey({ columns: [t.siteId, t.day, t.referrer] })],
 );
 
+/**
+ * Addresses and ranges the visitor statistics leave out: the operator's own office, a monitor
+ * that looks like a browser. Every read of the access log while the row exists skips their
+ * requests before counting anything, so they are not in the counts, the lists or Busiest
+ * addresses. The read goes by the row as it stands, not by when a request was made: a backlog
+ * read after the panel was down follows the list of the moment. Nothing is subtracted or filled in
+ * afterwards: the rollups cannot tell one address's share apart. Statistics only: Security still
+ * sees every request.
+ */
+export const trafficExclusions = sqliteTable(
+  'traffic_exclusions',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    /** Canonical address or range (shared/cidr.ts): `203.0.113.7`, `2001:db8:1:2::/64`. */
+    address: text('address').notNull(),
+    /** The one site it applies to; NULL = every site. */
+    siteId: integer('site_id').references(() => sites.id, { onDelete: 'cascade' }),
+    note: text('note'),
+    createdBy: text('created_by'),
+    createdAt: integer('created_at').notNull(),
+  },
+  (t) => [
+    uniqueIndex('traffic_exclusions_all_idx').on(t.address).where(sql`site_id IS NULL`),
+    uniqueIndex('traffic_exclusions_site_idx').on(t.siteId, t.address).where(sql`site_id IS NOT NULL`),
+  ],
+);
+
+/**
+ * The Google Search Console property a site's search numbers come from (services/searchConsole.ts):
+ * one at most per site, one the Google account in Settings -> Search Console can read. Linked by
+ * hand, or added and verified by the panel. Unlinking deletes the row and the site's daily numbers.
+ */
+export const siteSearchConsole = sqliteTable('site_search_console', {
+  siteId: integer('site_id')
+    .primaryKey()
+    .references(() => sites.id, { onDelete: 'cascade' }),
+  /** As Search Console names it: `sc-domain:example.com` (Domain) or `https://example.com/` (URL prefix). */
+  property: text('property').notNull(),
+  linkedBy: text('linked_by'),
+  linkedAt: integer('linked_at').notNull(),
+  /** The last fetch of the daily numbers that worked, and the error of the last one, when it failed. */
+  syncedAt: integer('synced_at'),
+  syncError: text('sync_error'),
+  /**
+   * The first day Google may still change (its `first_incomplete_date`): the next fetch starts there,
+   * or a few days earlier. NULL = every stored day is final.
+   */
+  incompleteFrom: text('incomplete_from'),
+});
+
+/**
+ * A linked site's Search Console numbers, one row per day (Pacific Time, Search Console's day).
+ * Kept while the link stands, also past the 16 months Google keeps them.
+ */
+export const siteSearchDaily = sqliteTable(
+  'site_search_daily',
+  {
+    siteId: integer('site_id')
+      .notNull()
+      .references(() => sites.id, { onDelete: 'cascade' }),
+    /** YYYY-MM-DD. */
+    day: text('day').notNull(),
+    clicks: integer('clicks').notNull(),
+    impressions: integer('impressions').notNull(),
+    /** Google's average position that day: a period's is weighted by impressions. */
+    position: real('position').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.siteId, t.day] })],
+);
+
 export const serverStats = sqliteTable(
   'server_stats',
   {

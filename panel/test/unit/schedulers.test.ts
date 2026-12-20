@@ -57,6 +57,7 @@ describe('built-in schedules', () => {
       'traffic-ingest',
       'update-check',
       'php-releases',
+      'search-console',
       'catalog',
       'mail-ingest',
       'adminer-idle',

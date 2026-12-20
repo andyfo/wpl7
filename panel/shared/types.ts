@@ -1693,6 +1693,126 @@ export interface SiteTrafficDto {
   countryData: boolean;
 }
 
+/**
+ * An address or range the visitor statistics leave out (services/traffic.ts): every read of the
+ * access log while the entry exists, one a minute, skips its requests.
+ */
+export interface TrafficExclusionDto {
+  id: number;
+  /** Canonical address or range: `203.0.113.7`, `2001:db8:1:2::/64`. */
+  address: string;
+  /** The one site it applies to; null = every site. */
+  siteSlug: string | null;
+  note: string | null;
+  createdBy: string | null;
+  createdAt: number;
+}
+
+/** Settings -> Search Console: the Google client the panel signs in with, and the account it reads. */
+export interface SearchConsoleStatusDto {
+  /** '' when none is saved. */
+  clientId: string;
+  /** The secret is never in an answer: only whether one is saved. */
+  secretSet: boolean;
+  /** Where Google sends the browser back: the client's Authorized redirect URI. Null when there is none. */
+  redirectUri: string | null;
+  /** Why Connect cannot be used now; null = it can. */
+  connectProblem: string | null;
+  account: SearchConsoleAccountDto | null;
+  /** What went wrong the last time the panel used the account, such as Google refusing it. */
+  problem: string | null;
+  /** Sites linked to a property. */
+  linkedSites: number;
+}
+
+export interface SearchConsoleAccountDto {
+  /** The Google account's address, when Google said it. */
+  email: string | null;
+  connectedAt: number;
+  connectedBy: string | null;
+  /** Whether Google gave the permission to verify sites: Add needs it, linking does not. */
+  canVerify: boolean;
+  /** When Google ends the access, for access given for a limited time; null = until revoked. */
+  expiresAt: number | null;
+}
+
+export interface SearchConsolePropertyDto {
+  /** As Search Console names it: `sc-domain:example.com` or `https://example.com/`. */
+  property: string;
+  kind: 'domain' | 'prefix';
+  permission: 'owner' | 'full' | 'restricted' | 'unverified';
+}
+
+/** A site's Search Console tab: its link, or what it could be linked to or added as. */
+export interface SiteSearchConsoleDto {
+  /** A Google account is connected, and Google has not refused it since. */
+  connected: boolean;
+  link: SiteSearchConsoleLinkDto | null;
+  /** The account's properties that cover the site, closest first. Empty when linked or not connected. */
+  matches: SearchConsolePropertyDto[];
+  /** Why the account's properties could not be read just now. */
+  matchesError: string | null;
+  /** The two ways the panel can add the site, each with the property it would make or why it can't. */
+  add: Record<'dns' | 'file', { property: string | null; problem: string | null }>;
+}
+
+export interface SiteSearchConsoleLinkDto {
+  property: string;
+  linkedBy: string | null;
+  linkedAt: number;
+  syncedAt: number | null;
+  syncError: string | null;
+  /**
+   * The site's hostnames a Domain property wider than the site is narrowed to; null = the whole
+   * property. Empty when none is in the property any more, after the site's names changed: the link
+   * is paused, and keeps its numbers.
+   */
+  onlyHosts: string[] | null;
+}
+
+export interface SearchRowDto {
+  /** The search, or the page's address. */
+  key: string;
+  clicks: number;
+  impressions: number;
+  /** 0 to 1. */
+  ctr: number;
+  position: number;
+}
+
+export interface SiteSearchReportDto {
+  property: string;
+  /** The days the numbers cover, YYYY-MM-DD; null when nothing is stored yet. */
+  from: string | null;
+  to: string | null;
+  totals: { clicks: number; impressions: number; ctr: number | null; position: number | null };
+  days: { day: string; clicks: number; impressions: number; position: number | null }[];
+  /** The first day whose numbers Google may still change. */
+  incompleteFrom: string | null;
+  /** Asked of Google now; null when it could not be (`liveError` says why). */
+  queries: SearchRowDto[] | null;
+  pages: SearchRowDto[] | null;
+  liveError: string | null;
+}
+
+export interface SearchSitemapDto {
+  path: string;
+  lastSubmitted: string | null;
+  lastDownloaded: string | null;
+  isPending: boolean;
+  isIndex: boolean;
+  errors: number;
+  warnings: number;
+  /** Addresses it lists, as Google last read it. */
+  submitted: number | null;
+}
+
+export interface SiteSearchSitemapsDto {
+  sitemaps: SearchSitemapDto[];
+  /** What the site's robots.txt names, or the usual address for its kind: the Submit field's start. */
+  suggested: string | null;
+}
+
 export interface SiteMonitorDto {
   slug: string;
   serverId: number;

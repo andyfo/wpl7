@@ -10,6 +10,7 @@ import {
   useSite,
   useSiteHistory,
   useSiteTraffic,
+  useTrafficExclusions,
 } from '../api/hooks';
 import type { BackupDto, SiteDetail as SiteDetailDto } from '../../../shared/types';
 import { ApiError, api } from '../api/client';
@@ -33,6 +34,9 @@ import {
   useTabParam,
 } from '../components/ui';
 import { BarChart } from '../components/BarChart';
+import { DontCountDialog, NotCountedCard, exclusionFor } from '../components/visitors/NotCounted';
+import { SiteSearchConsoleTab } from '../components/searchConsole/SiteSearchConsoleTab';
+import { CidrSet } from '../../../shared/cidr';
 import {
   BackupActions,
   DeleteBackupDialog,
@@ -78,6 +82,7 @@ import { moveBody, moveFreeze, type MoveQuiesce } from './siteMove';
 const SITE_TABS = [
   { id: 'overview', label: 'Overview' },
   { id: 'visitors', label: 'Visitors' },
+  { id: 'search', label: 'Search Console' },
   { id: 'backups', label: 'Backups' },
   { id: 'wordpress', label: 'WordPress' },
   { id: 'files', label: 'Files' },
@@ -88,7 +93,7 @@ const SITE_TABS = [
 ];
 
 /** A site hosted elsewhere has no container, FTP logins or traffic log here: what WPL7 Connect reaches. */
-const EXTERNAL_TABS = SITE_TABS.filter((t) => ['overview', 'backups', 'wordpress', 'files', 'database', 'settings'].includes(t.id));
+const EXTERNAL_TABS = SITE_TABS.filter((t) => ['overview', 'search', 'backups', 'wordpress', 'files', 'database', 'settings'].includes(t.id));
 
 /** A PHP site has everything but WordPress. */
 const PHP_TABS = SITE_TABS.filter((t) => t.id !== 'wordpress');
@@ -97,6 +102,7 @@ const PHP_TABS = SITE_TABS.filter((t) => t.id !== 'wordpress');
 const CONTAINER_TABS = [
   { id: 'overview', label: 'Overview' },
   { id: 'visitors', label: 'Visitors' },
+  { id: 'search', label: 'Search Console' },
   { id: 'deploys', label: 'Deploys' },
   { id: 'logs', label: 'Logs' },
   { id: 'database', label: 'Database' },
@@ -166,6 +172,7 @@ export function SiteDetail() {
 
       {tab === 'overview' && (external ? <ExternalOverview slug={slug} /> : <OverviewTab slug={slug} />)}
       {tab === 'visitors' && <VisitorsTab slug={slug} />}
+      {tab === 'search' && <SiteSearchConsoleTab key={slug} slug={slug} />}
       {tab === 'security' && <SiteSecurityTab slug={slug} />}
       {tab === 'backups' && <BackupsTab slug={slug} />}
       {tab === 'wordpress' && <WordPressTab slug={slug} />}
@@ -733,7 +740,10 @@ const RANGES = [
 function VisitorsTab({ slug }: { slug: string }) {
   const [days, setDays] = useState(30);
   const [blocking, setBlocking] = useState<string | null>(null);
+  /** The address the Don't count dialog opens with; '' = empty, for one typed in. */
+  const [excluding, setExcluding] = useState<string | null>(null);
   const traffic = useSiteTraffic(slug, days);
+  const exclusions = useTrafficExclusions(slug);
   // Already in the cache from the page around this tab, and the source of the origin the
   // recorded paths hang off - the log only ever gives us the path.
   const site = useSite(slug);
@@ -746,6 +756,8 @@ function VisitorsTab({ slug }: { slug: string }) {
   const label = (ts: number) =>
     new Date(ts).toLocaleString(undefined, hourly ? { hour: '2-digit', minute: '2-digit' } : { month: 'short', day: 'numeric' });
   const perDay = Math.max(1, Math.round(t.days));
+  const notCounted = new CidrSet((exclusions.data ?? []).map((x) => x.address));
+  const notCountedCount = exclusions.data?.length ?? 0;
 
   return (
     <div className="space-y-4">
@@ -769,6 +781,7 @@ function VisitorsTab({ slug }: { slug: string }) {
         </div>
         <span className="text-xs text-neutral-500">
           updates every minute · crawlers excluded
+          {notCountedCount > 0 && ` · ${notCountedCount} ${notCountedCount === 1 ? 'address' : 'addresses'} not counted`}
         </span>
       </div>
 
@@ -907,7 +920,16 @@ function VisitorsTab({ slug }: { slug: string }) {
                       {row.errors > 0 ? row.errors.toLocaleString() : '–'}
                     </td>
                     <td className="py-2 text-right text-xs text-neutral-500">{timeAgo(row.lastSeenAt)}</td>
-                    <td className="py-2 pl-2 text-right">
+                    <td className="whitespace-nowrap py-2 pl-2 text-right">
+                      {notCounted.has(row.ip) ? (
+                        <span className="px-2.5 text-xs text-neutral-400" title="On the Not counted list below">
+                          Not counted
+                        </span>
+                      ) : (
+                        <Button small variant="ghost" onClick={() => setExcluding(exclusionFor(row.ip))}>
+                          Don't count
+                        </Button>
+                      )}
                       <Button small variant="ghost" onClick={() => setBlocking(row.ip)}>
                         Block
                       </Button>
@@ -924,12 +946,15 @@ function VisitorsTab({ slug }: { slug: string }) {
         )}
       </Card>
 
+      <NotCountedCard items={exclusions.data} error={exclusions.error} onAdd={() => setExcluding('')} />
+
       <p className="text-xs text-neutral-500">
         Visitors are counted from a one-way hash of address and browser, under a key discarded every night. Addresses
         themselves are kept only as Settings → Monitoring → Visitor statistics says - and a blocked address for as long as it is
-        blocked, and 30 days after.
+        blocked, and 30 days after. One on Not counted stays until it is counted again.
       </p>
       {blocking && <BlockDialog address={blocking} siteSlug={slug} onClose={() => setBlocking(null)} />}
+      {excluding !== null && <DontCountDialog address={excluding || undefined} siteSlug={slug} onClose={() => setExcluding(null)} />}
     </div>
   );
 }

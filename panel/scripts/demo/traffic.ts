@@ -1,8 +1,8 @@
 /**
  * Two weeks of visitor statistics per site, in the rollup tables the Visitors tab and the Sites
  * list read: requests and page views by hour, one row per visitor per hour, crawlers, top pages
- * and referrers, and the busiest addresses (documentation ranges only). Country data counts as
- * downloaded, so the countries list shows.
+ * and referrers, the busiest addresses (documentation ranges only), and two addresses not counted.
+ * Country data counts as downloaded, so the countries list shows.
  */
 import { buildTable } from '../../src/services/geoip.js';
 import {
@@ -12,9 +12,10 @@ import {
   siteTrafficPaths,
   siteTrafficReferrers,
   siteVisitors,
+  trafficExclusions,
 } from '../../src/db/schema.js';
 import type { TestWorld } from '../../test/helpers.js';
-import { DAY, HOUR, ago, DEMO_NOW } from './clock.js';
+import { DAY, HOUR, MINUTE, ago, DEMO_NOW } from './clock.js';
 import { SITES, rng, seedOf } from './data.js';
 import { siteIds } from './sites.js';
 
@@ -134,5 +135,11 @@ export function seedTraffic(world: TestWorld): void {
     insert(siteTrafficIps, ips);
     insert(siteTrafficPaths, paths);
     insert(siteTrafficReferrers, referrers);
+    // Not counted: the office, one of every site's busiest addresses, left out a minute ago (after it
+    // was last seen), and an uptime monitor left out of one site.
+    insert(trafficExclusions, [
+      { address: '192.0.2.44', siteId: null, note: 'The office', createdBy: 'admin', createdAt: ago(MINUTE) },
+      { address: '203.0.113.0/28', siteId: siteIds.get('pixel-press')!, note: 'Uptime monitor', createdBy: 'admin', createdAt: ago(12 * DAY) },
+    ]);
   });
 }

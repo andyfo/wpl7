@@ -60,6 +60,11 @@ export const IGNORE = new Set(
     'Zone Resources',
     'Proxied',
     'DNS only',
+    // Google Cloud
+    'Web application',
+    'Continue',
+    'Google Search Console API',
+    'Site Verification API',
     // GitHub
     'Watch',
     'Custom',

@@ -11,10 +11,13 @@ import {
   settingsUpdateBody,
   siteSlugParam,
   siteTrafficQuery,
+  trafficExclusionCreateBody,
+  trafficExclusionsQuery,
   type BackupType,
 } from '../../shared/schemas.js';
 import { WP_LOCALES } from '../../shared/locales.js';
 import { backupBeforeUpdatesOf } from '../../shared/updateBackups.js';
+import { actorName, actorOf } from '../lib/audit.js';
 import { jobToDto, viewerOf } from '../lib/dto.js';
 import { badRequest, conflict, notFound } from '../lib/errors.js';
 import { mcpUnavailableReason } from '../lib/panelUrl.js';
@@ -160,6 +163,31 @@ export function registerMiscRoutes(app: FastifyInstance, deps: AppDeps): void {
       return deps.traffic.siteTraffic(site.id, site.serverId, req.query.days);
     },
   );
+
+  /** The addresses visitor statistics leave out: every one, or those that apply to one site. */
+  r.get('/api/traffic/exclusions', { schema: { querystring: trafficExclusionsQuery } }, async (req) => {
+    const site = req.query.siteSlug ? deps.sites.bySlug(req.query.siteSlug) : null;
+    return { items: deps.traffic.exclusions(site?.id) };
+  });
+
+  r.post('/api/traffic/exclusions', { schema: { body: trafficExclusionCreateBody } }, async (req, reply) => {
+    const site = req.body.siteSlug ? deps.sites.bySlug(req.body.siteSlug) : null;
+    const added = deps.traffic.addExclusion({ address: req.body.address, siteId: site?.id ?? null, note: req.body.note || null, by: actorName(req) });
+    req.log.info(
+      { traffic: { op: 'exclude', address: added.address, site: added.siteSlug }, ...actorOf(req) },
+      `visitor statistics: not counting ${added.address} on ${added.siteSlug ?? 'all sites'}`,
+    );
+    return reply.status(201).send(added);
+  });
+
+  r.delete('/api/traffic/exclusions/:id', { schema: { params: idParams } }, async (req, reply) => {
+    const removed = deps.traffic.removeExclusion(req.params.id);
+    req.log.info(
+      { traffic: { op: 'count again', address: removed.address, site: removed.siteSlug }, ...actorOf(req) },
+      `visitor statistics: counting ${removed.address} again on ${removed.siteSlug ?? 'all sites'}`,
+    );
+    return reply.status(204).send();
+  });
 
   // ----------------------------------------------------------------- settings
 

@@ -12,6 +12,7 @@ import { Icon } from '../components/Icon';
 import { LocaleSelect } from '../components/LocaleSelect';
 import { UpdatesCard } from '../components/UpdatesCard';
 import { DnsTab } from '../components/settings/DnsTab';
+import { SearchConsoleTab } from '../components/settings/SearchConsoleTab';
 import { cronPatternError } from '../lib/cron';
 import { describeCron } from '../../../shared/cron';
 import { MalwareScanSettingsCard, TrustedProxiesCard, trustedProxiesProblem } from '../components/security/SettingsCards';
@@ -89,6 +90,7 @@ const TABS = [
   { id: 'security', label: 'Security' },
   { id: 'mail', label: 'Mail' },
   { id: 'dns', label: 'DNS' },
+  { id: 'search-console', label: 'Search Console' },
   { id: 'monitoring', label: 'Monitoring' },
   { id: 'updates', label: 'Updates' },
 ] as const;
@@ -111,6 +113,7 @@ const CARD_TAB: Record<string, TabId> = {
   mail: 'mail',
   cloudflare: 'dns',
   wildcard: 'dns',
+  'search-console': 'search-console',
   monitoring: 'monitoring',
   alerts: 'monitoring',
   statistics: 'monitoring',
@@ -307,7 +310,7 @@ export function Settings() {
     ownSiteLimits: own.data?.ownSiteLimits ?? [],
     backupsRemoteColumn,
   };
-  const formTab = tab !== 'dns' && tab !== 'updates';
+  const formTab = tab !== 'dns' && tab !== 'search-console' && tab !== 'updates';
 
   return (
     <div className="space-y-6">
@@ -347,6 +350,7 @@ export function Settings() {
         </form>
       )}
       {tab === 'dns' && <DnsTab />}
+      {tab === 'search-console' && <SearchConsoleTab />}
       {/* Update is an action, not a setting to save, and /settings#updates has to land on it. */}
       {tab === 'updates' && (
         <div id="updates">

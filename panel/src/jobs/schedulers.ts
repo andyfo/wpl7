@@ -13,6 +13,7 @@ import { sweepSiteRuntime } from '../services/siteCaches.js';
 import { sweepPhpReleases } from '../services/phpReleases.js';
 import { sweepWildcardSites } from '../services/wildcardSites.js';
 import { FIRST_CHECK_DELAY_MS } from '../services/updates.js';
+import { SYNC_EVERY_MS } from '../services/searchConsole.js';
 import { fleetScanPass } from '../services/wpBulk.js';
 import { ScheduleStore, customCronProblem, graceMs, nextCronRun } from '../services/schedules.js';
 import { describeCron } from '../../shared/cron.js';
@@ -463,6 +464,29 @@ export class Schedulers {
         },
       },
       {
+        key: 'search-console',
+        group: 'background',
+        name: 'Search Console',
+        description: "Fetches each linked site's daily numbers from Google Search Console: the newest days again until Google calls them final.",
+        pausable: true,
+        pauseWarning: "The sites' Search Console numbers stop growing until you resume.",
+        cadence: () => ({
+          everyMs: SYNC_EVERY_MS,
+          text: 'Every 6 hours per site, checked every 10 minutes',
+          settingsHref: '/settings?tab=search-console',
+        }),
+        nextRunAt: () => s.searchConsole.nextDue(),
+        // Run now fetches every linked site; the timer, those whose six hours are up.
+        tick: async (how) => {
+          const { synced, failed } = await s.searchConsole.syncAll({ due: how !== 'manual' });
+          if (synced + failed === 0) return { idle: true };
+          if (failed > 0) {
+            return { outcome: 'failed', error: `${plural(failed, 'site')} not fetched`, message: synced > 0 ? `${plural(synced, 'site')} fetched` : null };
+          }
+          return { message: `${plural(synced, 'site')} fetched` };
+        },
+      },
+      {
         key: 'catalog',
         group: 'background',
         name: 'Recipe catalog',
@@ -720,6 +744,9 @@ export class Schedulers {
       every('catalog', 3600_000),
       // PHP's releases: a security one should reach the sites within the hour its image is out.
       every('php-releases', 15 * MIN),
+      // Search Console: each linked site every six hours, checked every ten minutes, so a restart
+      // does not put the next fetch six hours off, and a site linked meanwhile waits no longer.
+      every('search-console', 10 * MIN),
       // An update that dies before it ever gets as far as replacing the panel - a pull that
       // fails, a pre-flight that aborts - leaves this process running with the read-only
       // flag it set for itself and no boot to clear it on. Nothing else asks.

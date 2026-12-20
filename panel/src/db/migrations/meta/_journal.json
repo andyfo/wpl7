@@ -302,6 +302,20 @@
       "when": 1797511860223,
       "tag": "0042_site_upload_max_mb",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "6",
+      "when": 1797752939433,
+      "tag": "0043_traffic_exclusions",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "6",
+      "when": 1797772672502,
+      "tag": "0044_search_console",
+      "breakpoints": true
     }
   ]
 }
