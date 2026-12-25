@@ -55,6 +55,7 @@ export async function addToSearchConsole(ctx: JobContext<unknown>, s: CoreServic
     return;
   }
   const link = await sc.linkTo(site, target.property, by);
+  checkpoint(ctx, m);
   if (linked) ctx.info(`The site was linked to ${linked.property}, which is not its address any more. The numbers from it stay.`);
   ctx.info(link.syncError ? `Linked to the site. Its numbers were not fetched yet: ${link.syncError}` : 'Linked to the site, with its numbers.');
 }

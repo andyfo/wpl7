@@ -50,9 +50,13 @@ async function openHome(m: MarketingService, home: string, hosts: string[]): Pro
 /**
  * What stands between the site and search engines: its robots.txt, its home page, its sitemaps,
  * its IndexNow key, and whether Bing and Google know it. Each request goes through the outbound
- * guard. Run at setup, every 12 hours for a site that is set up, and on Check now.
+ * guard. Run at setup, every 12 hours for a site that is set up, and on Check now; one run of a site at a time.
  */
-export async function runChecks(m: MarketingService, site: SiteRow): Promise<MarketingCheckDto[]> {
+export function runChecks(m: MarketingService, site: SiteRow): Promise<MarketingCheckDto[]> {
+  return m.lookAt('checks', site, (now) => check(m, now));
+}
+
+async function check(m: MarketingService, site: SiteRow): Promise<MarketingCheckDto[]> {
   const out: MarketingCheckDto[] = [];
   const origin = m.origin(site);
   const home = m.home(site);
@@ -270,7 +274,7 @@ export async function runChecks(m: MarketingService, site: SiteRow): Promise<Mar
   const googleKey = m.settings.key('google');
   if (googleKey) out.push(await safeBrowsing(m, googleKey, home));
 
-  // Switched off meanwhile: what it refused says nothing of the site.
+  // Switched off or stopped meanwhile: what was refused says nothing of the site.
   m.assertOn();
   const { setUpAt } = m.update(site.id, { checks: JSON.stringify(out), checkedAt: Date.now() });
   if (setUpAt) await checksAlerts(m, site, out).catch((err: unknown) => m.log.warn(`Marketing: alert for ${site.slug} not sent: ${err instanceof Error ? err.message : String(err)}`));

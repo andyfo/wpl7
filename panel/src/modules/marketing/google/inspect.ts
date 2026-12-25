@@ -9,6 +9,7 @@ import { indexedAlert } from '../alerts.js';
 import { and, asc, count, desc, eq, gt, gte, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { PageIndexDto, PageIndexInfo, PageIndexState, SiteIndexDto } from '../../../../shared/marketing/types.js';
 import type { SiteRow } from '../../api.js';
+import { during } from '../runtime.js';
 import { mktIndexDaily, mktPages, mktSites } from '../schema.js';
 import type { MarketingService } from '../service.js';
 import { indexState, inspectUrl, InspectionQuotaError, pickToInspect } from './inspection.js';
@@ -92,13 +93,18 @@ export async function inspectDue(m: MarketingService, sc: SearchConsoleService, 
     for (const [i, url] of picked.entries()) {
       if (!m.isOn) return { asked, failed };
       // Settings may allow fewer a day by now, or none.
-      if (used + i >= m.settings.get().inspectPerDay) break;
+      const allowed = () => used + i < m.settings.get().inspectPerDay;
+      if (!allowed()) break;
       if (!inProperty(link.property, url)) {
         passOver(url, 'Not in the linked Search Console property.');
         continue;
       }
       try {
-        const said = await sc.withAccess((token) => inspectUrl(m.fetch, token, { property: link.property, url }));
+        // Two requests when the account's access has to be renewed first.
+        const said = await during(
+          () => follows() && allowed(),
+          () => sc.withAccess((token) => inspectUrl(m.fetch, token, { property: link.property, url })),
+        );
         if (!follows()) break;
         const info: PageIndexInfo = {
           fetch: said.pageFetchState,
@@ -116,7 +122,7 @@ export async function inspectDue(m: MarketingService, sc: SearchConsoleService, 
         failsInARow = 0;
       } catch (err) {
         if (!m.isOn) return { asked, failed };
-        if (!follows()) break;
+        if (!follows() || !allowed()) break;
         failed++;
         if (err instanceof InspectionQuotaError) {
           m.inspectSpent.set(link.property, today);

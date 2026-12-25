@@ -7,14 +7,17 @@ import { like } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { alertStates, jobs, sites } from '../../src/db/schema.js';
 import { ModuleOffError } from '../../src/lib/errors.js';
+import { ANTHROPIC_URL } from '../../src/modules/marketing/ai/anthropic.js';
+import { OPENAI_URL } from '../../src/modules/marketing/ai/openai.js';
 import { alertKey } from '../../src/modules/marketing/alerts.js';
 import { BING_API } from '../../src/modules/marketing/bing/client.js';
 import { runChecks } from '../../src/modules/marketing/checks.js';
 import { CRUX } from '../../src/modules/marketing/google/crux.js';
+import { PAGESPEED_URL } from '../../src/modules/marketing/google/pagespeed.js';
 import { addDays, pacificDay } from '../../src/modules/marketing/google/searchConsole.js';
 import { INDEXNOW_ENDPOINT } from '../../src/modules/marketing/indexnow.js';
 import { readSitePages } from '../../src/modules/marketing/pages.js';
-import { mktBacklinks, mktIndexDaily, mktPages, mktQueue, mktSends, mktSites, mktWatch } from '../../src/modules/marketing/schema.js';
+import { mktAiRuns, mktBacklinks, mktIndexDaily, mktPages, mktQueue, mktSends, mktSites, mktSpeed, mktWatch } from '../../src/modules/marketing/schema.js';
 import { watchSite } from '../../src/modules/marketing/watch.js';
 import { GOOGLE_HUB } from '../../src/modules/marketing/websub.js';
 import { FAKE_BING_KEY } from '../bingFake.js';
@@ -450,16 +453,54 @@ describe('Marketing: Stop, or sending turned off, in the middle of its work', ()
     t.m.update(site.id, { setUpAt: 1, indexNowKey: KEY });
     const stop = async () => expect((await t.call('DELETE', '/api/sites/acme/marketing/setup')).statusCode).toBe(200);
     const sendOff = async () => expect((await t.call('PUT', '/api/sites/acme/marketing', { notify: false })).statusCode).toBe(200);
-    /** Do something, such as Stop, while the first request to `at` is out. */
-    const during = async <T>(at: string, run: () => Promise<T>, change: () => Promise<unknown>): Promise<T> => {
-      const { reached, release } = t.net.holdFirst(at);
+    const indexNowOff = async () => expect((await t.call('PUT', '/api/marketing/settings', { indexNow: false })).statusCode).toBe(200);
+    /** An API key saved in Settings, or removed. */
+    const key = async (name: string, value: string | null) => expect((await t.call('PUT', `/api/marketing/keys/${name}`, { key: value })).statusCode).toBe(200);
+    /** Do something, such as Stop, while the first request to `at` is out, or the first `n` side by side. */
+    const during = async <T>(at: string | RegExp, run: () => Promise<T>, change: () => Promise<unknown>, n = 1): Promise<T> => {
+      const { reached, release } = t.net.holdFirst(at, n);
       const running = run();
       await reached;
       await change();
       release();
       return running;
     };
-    return { ...t, site, stop, sendOff, during };
+    /** The same, and the requests made once `change` had answered. */
+    const after = async <T>(at: string | RegExp, run: () => Promise<T>, change: () => Promise<unknown>): Promise<{ result: T; asked: string[] }> => {
+      let before = 0;
+      const result = await during(at, run, async () => {
+        await change();
+        before = t.net.calls.length;
+      });
+      return { result, asked: t.net.calls.slice(before).map((c) => c.url) };
+    };
+    let jobId = 0;
+    /** A job of the site's a person asks for, and runs: how it ended, and its log. */
+    const runJob = async (path: string, body?: object) => {
+      jobId = (await t.call('POST', `/api/sites/acme/${path}`, body)).json().job.id;
+      t.world.worker.start();
+      const done = await finished(t.world, jobId);
+      await t.world.worker.stop();
+      return done;
+    };
+    /** Canceled as any job is: the site stays set up. */
+    const cancelJob = async () => expect((await t.call('POST', `/api/jobs/${jobId}/cancel`)).json().error.details).toEqual({ cancelRequested: true });
+    const setUpAgain = () => runJob('marketing/setup');
+    /** With all there is to ask about it: its sitemap and pages, Search Console, Bing, and the Google API key. */
+    const inUse = async () => {
+      t.webRoots();
+      t.net.pages.set(B, { body: HOME.replace('</head>', '<meta property="og:image" content="/share.png"></head>') });
+      t.net.sitemap(`${B}sitemap.xml`, [B, `${B}a/`], { robots: true });
+      await key('google', GOOGLE_KEY);
+      await key('bing', FAKE_BING_KEY);
+      t.net.bing.addSite(B);
+      t.net.bing.linkCounts.set('https://example.com', [{ url: B, count: 2 }]);
+      t.m.update(site.id, { bingSite: B, bingVerified: true });
+      await t.connectGoogle();
+      t.net.google.properties.set('sc-domain:example.com', { permission: 'siteOwner' });
+      await t.sc.link(site, 'sc-domain:example.com', null);
+    };
+    return { ...t, site, stop, sendOff, indexNowOff, key, during, after, runJob, cancelJob, setUpAgain, inUse };
   };
 
   it.each(['stop', 'sendOff'] as const)('sends no more pages, and pings no feed hub: %s', async (how) => {
@@ -492,7 +533,7 @@ describe('Marketing: Stop, or sending turned off, in the middle of its work', ()
     expect([net.sent().length, net.to(GOOGLE_HUB).length]).toEqual([2, 1]);
   });
 
-  it.each(['stop', 'sendOff'] as const)('writes no key file a site has none of yet: %s', async (how) => {
+  it.each(['stop', 'sendOff', 'indexNowOff'] as const)('writes no key file a site has none of yet: %s', async (how) => {
     const t = await setUp();
     const { net, m, site, webRoots } = t;
     const roots = webRoots();
@@ -511,24 +552,13 @@ describe('Marketing: Stop, or sending turned off, in the middle of its work', ()
   });
 
   it('ends a set-up too: the feed hub is not pinged once its pages are out, nor the site added to Bing', async () => {
-    const { world, net, call, webRoots, stop, sendOff, during } = await setUp();
+    const { net, call, webRoots, stop, sendOff, during, setUpAgain, cancelJob } = await setUp();
     webRoots();
     net.sitemap(`${B}sitemap.xml`, [B, `${B}a/`], { robots: true });
-    const again = async () => {
-      const { id } = (await call('POST', '/api/sites/acme/marketing/setup')).json().job;
-      world.worker.start();
-      const { job } = await finished(world, id);
-      await world.worker.stop();
-      return job.status;
-    };
+    const again = async () => (await setUpAgain()).job.status;
     expect(await during(INDEXNOW_ENDPOINT, again, sendOff)).toBe('succeeded');
     await call('PUT', '/api/sites/acme/marketing', { notify: true });
-    // Canceled as any job is: the site stays set up.
-    const cancel = async () => {
-      const { setupJob } = (await call('GET', '/api/sites/acme/marketing')).json();
-      expect((await call('POST', `/api/jobs/${setupJob}/cancel`)).json().error.details).toEqual({ cancelRequested: true });
-    };
-    expect(await during(INDEXNOW_ENDPOINT, again, cancel)).toBe('canceled');
+    expect(await during(INDEXNOW_ENDPOINT, again, cancelJob)).toBe('canceled');
     expect(await during(INDEXNOW_ENDPOINT, again, stop)).toBe('canceled');
     expect([net.sent().length, net.to(GOOGLE_HUB)]).toEqual([3, []]);
     await call('PUT', '/api/marketing/keys/bing', { key: FAKE_BING_KEY });
@@ -567,6 +597,14 @@ describe('Marketing: Stop, or sending turned off, in the middle of its work', ()
       // The one that was asked about counts.
       expect(world.db.select().from(mktIndexDaily).all()).toHaveLength(2);
     });
+
+    it('asks nothing once the access is renewed, when Settings allows none a day by then', async () => {
+      const { sc, call, during, task, asked } = await linked();
+      Object.assign(sc, { access: null });
+      const none = () => call('PUT', '/api/marketing/settings', { inspectPerDay: 0 });
+      expect(await during('https://oauth2.googleapis.com/token', () => task('marketing-inspect'), none)).toEqual({ idle: true });
+      expect(asked()).toEqual([]);
+    });
   });
 
   it('asks Bing no more about who links to it, and keeps nothing of what it had read', async () => {
@@ -583,6 +621,234 @@ describe('Marketing: Stop, or sending turned off, in the middle of its work', ()
     // By hand it is read on, set up or not.
     expect((await call('POST', '/api/sites/acme/marketing/bing/sync')).statusCode).toBe(200);
     expect(world.db.select().from(mktBacklinks).all()).toHaveLength(25);
+  });
+
+  const HOME_PAGE = /^https:\/\/example\.com\/$/;
+  /** Claude's answer when it pauses its turn: the panel sends it back to go on. */
+  const PAUSED = { model: 'claude', stop_reason: 'pause_turn', content: [] };
+
+  it.each<[string, string | RegExp]>([
+    ['marketing-sitemaps', `${B}robots.txt`],
+    ['marketing-checks', `${B}robots.txt`],
+    ['marketing-checks', HOME_PAGE],
+    ['marketing-checks', `${B}${KEY}.txt`],
+    ['marketing-watch', 'https://www.googleapis.com/webmasters/'],
+    ['marketing-watch', HOME_PAGE],
+    ['marketing-speed', CRUX.record],
+    ['marketing-speed', CRUX.history],
+    ['marketing-bing', `${BING_API}/GetRankAndTrafficStats`],
+  ])('ends its scheduled work on Stop at the next request, and keeps nothing of it: %s, at %s', async (key, at) => {
+    const { world, m, mail, site, stop, after, inUse, task } = await setUp();
+    await inUse();
+    expect(await after(at, () => task(key), stop)).toEqual({ result: { idle: true }, asked: [] });
+    expect(m.row(site.id)).toMatchObject({ sitemapsReadAt: null, checks: null, checkedAt: null, watchedAt: null, linksReadAt: null });
+    for (const table of [mktPages, mktQueue, mktSends, mktWatch, mktSpeed, mktBacklinks, alertStates]) expect(world.db.select().from(table).all()).toEqual([]);
+    expect(mail).toEqual([]);
+  });
+
+  it('does not ask a robots.txt that did not answer again once it is stopped', async () => {
+    const { net, m, site, stop, after, task } = await setUp();
+    net.failing.set(`${B}robots.txt`, 1);
+    expect(await after(`${B}robots.txt`, () => task('marketing-checks'), stop)).toEqual({ result: { idle: true }, asked: [] });
+    expect(m.row(site.id)!.checks).toBeNull();
+  });
+
+  it.each<string | RegExp>([`${B}robots.txt`, HOME_PAGE, `${B}${KEY}.txt`])('ends a set-up on Stop at its next request, within a step too: at %s', async (at) => {
+    const { m, site, stop, after, setUpAgain, inUse } = await setUp();
+    await inUse();
+    const { result, asked } = await after(at, setUpAgain, stop);
+    expect([result.job.status, result.job.error, asked]).toEqual(['canceled', null, []]);
+    expect(m.row(site.id)).toMatchObject({ setUpAt: null, checks: null });
+  });
+
+  it.each<[string, string | RegExp, string[]]>([
+    ['it was verified, and is not put in the account any more', 'https://www.googleapis.com/siteVerification/v1/webResource', []],
+    ['it was linked, and its numbers are not fetched', /\/searchAnalytics/, [B]],
+  ])('ends an add to Search Console at its next request once its job is canceled: %s', async (_, at, added) => {
+    const { net, after, runJob, cancelJob, connectGoogle, webRoots } = await setUp();
+    webRoots();
+    await connectGoogle();
+    net.google.verifiable.add(B);
+    const { result, asked } = await after(at, () => runJob('search-console/add', { method: 'file' }), cancelJob);
+    expect([result.job.status, asked, [...net.google.properties.keys()]]).toEqual(['canceled', [], added]);
+  });
+
+  it.each([
+    ['an AI service is not asked to go on with its answer', ANTHROPIC_URL, 'marketing/ai/ask'],
+    ['a speed test has not failed', PAGESPEED_URL, 'marketing/speed/test'],
+  ])('ends any other job there too, and keeps nothing of it: %s', async (_, at, path) => {
+    const { world, net, call, key, after, runJob, cancelJob } = await setUp();
+    await key('google', GOOGLE_KEY);
+    await key('anthropic', 'sk-ant-test-only-key');
+    net.ai.set(new URL(ANTHROPIC_URL).origin, () => Response.json(PAUSED));
+    await call('POST', '/api/sites/acme/marketing/ai/prompts', { prompt: 'a question' });
+    const { result, asked } = await after(at, () => runJob(path), cancelJob);
+    expect([result.job.status, result.job.error, asked]).toEqual(['canceled', null, []]);
+    for (const table of [mktAiRuns, mktSpeed]) expect(world.db.select().from(table).all()).toEqual([]);
+  });
+
+  it('goes on with what a person asked for: Check now, on a site stopped meanwhile', async () => {
+    const { m, call, site, stop, after, inUse } = await setUp();
+    await inUse();
+    const { result, asked } = await after(HOME_PAGE, () => call('POST', '/api/sites/acme/marketing/check'), stop);
+    expect(result.statusCode).toBe(200);
+    expect(asked).toContain(`${B}${KEY}.txt`);
+    expect(m.checksOf(m.row(site.id)).map((c) => c.id)).toContain('safe-browsing');
+  });
+
+  describe('or a service turned off in Settings', () => {
+    const NEW_KEY = 'F'.repeat(32);
+    /** 1,200 pages waiting to go to Bing, which takes 500 at a time. */
+    const toBing = async () => {
+      const t = await setUp();
+      await t.indexNowOff();
+      await t.key('bing', FAKE_BING_KEY);
+      t.net.bing.addSite(B);
+      t.net.bing.quota.set('https://example.com', { daily: 5000, monthly: 5000 });
+      t.m.update(t.site.id, { bingSite: B, bingVerified: true });
+      t.m.queue(t.site, PAGES, 'changed');
+      const taken = () => t.net.bing.submitted.get('https://example.com')?.length ?? 0;
+      return { ...t, taken };
+    };
+
+    it('sends Bing no more pages once its key is removed: they wait, and go with the next key', async () => {
+      const { m, site, key, during, taken } = await toBing();
+      const remove = () => key('bing', null);
+      expect(await during(`${BING_API}/GetUrlSubmissionQuota`, () => m.sendQueued(), remove)).toEqual({ sites: 0, urls: 0, failed: 0 });
+      expect([taken(), m.queued(site.id), m.sends(site.id)]).toEqual([0, 1200, []]);
+      // The site did not fail, so it has nothing to wait out.
+      await key('bing', FAKE_BING_KEY);
+      expect(await during(`${BING_API}/SubmitUrlBatch`, () => m.sendQueued(), remove)).toEqual({ sites: 1, urls: 500, failed: 0 });
+      expect([taken(), m.queued(site.id)]).toEqual([500, 700]);
+      expect(m.sends(site.id).map((s) => [s.ok, s.urls, s.message])).toEqual([[true, 500, 'Bing took 500 of 1200: the Bing key was changed or removed.']]);
+      await key('bing', FAKE_BING_KEY);
+      expect(await m.sendQueued()).toEqual({ sites: 1, urls: 700, failed: 0 });
+      expect([taken(), m.queued(site.id)]).toEqual([1200, 0]);
+    });
+
+    it.each(['refused', 'used up for today'])('goes on with the key that took its place, and holds nothing Bing said of the old one against the site: %s', async (said) => {
+      const { net, m, site, key, during } = await toBing();
+      if (said === 'refused') net.bing.apiKey = NEW_KEY;
+      else net.bing.quota.set('https://example.com', { daily: 0, monthly: 0 });
+      const replace = async () => {
+        await key('bing', NEW_KEY);
+        net.bing.apiKey = NEW_KEY;
+        net.bing.quota.set('https://example.com', { daily: 5000, monthly: 5000 });
+      };
+      expect(await during(`${BING_API}/GetUrlSubmissionQuota`, () => m.sendQueued(), replace)).toEqual({ sites: 1, urls: 1200, failed: 0 });
+      expect(net.to(`${BING_API}/SubmitUrlBatch`).map((url) => new URL(url).searchParams.get('apikey'))).toEqual([NEW_KEY, NEW_KEY, NEW_KEY]);
+      expect(m.sends(site.id).map((s) => [s.ok, s.urls])).toEqual([[true, 1200]]);
+    });
+
+    it('holds what Bing said of the old key against neither the new one nor the site', async () => {
+      const { net, m, call, site, key, during, inUse } = await setUp();
+      await inUse();
+      // Bing refuses the old one.
+      net.bing.apiKey = NEW_KEY;
+      const sync = () => call('POST', '/api/sites/acme/marketing/bing/sync');
+      const view = () => call('GET', '/api/sites/acme/marketing/bing');
+      const problems = async () => [(await call('GET', '/api/marketing/settings')).json().keys.bing.problem, m.row(site.id)!.bingSyncError];
+      for (const ask of [sync, view]) {
+        await key('bing', FAKE_BING_KEY);
+        await during(`${BING_API}/`, ask, () => key('bing', NEW_KEY), ask === sync ? 2 : 4);
+        expect(await problems()).toEqual([null, null]);
+      }
+      // Nor is that view kept: the next one asks with the new key.
+      expect(m.bingLive.size).toBe(0);
+      // Said of the one Settings has, it shows.
+      await key('bing', FAKE_BING_KEY);
+      await sync();
+      const refused = expect.stringContaining('Bing refused the API key');
+      expect(await problems()).toEqual([refused, refused]);
+    });
+
+    it.each(['nowhere else', 'to Bing'])('sends IndexNow nothing when it is turned off while the key file is written: the pages go %s', async (where) => {
+      const { net, m, indexNowOff, site, key, webRoots } = await setUp();
+      const roots = webRoots();
+      if (where === 'to Bing') {
+        await key('bing', FAKE_BING_KEY);
+        net.bing.addSite(B);
+        m.update(site.id, { bingSite: B, bingVerified: true });
+      }
+      m.update(site.id, { indexNowKey: null });
+      m.queue(site, [`${B}a/`], 'changed');
+      const { reached, release } = roots.holdWrite();
+      const sending = m.sendQueued();
+      await reached;
+      await indexNowOff();
+      release();
+      const sent = where === 'to Bing' ? 1 : 0;
+      expect(await sending).toEqual({ sites: sent, urls: sent, failed: 0 });
+      expect([net.sent(), net.bing.submitted.get('https://example.com')?.length ?? 0, m.queued(site.id)]).toEqual([[], sent, 1 - sent]);
+      expect(m.sends(site.id).map((s) => [s.service, s.ok])).toEqual(sent ? [['bing', true]] : []);
+    });
+
+    it.each([`${BING_API}/GetUserSites`, `${BING_API}/SubmitFeed`])('ends the Bing part of a set-up when its key is removed, and does the rest: at %s', async (at) => {
+      const { net, m, site, key, during, setUpAgain, inUse } = await setUp();
+      await inUse();
+      net.pages.set(`${B}robots.txt`, { body: `User-agent: *\nAllow: /\nSitemap: ${B}sitemap.xml\nSitemap: ${B}news.xml\n`, contentType: 'text/plain' });
+      net.sitemap(`${B}news.xml`, [`${B}news/`]);
+      const { job, log } = await during(at, setUpAgain, () => key('bing', null));
+      expect([job.status, job.error]).toEqual(['succeeded', null]);
+      expect(log).toContain('The Bing key was changed or removed, so the rest of Bing was left out.');
+      expect(net.to(`${BING_API}/`).at(-1)).toContain(at);
+      expect(m.sends(site.id).filter((s) => s.service.startsWith('bing') && !s.ok)).toEqual([]);
+      expect(net.sent()).toHaveLength(1);
+    });
+
+    it.each([
+      ['marketing-speed', 'google', CRUX.record],
+      ['marketing-bing', 'bing', `${BING_API}/GetLinkCounts`],
+    ])('ends the scheduled work with its key, and takes it for no failure: %s', async (task, name, at) => {
+      const t = await setUp();
+      await t.inUse();
+      const remove = () => t.key(name, null);
+      expect(await t.after(at, () => t.task(task), remove)).toEqual({ result: { idle: true }, asked: [] });
+      expect(t.m.row(t.site.id)).toMatchObject({ bingSyncError: null, linksReadAt: null });
+      expect(t.world.db.select().from(mktSpeed).all()).toEqual([]);
+      // By hand it ends with it as well.
+      await t.key(name, name === 'bing' ? FAKE_BING_KEY : GOOGLE_KEY);
+      const byHand = `/api/sites/acme/marketing/${name === 'bing' ? 'bing/sync' : 'speed/fetch'}`;
+      expect((await t.after(at, () => t.call('POST', byHand), remove)).asked).toEqual([]);
+      expect((await t.call('GET', '/api/marketing/settings')).json().keys[name]).toEqual({ set: false, problem: null });
+    });
+
+    it('asks an AI service no more questions once its key is removed; the others go on', async () => {
+      const { world, net, call, key, during, runJob } = await setUp();
+      const say = (body: unknown) => () => Response.json(body);
+      const cited = [{ type: 'url_citation', start_index: 0, end_index: 4, url: B, title: 'Acme' }];
+      net.ai.set(new URL(OPENAI_URL).origin, say({ status: 'completed', model: 'gpt-6-luna', output: [{ type: 'message', content: [{ type: 'output_text', text: 'Acme.', annotations: cited }] }] }));
+      net.ai.set(new URL(ANTHROPIC_URL).origin, say(PAUSED));
+      await key('openai', 'sk-test-only-key');
+      await key('anthropic', 'sk-ant-test-only-key');
+      for (const n of [1, 2, 3]) await call('POST', '/api/sites/acme/marketing/ai/prompts', { prompt: `question number ${n}` });
+      const { job, log } = await during(ANTHROPIC_URL, () => runJob('marketing/ai/ask'), () => key('anthropic', null));
+      expect(job.status).toBe('succeeded');
+      expect([net.to(ANTHROPIC_URL).length, net.to(OPENAI_URL).length]).toEqual([1, 3]);
+      expect(world.db.select().from(mktAiRuns).all().map((r) => [r.provider, r.cited, r.error])).toEqual([1, 2, 3].map(() => ['openai', true, null]));
+      expect(log.filter((l) => l.includes('Anthropic'))).toEqual(['  Anthropic: its key was changed or removed, so it was not asked.']);
+    });
+
+    it('asks Google nothing with an account that is disconnected while its access is renewed', async () => {
+      const { sc, call, after, inUse, task } = await setUp();
+      await inUse();
+      Object.assign(sc, { access: null });
+      const { asked } = await after('https://oauth2.googleapis.com/token', () => task('search-console', 'manual'), () => call('DELETE', '/api/search-console/connection'));
+      expect(asked).toEqual([]);
+    });
+
+    it('asks Google for no more numbers of a site once it is unlinked, and goes on with the next', async () => {
+      const { world, net, sc, call, during, inUse, task } = await setUp();
+      await inUse();
+      const shop = addSite(world, 'shop', ['shop.example.org']);
+      net.google.properties.set('sc-domain:example.org', { permission: 'siteOwner' });
+      await sc.link(shop, 'sc-domain:example.org', null);
+      const queries = (domain: string) => net.to(`https://www.googleapis.com/webmasters/v3/sites/${encodeURIComponent(`sc-domain:${domain}`)}/searchAnalytics`).length;
+      const [acme, other] = [queries('example.com'), queries('example.org')];
+      const unlink = async () => expect((await call('DELETE', '/api/sites/acme/search-console')).statusCode).toBe(204);
+      expect(await during(/sc-domain%3Aexample\.com\/searchAnalytics/, () => task('search-console', 'manual'), unlink)).toEqual({ message: '1 site fetched' });
+      expect([queries('example.com') - acme, queries('example.org') > other + 1]).toEqual([1, true]);
+    });
   });
 
   it.each([

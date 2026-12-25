@@ -115,7 +115,7 @@ export async function marketingSetup(ctx: JobContext<z.infer<typeof marketingSet
     const sent = await m.deliver(site, row, pages, 'setup');
     if (sent === null) ctx.info(m.nowhere());
     else if (sent.ok) ctx.info(`Told the search engines about ${pages.length === 1 ? 'the home page' : `${pages.length.toLocaleString('en-US')} pages`}.`);
-    else if (sent.sent > 0) ctx.info(`Bing took ${sent.sent.toLocaleString('en-US')} of ${pages.length.toLocaleString('en-US')} pages: its quota for the site is used up for today. It finds the others in the sitemap.`);
+    else if (sent.sent > 0) ctx.info(`Bing took ${sent.sent.toLocaleString('en-US')} of ${pages.length.toLocaleString('en-US')} pages: ${sent.why} It finds the others in the sitemap.`);
     else ctx.warn('Sending the pages failed: see Sent on the Marketing tab. Changes are sent as they happen all the same.');
     checkpoint(ctx, m);
     await m.pingFeeds(site, 'setup');
@@ -132,10 +132,10 @@ export async function marketingSetup(ctx: JobContext<z.infer<typeof marketingSet
 
 /** Add the site to Bing Webmaster Tools, verify it with Bing's file, and submit its sitemaps. */
 export async function setUpBing(ctx: JobContext<unknown>, s: CoreServices, m: MarketingService, site: SiteRow, sitemaps: string[]): Promise<void> {
-  const key = m.settings.key('bing');
+  const key = m.keyInUse('bing');
   if (!key) return;
   const siteUrl = m.home(site)!;
-  const bing = new BingClient(key, m.fetch);
+  const bing = new BingClient(key.key, key.fetch);
   try {
     let listed = (await bing.getUserSites()).find((x) => sameSite(x.url, siteUrl));
     if (!listed) {
@@ -179,7 +179,7 @@ export async function setUpBing(ctx: JobContext<unknown>, s: CoreServices, m: Ma
       }
     }
     m.update(site.id, { bingSite: listed.url, bingVerified: verified });
-    m.settings.setProblem('bing', null);
+    key.note(null);
     if (!verified) {
       ctx.warn('Bing has not verified the site yet. Set up again later.');
       return;
@@ -192,14 +192,16 @@ export async function setUpBing(ctx: JobContext<unknown>, s: CoreServices, m: Ma
         m.record(site.id, 'bing-sitemap', 1, true, 200, null, sitemap);
       } catch (err) {
         checkpoint(ctx, m);
+        if (!key.stands()) throw err;
         m.record(site.id, 'bing-sitemap', 1, false, null, errMsg(err), sitemap);
         ctx.warn(`Bing did not take the sitemap ${sitemap}: ${errMsg(err)}`);
       }
     }
   } catch (err) {
     checkpoint(ctx, m);
+    if (!key.stands()) return ctx.info('The Bing key was changed or removed, so the rest of Bing was left out.');
     ctx.warn(`Bing: ${errMsg(err)}`);
-    if (err instanceof BingError && err.keyRefused) m.settings.setProblem('bing', err.message);
+    if (err instanceof BingError && err.keyRefused) key.note(err.message);
   }
 }
 

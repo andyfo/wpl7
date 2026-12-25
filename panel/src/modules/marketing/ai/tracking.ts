@@ -163,6 +163,7 @@ export async function marketingAiAnswers(ctx: JobContext<z.infer<typeof marketin
   m.update(site.id, { aiAskedAt: Date.now() });
   let cited = 0;
   let asked = 0;
+  /** Not asked any more: the service refused the key, or it was removed. */
   const refused = new Set<AiProviderId>();
   // Removed while the job runs (or the site deleted): not asked, and an answer on its way is dropped.
   const wanted = (id: number) => s.db.select({ id: mktAiPrompts.id }).from(mktAiPrompts).where(eq(mktAiPrompts.id, id)).get() !== undefined;
@@ -176,8 +177,15 @@ export async function marketingAiAnswers(ctx: JobContext<z.infer<typeof marketin
       providers.map(async (provider) => {
         if (refused.has(provider)) return;
         const at = Date.now();
+        const key = m.keyInUse(provider);
+        /** Removing its key is how a service's costs stop. One that took its place is used from the next question on. */
+        const keyGone = () => {
+          if (!m.keyInUse(provider)) refused.add(provider);
+          ctx.info(`  ${PROVIDER_NAMES[provider]}: its key was changed or removed, so it was not asked.`);
+        };
+        if (!key) return keyGone();
         try {
-          const answer = await ask(provider, m.fetch, m.settings.key(provider), p.prompt);
+          const answer = await ask(provider, key.fetch, key.key, p.prompt);
           if (!wanted(p.id)) return;
           const mention = mentionOf(answer, names);
           const own = answer.citations.filter((c) => mention.cited && names.domains.some((d) => sameSite(c.url, d))).map((c) => c.url);
@@ -196,24 +204,26 @@ export async function marketingAiAnswers(ctx: JobContext<z.infer<typeof marketin
               cost: PRICE_HINT[provider],
             })
             .run();
-          m.settings.setProblem(provider, null);
+          key.note(null);
           asked++;
           if (mention.cited) cited++;
           ctx.info(`  ${PROVIDER_NAMES[provider]}: ${mention.cited ? `cited the site${mention.rank ? `, ${ordinal(mention.rank)} of the sites cited` : ''}` : mention.inText ? 'named the site, without a link' : 'did not cite the site'}.`);
         } catch (err) {
           // Refused by a switch-off, the service said nothing.
           if (!m.isOn || !wanted(p.id)) return;
+          if (!key.stands()) return keyGone();
           s.db.insert(mktAiRuns).values({ promptId: p.id, siteId: site.id, provider, askedAt: at, error: errMsg(err) }).run();
           ctx.warn(`  ${PROVIDER_NAMES[provider]}: ${errMsg(err)}`);
           // A refused key, or no money left: the rest of the questions would fail the same way.
           if (err instanceof AiProviderError && (err.status === 401 || err.status === 403 || err.reason === 'insufficient_quota')) {
             refused.add(provider);
-            m.settings.setProblem(provider, errMsg(err));
+            key.note(errMsg(err));
           }
         }
       }),
     );
   }
+  checkpoint(ctx, m);
   s.db.delete(mktAiRuns).where(and(eq(mktAiRuns.siteId, site.id), lt(mktAiRuns.askedAt, Date.now() - KEEP_MS))).run();
   ctx.info(`${asked} ${asked === 1 ? 'answer' : 'answers'}, ${cited} citing the site.`);
 }

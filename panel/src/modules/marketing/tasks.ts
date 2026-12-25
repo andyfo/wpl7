@@ -4,7 +4,7 @@
  * at a time, and says what it did. test/unit/schedulers.test.ts pins the list.
  */
 import { asc, isNotNull } from 'drizzle-orm';
-import { conflict, type CoreServices, type FetchFn, type ModuleTask } from '../api.js';
+import type { CoreServices, ModuleTask } from '../api.js';
 import { AI_EVERY_MS, aiProviders } from './ai/tracking.js';
 import { BING_SYNC_EVERY_MS, LINKS_EVERY_MS, readBacklinks, syncBing } from './bing/view.js';
 import { runChecks } from './checks.js';
@@ -13,7 +13,7 @@ import { SYNC_EVERY_MS, type SearchConsoleService } from './google/searchConsole
 import { pruneMarks, refreshRankingUpdates } from './marks.js';
 import { readSitePages, sendsOf } from './pages.js';
 import { sendMonthlyReport } from './report.js';
-import { plural } from './runtime.js';
+import { during, plural } from './runtime.js';
 import { clicksAlert } from './alerts.js';
 import { mktAiPrompts, mktSites, mktSpeed, siteSearchConsole } from './schema.js';
 import type { MarketingService, MktSiteRow } from './service.js';
@@ -60,13 +60,11 @@ export function marketingTasks(d: TaskDeps): ModuleTask[] {
       if (row?.setUpAt) yield row;
     }
   }
-  /** `m.fetch` for a site's own background work of many requests: Stop ends it at the next one. */
-  const fetchWhileSetUp =
-    (siteId: number): FetchFn =>
-    async (url, init) => {
-      if (!isSetUp(siteId)) throw conflict('The site was stopped.');
-      return m.fetch(url, init);
-    };
+  /**
+   * A set-up site's work, which Stop ends at its next request, whoever that goes to. Whether it is still set
+   * up is asked again after it: one that was stopped is neither done nor failed.
+   */
+  const whileSetUp = <T>(siteId: number, work: () => Promise<T>): Promise<T> => during(() => isSetUp(siteId), work);
   /**
    * A site whose own pages can be opened now. One that is stopped waits until it runs, and one busy with
    * a job until that is over: an update answers for its site meanwhile, with an error.
@@ -148,9 +146,14 @@ export function marketingTasks(d: TaskDeps): ModuleTask[] {
           if (!due) continue;
           // It is waited for no more once the site is stopped, or sending is turned off.
           const send = () => (overflow && m.sitemapsDue.get(site.id) === overflow ? 'overflow' : sendsOf(m, site));
-          const result = await readSitePages(m, site, { send, done: overflow?.done }).catch((err: unknown) => ({ error: errText(err), again: true, whole: [] }));
+          const result = await whileSetUp(site.id, () => readSitePages(m, site, { send, done: overflow?.done })).catch((err: unknown) => ({
+            error: errText(err),
+            again: true,
+            whole: [],
+          }));
           // Switched off meanwhile: read again when it is on.
           if (!m.isOn) break;
+          if (!isSetUp(site.id)) continue;
           // One more overflow since then is still to be read. A sitemap that did not answer is tried again,
           // for its own pages: those of the others are sent.
           if (overflow && m.sitemapsDue.get(site.id) === overflow) {
@@ -187,8 +190,8 @@ export function marketingTasks(d: TaskDeps): ModuleTask[] {
           if (how !== 'manual' && row.checkedAt && row.checkedAt >= cutoff) continue;
           const site = openable(row.siteId);
           if (!site) continue;
-          await runChecks(m, site).catch(() => undefined);
-          if (m.isOn) checked++;
+          await whileSetUp(site.id, () => runChecks(m, site)).catch(() => undefined);
+          if (m.isOn && isSetUp(site.id)) checked++;
         }
         const reported = report === 'sent' ? 'Monthly report sent' : null;
         if (checked === 0) return reported ? { message: reported } : { idle: true };
@@ -221,14 +224,19 @@ export function marketingTasks(d: TaskDeps): ModuleTask[] {
           const syncDue = how === 'manual' || !row.bingSyncedAt || row.bingSyncedAt < now - BING_SYNC_EVERY_MS;
           const linksDue = how === 'manual' || !row.linksReadAt || row.linksReadAt < now - LINKS_EVERY_MS;
           if (!syncDue && !linksDue) continue;
+          const key = m.keyInUse('bing');
+          if (!key) break;
           bingTried.set(row.siteId, Date.now());
           try {
-            if (syncDue) await syncBing(m, site);
-            if (linksDue) await readBacklinks(m, site, fetchWhileSetUp(site.id));
+            await whileSetUp(site.id, async () => {
+              if (syncDue) await syncBing(m, site);
+              if (linksDue) await readBacklinks(m, site);
+            });
             fetched++;
           } catch (err) {
             if (!m.isOn) break;
-            if (!isSetUp(site.id)) continue;
+            // Its key is another by now, or gone: no failure of the site's either.
+            if (!isSetUp(site.id) || !key.stands()) continue;
             failed++;
             why ||= errText(err);
             if (m.settings.problem('bing')) break;
@@ -317,11 +325,14 @@ export function marketingTasks(d: TaskDeps): ModuleTask[] {
           if (how !== 'manual' && at && at > now - FIELD_EVERY_MS) continue;
           const site = m.site(row.siteId);
           if (!site || !m.origin(site)) continue;
+          const key = m.keyInUse('google');
+          if (!key) break;
           try {
-            await fetchField(m, site);
+            await whileSetUp(site.id, () => fetchField(m, site));
             fetched++;
           } catch (err) {
             if (!m.isOn) break;
+            if (!isSetUp(site.id) || !key.stands()) continue;
             failed++;
             why ||= errText(err);
             // A key Google refuses fails every site alike.
@@ -356,7 +367,7 @@ export function marketingTasks(d: TaskDeps): ModuleTask[] {
           if (!site) continue;
           m.watchDue.delete(row.siteId);
           try {
-            const r = await watchSite(m, sc, site);
+            const r = await whileSetUp(site.id, () => watchSite(m, sc, site));
             broke += r.broke.length;
             watched++;
           } catch (err) {
@@ -365,6 +376,7 @@ export function marketingTasks(d: TaskDeps): ModuleTask[] {
               m.watchDue.add(row.siteId);
               break;
             }
+            if (!isSetUp(site.id)) continue;
             failed++;
             why ||= errText(err);
           }

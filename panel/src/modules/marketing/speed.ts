@@ -69,35 +69,37 @@ function putSpeed(m: MarketingService, siteId: number, patch: Partial<typeof mkt
  * rating before and after.
  */
 export async function fetchField(m: MarketingService, site: SiteRow): Promise<{ before: SpeedRating | null; after: SpeedRating | null }> {
-  const key = m.settings.key('google');
+  const google = m.keyInUse('google');
   const origin = m.origin(site);
   const row = speedRow(m, site.id);
   const last = parse<Pair<SpeedFieldDto>>(row?.field);
   const before = ratingOf(last);
-  if (!key || !origin) return { before, after: before };
+  if (!google || !origin) return { before, after: before };
   const now = Date.now();
   try {
-    const ask = (formFactor: CruxFormFactor) => queryCrux(m.fetch, key, { origin, formFactor });
+    const ask = (formFactor: CruxFormFactor) => queryCrux(google.fetch, google.key, { origin, formFactor });
     const [phone, desktop] = await Promise.all([ask('PHONE'), ask('DESKTOP')]);
     const field: Pair<SpeedFieldDto> = { phone: fieldDto(phone), desktop: fieldDto(desktop) };
     const patch: Partial<typeof mktSpeed.$inferInsert> = { field: JSON.stringify(field), fieldAt: now, fieldError: null };
     if (!row?.historyAt || row.historyAt <= now - HISTORY_EVERY_MS) {
-      const past = (formFactor: CruxFormFactor) => queryCruxHistory(m.fetch, key, { origin, formFactor });
+      const past = (formFactor: CruxFormFactor) => queryCruxHistory(google.fetch, google.key, { origin, formFactor });
       const [phoneH, desktopH] = await Promise.all([past('PHONE'), past('DESKTOP')]);
       patch.history = JSON.stringify({ phone: historyDto(phoneH), desktop: historyDto(desktopH) } satisfies Pair<SpeedHistoryDto>);
       patch.historyAt = now;
     }
+    // Stopped while the last of it was asked: no alert goes about the site.
+    m.assertOn();
     putSpeed(m, site.id, patch);
-    m.settings.setProblem('google', null);
+    google.note(null);
     const after = ratingOf(field);
     if (m.row(site.id)?.setUpAt) await speedAlert(m, site, last, field).catch((err: unknown) => m.log.warn(`Marketing: alert for ${site.slug} not sent: ${errMsg(err)}`));
     return { before, after };
   } catch (err) {
-    // Refused by a switch-off: it says nothing of the site or the key.
-    if (!m.isOn) throw err;
+    // Refused by a switch-off or Stop, or said of a key that is gone: nothing about the site.
+    if (!m.isOn || !google.stands()) throw err;
     putSpeed(m, site.id, { fieldAt: now, fieldError: errMsg(err) });
     const problem = keyProblemOf(err);
-    if (problem) m.settings.setProblem('google', problem);
+    if (problem) google.note(problem);
     throw err;
   }
 }
@@ -128,18 +130,18 @@ export const marketingSpeedTestPayload = z.object({ siteId: z.number().int() });
 export async function marketingSpeedTest(ctx: JobContext<z.infer<typeof marketingSpeedTestPayload>>, s: CoreServices): Promise<void> {
   const m = marketingOf(s).marketing;
   const site = loadSite(s.db, ctx.payload.siteId, { kinds: 'any' });
-  const key = m.settings.key('google');
-  if (!key) throw new Error('No Google API key is set. Add one in Settings → Marketing.');
+  const google = m.keyInUse('google');
+  if (!google) throw new Error('No Google API key is set. Add one in Settings → Marketing.');
   const home = m.home(site);
   if (!home) throw new Error(m.noAddress(site) ?? 'The site has no address.');
   ctx.info(`Testing ${home} at Google, as a phone and as a desktop. This takes up to a minute and a half.`);
-  const test = (strategy: 'mobile' | 'desktop') => runPageSpeed(m.fetch, key, { url: home, strategy, agentic: true });
+  const test = (strategy: 'mobile' | 'desktop') => runPageSpeed(google.fetch, google.key, { url: home, strategy, agentic: true });
   const [mobile, desktop] = await Promise.allSettled([test('mobile'), test('desktop')]);
   if (mobile.status === 'rejected' && desktop.status === 'rejected') m.assertOn();
   const value = (r: PromiseSettledResult<PageSpeedResult>) => (r.status === 'fulfilled' ? labDto(r.value) : null);
   const failed = [mobile, desktop].flatMap((r) => (r.status === 'rejected' ? [errMsg(r.reason)] : []));
   const problem = [mobile, desktop].map((r) => (r.status === 'rejected' ? keyProblemOf(r.reason) : null)).find(Boolean);
-  if (problem) m.settings.setProblem('google', problem);
+  if (problem) google.note(problem);
   const lab = { mobile: value(mobile), desktop: value(desktop) };
   if (!lab.mobile && !lab.desktop) {
     putSpeed(m, site.id, { labError: failed[0] ?? 'Google did not answer.' });

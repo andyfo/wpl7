@@ -193,9 +193,19 @@ async function openPages(m: MarketingService, urls: string[]): Promise<Map<strin
 /**
  * Fetch the site's top pages and keep what they give. Returns the pages that broke: fine at the last
  * look, and not now. A page that never was fine - a shop's cart says noindex, a members' page answers
- * 403 - did not break: its problem shows on the tab, and no email says it.
+ * 403 - did not break: its problem shows on the tab, and no email says it. One look at a site at a time.
  */
-export async function watchSite(m: MarketingService, sc: SearchConsoleService, site: SiteRow): Promise<{ checked: number; broke: string[]; fixed: string[] }> {
+export function watchSite(m: MarketingService, sc: SearchConsoleService, site: SiteRow): Promise<Watched> {
+  return m.lookAt('top pages', site, (now) => watch(m, sc, now));
+}
+
+interface Watched {
+  checked: number;
+  broke: string[];
+  fixed: string[];
+}
+
+async function watch(m: MarketingService, sc: SearchConsoleService, site: SiteRow): Promise<Watched> {
   const db = m.core.db;
   const now = Date.now();
   const before = new Map(db.select().from(mktWatch).where(eq(mktWatch.siteId, site.id)).all().map((r) => [r.url, r]));

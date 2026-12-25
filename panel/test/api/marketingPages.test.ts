@@ -1,7 +1,7 @@
 /**
  * The pages Marketing knows of each site, from its sitemaps, and which of them it sends: a first
- * read, one after WordPress lost count, a sitemap cut short, one that does not answer, a site in a
- * folder, and a very big one.
+ * read, one after WordPress lost count, a sitemap cut short, two reads at once, one that does not
+ * answer, a site in a folder, and a very big one.
  */
 import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
@@ -416,6 +416,28 @@ describe('Marketing: a sitemap cut short', () => {
     expect(t.world.db.select().from(mktPages).all().every((p) => p.indexState === 'indexed' && p.inspectedAt === 1)).toBe(true);
     expect(queued(t, site)).toEqual([]);
     expect(t.mail).toEqual([]);
+  });
+});
+
+describe('Marketing: two reads of a site at the same time', () => {
+  it('keep and send a page published in between: the older one never takes it for gone', async () => {
+    const t = await marketingPanel();
+    const site = addSite(t.world, 'app', ['app.example.com'], { app: 'php' });
+    t.m.update(site.id, { setUpAt: 1, indexNowKey: KEY });
+    const base = 'https://app.example.com/';
+    t.net.sitemap(`${base}sitemap.xml`, paths(base, '', 'a/'), { robots: true });
+    await readSitePages(t.m, site, { send: 'none' });
+    const { reached, release } = t.net.holdFirst(`${base}sitemap.xml`);
+    const scheduled = t.task('marketing-sitemaps', 'manual');
+    await reached;
+    t.net.sitemap(`${base}sitemap.xml`, paths(base, '', 'a/', 'new/'), { robots: true });
+    const checking = t.call('POST', '/api/sites/app/marketing/check');
+    // As far as it gets while the older read is out.
+    await Promise.race([checking, new Promise((resolve) => setTimeout(resolve, 100))]);
+    release();
+    expect([await scheduled, (await checking).statusCode]).toEqual([{ message: '1 site read' }, 200]);
+    expect(known(t, site)).toEqual(paths(base, '', 'a/', 'new/'));
+    expect(t.world.db.select().from(mktQueue).all().map((q) => [q.url, q.kind])).toEqual([[`${base}new/`, 'changed']]);
   });
 });
 

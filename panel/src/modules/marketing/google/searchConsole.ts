@@ -23,6 +23,7 @@ import {
   type SiteRow,
 } from '../../api.js';
 import { lastMove } from '../marks.js';
+import { during, RunOverError } from '../runtime.js';
 import { mktGoogleDaily, mktIndexDaily, mktPages, mktTracked, mktTrackedDaily, siteSearchConsole, siteSearchDaily } from '../schema.js';
 import type { SearchConsoleAddMethod, SearchPeriod } from '../../../../shared/marketing/schemas.js';
 import type {
@@ -717,21 +718,21 @@ export class SearchConsoleService {
   private async refresh(): Promise<string> {
     const refreshToken = this.str(KEY.refreshToken);
     if (!refreshToken) throw conflict('No Google account is connected. Connect one in Settings → Marketing.');
+    const same = () => this.str(KEY.refreshToken) === refreshToken;
+    /** Disconnected while this refresh was out: nothing is asked with its access any more. Connected again since, the new one stands. */
+    const since = () => {
+      if (this.connected() && this.access && this.access.expiresAt > Date.now() + 60_000) return this.access.token;
+      throw conflict('The Google account was disconnected meanwhile.');
+    };
     try {
       const answer = await this.tokenCall({ grant_type: 'refresh_token', refresh_token: refreshToken });
-      // Kept only while the token it came from is the stored one: not after a disconnect, say.
-      if (this.str(KEY.refreshToken) === refreshToken) {
-        this.access = { token: answer.access_token, expiresAt: Date.now() + (answer.expires_in ?? 3600) * 1000 };
-      }
+      if (!same()) return since();
+      this.access = { token: answer.access_token, expiresAt: Date.now() + (answer.expires_in ?? 3600) * 1000 };
       return answer.access_token;
     } catch (err) {
       // Removed in the Google account, expired, or one of more than Google keeps for a client: for good.
       if (err instanceof GoogleError && err.reason === 'invalid_grant') {
-        // Connected again while this refresh was out: the new access stands.
-        if (this.str(KEY.refreshToken) !== refreshToken) {
-          if (this.access && this.access.expiresAt > Date.now() + 60_000) return this.access.token;
-          throw err;
-        }
+        if (!same()) return since();
         this.clearAccount();
         this.settings.setRaw(KEY.problem, "Google no longer accepts the panel's access: it was removed or it expired. Connect again.");
         this.log.warn('Search Console: Google refused the stored access (invalid_grant); the account is disconnected');
@@ -1013,7 +1014,7 @@ export class SearchConsoleService {
    * days again (fetchWindow). Every day from the start is replaced, so a day Google no longer counts
    * is gone; days before it are final, and stay whatever Google answers now. After a pause of more
    * than 15 months, the days Google may no longer have stay too. The error is kept on the link, and
-   * thrown; a request refused by a switch-off is none.
+   * thrown; a request refused by a switch-off, or once the site is unlinked, is none.
    */
   async sync(siteId: number): Promise<number> {
     const row = this.linkRow(siteId);
@@ -1023,13 +1024,18 @@ export class SearchConsoleService {
     const hosts = hostsOf(site);
     // Paused: none of the site's names is in the property any more. What it has stays as it is.
     if (paused(row.property, hosts)) return 0;
+    // Unlinked, or linked anew, while Google is asked: these numbers would be no one's.
+    return during(() => this.stands(row), () => this.fetchNumbers(row, hosts));
+  }
+
+  private async fetchNumbers(row: SearchConsoleLink, hosts: string[]): Promise<number> {
+    const { siteId } = row;
     const today = pacificDay(Date.now());
     const { startDate, replaceFrom } = fetchWindow(today, row.syncedAt ? pacificDay(row.syncedAt) : null, row);
     try {
       const answer = await this.query(row.property, hosts, { startDate, endDate: today, dimensions: ['date'], rowLimit: 25_000 });
       const rows = (answer.rows ?? []).filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(r.keys?.[0] ?? ''));
       this.db.transaction((tx) => {
-        // Unlinked, or linked anew, while Google was asked: these numbers are no one's.
         if (!this.stands(row)) return;
         tx.delete(siteSearchDaily).where(and(eq(siteSearchDaily.siteId, siteId), gte(siteSearchDaily.day, replaceFrom))).run();
         for (const r of rows) {
@@ -1240,6 +1246,8 @@ export class SearchConsoleService {
         await this.sync(siteId);
         synced++;
       } catch (err) {
+        // Unlinked meanwhile: no failure, and the others are still fetched.
+        if (err instanceof RunOverError) continue;
         if (err instanceof ModuleOffError) break;
         failed++;
         this.log.warn(`Search Console: site #${siteId}'s numbers were not fetched: ${message(err)}`);

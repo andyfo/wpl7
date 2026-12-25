@@ -29,7 +29,7 @@ for a reason; remove one once there is nothing left to watch.
 | [Redis in the site image](#redis-in-the-site-image) | Medium | 2026-12-01 14:58 UTC | Debian's 5:8.0.2-3+deb13u3, unchanged; three issues open on trixie. CVE-2026-82631 needs no module, but only the site's own PHP reaches it, which gains nothing; `LICENSE.txt` still offers AGPLv3 |
 | [The Redis Object Cache plugin: its constants and `wp redis`](#the-redis-object-cache-plugin-its-constants-and-wp-redis) | Medium | 2026-12-01 14:58 UTC | 3.0.2 is the latest; all seven constants and `status`, `enable`, `disable` are in its code; its new drop-in scans clean; engine test not run at this check |
 | [The cache plugins' clear hooks](#the-cache-plugins-clear-hooks) | Medium | 2026-12-01 14:58 UTC | Every hook is in the latest releases: WP Rocket 3.24.3, W3 Total Cache 2.11.1, WP Super Cache 3.1.5, LiteSpeed Cache 7.9.4, Autoptimize 3.1.17, Elementor 4.4.2, WooCommerce 11.3.1 |
-| [WP Rocket: its .htaccess rules, which WP-CLI deactivation leaves](#wp-rocket-its-htaccess-rules-which-wp-cli-deactivation-leaves) | Medium | 2026-11-25 10:47 UTC | 3.24.2: the rules come out only under a web server, and not while another domain's config file is left; markers `# BEGIN WP Rocket` and `# END WP Rocket` |
+| [WP Rocket: its .htaccess rules, which WP-CLI deactivation leaves](#wp-rocket-its-htaccess-rules-which-wp-cli-deactivation-leaves) | Medium | 2026-12-25 17:17 UTC | 3.24.5 is the latest, as 3.24.2 was: the rules come out only under a web server, and not while another domain's config file is left; markers `# BEGIN WP Rocket` and `# END WP Rocket` |
 | [The built-in cache rules' cookies and parameters](#the-built-in-cache-rules-cookies-and-parameters) | Medium | 2026-12-01 14:58 UTC | Every name is in the latest code or WP Rocket 3.24.3's lists; WPML's cookie comes from WooCommerce Multilingual's code, not WP Rocket's; `wp_is_mobile()` tests the same words |
 | [Debian's nginx and Apache, as the page cache and PHP sites rely on them](#debians-nginx-and-apache-as-the-page-cache-and-php-sites-rely-on-them) | Low | 2026-11-01 09:08 UTC | nginx 1.26.3-3+deb13u10 and Apache 2.4.69-1~deb13u1 on trixie-security, as tested; engine test not run at this check |
 | [PHP-FPM: `[PATH=]` and `[HOST=]` in a `.user.ini`](#php-fpm-path-and-host-in-a-userini) | Low | 2026-11-01 09:08 UTC | No upstream issue found; `php_ini_parser_cb` unchanged in its handling; not re-run at this check |
@@ -83,7 +83,7 @@ for a reason; remove one once there is nothing left to watch.
 | [Google's crawler address lists](#googles-crawler-address-lists) | Medium | 2026-12-03 16:52 UTC | Both answer: 589 prefixes, none wider than a /27 or a /64; Google's page names no new list |
 | [ssh2: how a channel closes, as the panel's SSH channels rely on it](#ssh2-how-a-channel-closes-as-the-panels-ssh-channels-rely-on-it) | Low | 2026-11-15 10:57 UTC | 1.17.0 is the latest; channels half-open by default, `destroy()` never marks one destroyed, `'close'` waits for `'end'` or an unreadable stream |
 | [ssh2: ed25519 keys from its own generator](#ssh2-ed25519-keys-from-its-own-generator) | Low | 2026-11-24 14:29 UTC | Open upstream since 2024, fix #1515 waiting for review; 1.17.0 cuts 1 key in 256 short; the panel does not use it |
-| [Duplicator's package format, as New site reads it](#duplicators-package-format-as-new-site-reads-it) | Medium | 2026-11-25 10:03 UTC | Lite 5.2.0 is the latest; the plugin's own records as its installer leaves them, the same from 5.0.0 to 5.2.0 and in 1.5.17; on real WordPress, the first login after a 5.2.0 and a 1.5.11 package ends on Duplicator's own message |
+| [Duplicator's package format, as New site reads it](#duplicators-package-format-as-new-site-reads-it) | Medium | 2026-12-25 17:22 UTC | Lite 5.3.1 is the latest: its source keeps the format, and no package was built with it. Its installer also deletes the plugin's telemetry state, which the panel does not yet. Up to 5.2.0 the plugin's own records are as its installer leaves them |
 | [MariaDB: MySQL 8's collations](#mariadb-mysql-8s-collations) | Medium | 2026-12-24 11:31 UTC | 11.4.14 knows the same 44 `0900` names as 11.4.13, each with the weights of the collation it is mapped to |
 | [WordPress's incompatible SQL modes, as a package's triggers run in them](#wordpresss-incompatible-sql-modes-as-a-packages-triggers-run-in-them) | Low | 2026-11-24 10:31 UTC | 7.1.5 takes out six modes; trunk adds `NO_BACKSLASH_ESCAPES`, which the panel takes out already |
 | [MariaDB's keywords and functions, as a trigger's words are read](#mariadbs-keywords-and-functions-as-a-triggers-words-are-read) | Low | 2026-11-24 11:54 UTC | 11.4.13: 699 keywords, 268 functions, as `panel/src/lib/mariadbWords.ts` has them; spatial functions are not among them |
@@ -454,7 +454,8 @@ for a reason; remove one once there is nothing left to watch.
 ## WP Rocket: its .htaccess rules, which WP-CLI deactivation leaves
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-25 10:47 UTC. 3.24.2 is the latest release of `wp-media/wp-rocket`.
+- **Last checked:** 2026-12-25 17:17 UTC. 3.24.5 is the latest release of `wp-media/wp-rocket`. In it
+  and in 3.25-beta1, `Deactivation.php` and `htaccess.php` are the same as in 3.24.2, read on 2026-11-25:
   `Deactivation::deactivate_plugin` (`inc/Engine/Deactivation/Deactivation.php`) calls
   `flush_rocket_htaccess( true )` only when no config file of another domain is left in
   `wp-rocket-config`, and `flush_rocket_htaccess` (`inc/functions/htaccess.php`) returns at once
@@ -1969,9 +1970,22 @@ for a reason; remove one once there is nothing left to watch.
 ## Duplicator's package format, as New site reads it
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-25 10:03 UTC. Duplicator Lite 5.2.0 is still the latest (the plugin's
-  SVN tags). What the panel does in place of the installer's last steps, below, was read in 5.2.0's
-  source and compared with the 1.5.17, 5.0.0, 5.0.6, 5.1.0 and 5.1.1 tags: the 5.x names are the
+- **Last checked:** 2026-12-25 17:22 UTC. Duplicator Lite 5.3.1 is the latest (wordpress.org). Its source
+  against 5.2.0's, no package built with it:
+  - The same: the layout and names, the dump and mysqldump's flags, DupArchive (5.0.1), and how the
+    plugin reads its key and the migration data.
+  - archive.txt also has `sourceIdentifier`, `telemetryUrl` and `telemetryEnabled`, which the panel does
+    not read. mysqldump's warnings go into a file of their own, no longer into the dump.
+  - The plugin keeps its telemetry state in a row of `duplicator_entities` with the type
+    `Telemetry_Entity`, and its installer deletes that row (`DbCleanup::cleanupTelemetry`). Up to 5.2.0
+    it was the option `dupli_opt_telemetry_state`, which the installer left. The panel does not delete
+    the row yet, so a site made from a package keeps the old site's count of backups there. The plugin
+    sends it to its makers where usage tracking is on, and uses it for nothing else.
+  - `MigrateData` has two more fields, `sourceIdentifier` and `installStartedAt`, for the same
+    telemetry. Without them the plugin takes both for unknown.
+
+  On 2026-11-25 10:03 UTC: what the panel does in place of the installer's last steps, below, was read in
+  5.2.0's source and compared with the 1.5.17, 5.0.0, 5.0.6, 5.1.0 and 5.1.1 tags: the 5.x names are the
   same from 5.0.0 on, 1.5.17 has the 1.x ones. A site made from the 5.2.0 `.zip` and the 1.5.11 `.zip`
   on WordPress's own image and MariaDB 11.4, with the job's steps, then signed in to with curl:
   the first login lands on Duplicator's **Tools** page ("This site has been successfully

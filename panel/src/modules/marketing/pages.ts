@@ -197,17 +197,21 @@ async function siteSitemaps(m: MarketingService, at: Lookup): Promise<{ starts: 
  * Read a site's sitemaps and keep its pages (mkt_pages): what is new, changed and gone since the
  * last read. Where WordPress cannot say what changed (a site hosted elsewhere, a PHP site), this is
  * how the changes are found; `send` says which pages are queued for the search engines. None are while
- * the site's WordPress keeps search engines out: its pages are only kept.
+ * the site's WordPress keeps search engines out: its pages are only kept. One read of a site at a time: what
+ * changed is told from the pages the read before it kept.
  */
-export async function readSitePages(
-  m: MarketingService,
-  site: SiteRow,
-  /**
-   * `send` may be asked for once they are read, as what it depends on can change meanwhile. `done`:
-   * sitemaps whose pages an 'overflow' sent already, and not once more.
-   */
-  opts: { send: SendFrom | (() => SendFrom); done?: ReadonlySet<string> },
-): Promise<PagesRead> {
+export function readSitePages(m: MarketingService, site: SiteRow, opts: ReadOptions): Promise<PagesRead> {
+  return m.lookAt('sitemaps', site, (now) => readPages(m, now, opts));
+}
+
+interface ReadOptions {
+  /** May be asked for once they are read, as what it depends on can change meanwhile. */
+  send: SendFrom | (() => SendFrom);
+  /** Sitemaps whose pages an 'overflow' sent already, and not once more. */
+  done?: ReadonlySet<string>;
+}
+
+async function readPages(m: MarketingService, site: SiteRow, opts: ReadOptions): Promise<PagesRead> {
   const db = m.core.db;
   const origin = m.origin(site);
   const home = m.home(site);
@@ -229,7 +233,7 @@ export async function readSitePages(
   // Whether its WordPress lets search engines in. One that does not say is asked again before the pages go
   // (MarketingService.sendQueued).
   const open = opts.send === 'none' || (await m.letsEnginesIn(site)) !== false;
-  // Switched off meanwhile: what it refused says nothing of the site. From here on all of it is kept.
+  // Switched off or stopped meanwhile: what was refused says nothing of the site. From here on all of it is kept.
   m.assertOn();
   const send = !open ? 'none' : typeof opts.send === 'function' ? opts.send() : opts.send;
 

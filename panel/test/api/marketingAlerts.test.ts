@@ -1,11 +1,13 @@
 /**
  * When Marketing's alerts are emailed, and when they keep quiet: a top page that breaks and one that never
- * was fine, pages Google was not asked about yet, a speed around the line, a site that is stopped.
+ * was fine, two looks at once, pages Google was not asked about yet, a speed around the line, a site
+ * that is stopped.
  */
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { jobs, siteTrafficPaths, sites, type SiteRow } from '../../src/db/schema.js';
 import { alertKey, indexedAlert } from '../../src/modules/marketing/alerts.js';
+import { runChecks } from '../../src/modules/marketing/checks.js';
 import { addDays, pacificDay } from '../../src/modules/marketing/google/searchConsole.js';
 import { mktIndexDaily, mktWatch } from '../../src/modules/marketing/schema.js';
 import { fetchField } from '../../src/modules/marketing/speed.js';
@@ -118,6 +120,50 @@ describe('Marketing: top pages that break', () => {
     net.failing.set(`${B}/`, 2);
     await look();
     expect(t.mail[0]!.body).toContain(`${B}/: Did not answer: timed out`);
+  });
+});
+
+describe('Marketing: two looks at a site at the same time', () => {
+  const HOME = 'https://example.com/';
+  const home = (head = '') => ({ body: `<html><head><title>Acme</title>${head}</head></html>` });
+
+  it.each([
+    ['marketing-checks', 'check', 'indexable'],
+    ['marketing-watch', 'watch/check', 'watch'],
+  ] as const)('the later one has the last word, on the tab and for the alert: %s', async (key, byHand, alert) => {
+    const t = await marketingPanel();
+    const site = addSite(t.world, 'acme', ['example.com']);
+    t.m.update(site.id, { setUpAt: 1, indexNowKey: KEY });
+    t.net.pages.set(HOME, home());
+    await t.task(key);
+    vi.setSystemTime(start + DAY + 60_000);
+    // The scheduled look still got the page that said noindex: it is put right, and a person checks.
+    t.net.pages.set(HOME, home('<meta name="robots" content="noindex">'));
+    const { reached, release } = t.net.holdFirst(/^https:\/\/example\.com\/$/);
+    const scheduled = t.task(key);
+    await reached;
+    t.net.pages.set(HOME, home());
+    const checking = t.call('POST', `/api/sites/acme/marketing/${byHand}`);
+    // As far as it gets while the older look is out.
+    await Promise.race([checking, new Promise((resolve) => setTimeout(resolve, 100))]);
+    release();
+    await scheduled;
+    expect((await checking).statusCode).toBe(200);
+    if (alert === 'watch') expect(t.world.db.select().from(mktWatch).all().map((p) => p.problem)).toEqual([null]);
+    else expect(t.m.checksOf(t.m.row(site.id)).filter((c) => c.state === 'fail')).toEqual([]);
+    expect(standing(t.world, alertKey(alert, site.id))).toBeUndefined();
+  });
+
+  it('one that waited looks at the site as it is by then: at its new address', async () => {
+    const { world, net, m } = await marketingPanel();
+    const site = addSite(world, 'acme', ['example.com']);
+    const { reached, release } = net.holdFirst(`${HOME}robots.txt`);
+    const looks = [runChecks(m, site), runChecks(m, site)];
+    await reached;
+    world.db.update(sites).set({ domains: JSON.stringify(['example.org']) }).run();
+    release();
+    await Promise.all(looks);
+    expect([net.to(`${HOME}robots.txt`).length, net.to('https://example.org/robots.txt').length]).toEqual([1, 1]);
   });
 });
 

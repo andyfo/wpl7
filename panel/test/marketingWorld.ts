@@ -129,14 +129,16 @@ export class FakeInternet {
   }
 
   /**
-   * Hold the first answer from `start` until `release`: what a test does meanwhile happens while that
-   * request is out. `reached` is when it is.
+   * Hold the first answer from `at` (the start of an address, or a pattern) until `release`: what a test
+   * does meanwhile happens while that request is out. `reached` is when it is. `n`: the first so many,
+   * where requests go side by side.
    */
-  holdFirst(start: string): { reached: Promise<void>; release: () => void } {
+  holdFirst(at: string | RegExp, n = 1): { reached: Promise<void>; release: () => void } {
     const { pass, ...ends } = gate();
+    let left = n;
     this.hold = async (url) => {
-      if (!url.startsWith(start)) return;
-      this.hold = null;
+      if (!(typeof at === 'string' ? url.startsWith(at) : at.test(url))) return;
+      if (--left === 0) this.hold = null;
       await pass();
     };
     return ends;

@@ -10,7 +10,7 @@ import { listenForWatch } from './watch.js';
 import { REPORT_SENT_KEY } from './report.js';
 import { placeSiteFiles } from './siteFiles.js';
 import { registerMarketingRoutes } from './routes.js';
-import { MODULE_ID } from './runtime.js';
+import { MODULE_ID, untilCanceled, whileItGoesOn } from './runtime.js';
 import { MarketingService } from './service.js';
 import { MARKETING_SETTINGS_KEYS, MarketingSettingsStore } from './settings.js';
 import { marketingSetup, marketingSetupPayload } from './setupJob.js';
@@ -39,19 +39,22 @@ export const marketing: PanelModule<MarketingRuntime> = {
   defaultOn: true,
   jobs: {
     // A few calls to Google, and two minutes of waiting at most for it to see a new DNS record.
-    'site.searchConsoleAdd': { payloadSchema: siteSearchConsoleAddPayload, handler: siteSearchConsoleAdd, timeoutMs: 10 * MIN } as RegistryEntry,
+    'site.searchConsoleAdd': { payloadSchema: siteSearchConsoleAddPayload, handler: untilCanceled(siteSearchConsoleAdd), timeoutMs: 10 * MIN } as RegistryEntry,
     // Reading the sitemaps, Bing, and Google's add with its waiting.
-    'marketing.setup': { payloadSchema: marketingSetupPayload, handler: marketingSetup, timeoutMs: 20 * MIN } as RegistryEntry,
+    'marketing.setup': { payloadSchema: marketingSetupPayload, handler: untilCanceled(marketingSetup), timeoutMs: 20 * MIN } as RegistryEntry,
     // Two lab tests at Google, side by side: a minute and a half each at most.
-    'marketing.speedTest': { payloadSchema: marketingSpeedTestPayload, handler: marketingSpeedTest, timeoutMs: 5 * MIN } as RegistryEntry,
+    'marketing.speedTest': { payloadSchema: marketingSpeedTestPayload, handler: untilCanceled(marketingSpeedTest), timeoutMs: 5 * MIN } as RegistryEntry,
     // Ten questions to three services, side by side: a minute and a half each at most.
-    'marketing.aiAnswers': { payloadSchema: marketingAiAnswersPayload, handler: marketingAiAnswers, timeoutMs: 20 * MIN } as RegistryEntry,
+    'marketing.aiAnswers': { payloadSchema: marketingAiAnswersPayload, handler: untilCanceled(marketingAiAnswers), timeoutMs: 20 * MIN } as RegistryEntry,
   },
   setup(ctx) {
     const core = ctx.core;
-    const searchConsole = new SearchConsoleService(core.db, core.config, core.settings, core.dns, core.connections, ctx.log, ctx.fetch, ctx.pageFetch);
+    // Refused while the module is off (host.ts), and once what a run is for has ended (runtime.ts).
+    const fetch = whileItGoesOn(ctx.fetch);
+    const pageFetch = whileItGoesOn(ctx.pageFetch);
+    const searchConsole = new SearchConsoleService(core.db, core.config, core.settings, core.dns, core.connections, ctx.log, fetch, pageFetch);
     const settings = new MarketingSettingsStore(core.settings);
-    const m = new MarketingService(core, settings, ctx.fetch, ctx.pageFetch, ctx.log);
+    const m = new MarketingService(core, settings, fetch, pageFetch, ctx.log);
 
     // ---------------------------------------------------------- what the core tells us
 

@@ -5,6 +5,7 @@ import type {
   AiTraining,
   MarketingCheckDto,
   MarketingFleetRowDto,
+  MarketingKeyName,
   MarketingSendDto,
   SiteMarketingDto,
 } from '../../../shared/marketing/types.js';
@@ -13,7 +14,7 @@ import type { BingLive } from './bing/view.js';
 import { fileElsewhere, ownHostNeeded, ownHostOf } from './google/searchConsole.js';
 import { MAX_URLS as INDEXNOW_MAX_URLS, submitIndexNow } from './indexnow.js';
 import { AI_TRAINING_LINES } from './robots.js';
-import { MODULE_ID } from './runtime.js';
+import { MODULE_ID, RunOverError, runIsOver } from './runtime.js';
 import { mktPages, mktQueue, mktSends, mktSentPages, mktSites, siteSearchConsole, siteSearchDaily } from './schema.js';
 import type { MarketingSettingsStore } from './settings.js';
 import { placeKey } from './siteFiles.js';
@@ -29,7 +30,23 @@ export interface Delivery {
   sent: number;
   /** Whether all of the site's went. */
   ok: boolean;
+  /** Why the rest did not, where only some went. */
+  why?: string;
+  /** Its service was turned off in Settings on the way: no failure, and the rest goes where they say next. */
+  serviceOff?: boolean;
 }
+
+/** An API key as a run of requests uses it (MarketingService.keyInUse). */
+export interface KeyInUse {
+  readonly key: string;
+  /** For the requests made with it: refused once Settings has another key, or none. */
+  readonly fetch: FetchFn;
+  /** Whether it is still the one in Settings. */
+  stands(): boolean;
+  /** What the service said of it, for Settings to show; null once it works. Nothing is noted of a key that was changed since. */
+  note(problem: string | null): void;
+}
+
 export type SendService = MarketingSendDto['service'];
 /** What a send is for: the site's changes, a person's Send home page now, or a set-up. */
 type SendFor = 'queue' | 'now' | 'setup';
@@ -89,6 +106,7 @@ export class MarketingService {
    * switch-off takes its turn too, so a file whose write was under way is on the list by then.
    */
   readonly fileTurns = new Turns<number>();
+  private readonly looks = new Turns<string>();
 
   constructor(
     readonly core: CoreServices,
@@ -100,16 +118,48 @@ export class MarketingService {
   ) {}
 
   /**
-   * Whether Marketing is on now. While it is off every request is refused (ModuleContext.fetch), so
-   * what runs through many asks between them, and ends there rather than counting each as a failure.
+   * Whether Marketing is on now, and what the run that asks is for still stands (runtime.ts, `during`).
+   * Without either every request is refused, so what runs through many asks between them, and ends there
+   * rather than counting each as a failure.
    */
   get isOn(): boolean {
-    return this.core.modules.enabled(MODULE_ID);
+    return this.core.modules.enabled(MODULE_ID) && !runIsOver();
   }
 
-  /** Between a run's requests and keeping what they gave: refused by a switch-off, they say nothing of the site. */
+  /** Between a run's requests and keeping what they gave: refused by a switch-off, or by Stop, they say nothing of the site. */
   assertOn(): void {
-    if (!this.isOn) throw new ModuleOffError('Marketing');
+    if (!this.core.modules.enabled(MODULE_ID)) throw new ModuleOffError('Marketing');
+    if (runIsOver()) throw new RunOverError();
+  }
+
+  /**
+   * An API key for a run of requests; null when none is saved. Changing or removing it in Settings ends its
+   * use at the next request, so a run asks whether it still `stands` before it takes an error for the site's.
+   */
+  keyInUse(name: MarketingKeyName): KeyInUse | null {
+    const key = this.settings.key(name);
+    if (!key) return null;
+    const stands = () => this.settings.key(name) === key;
+    return {
+      key,
+      stands,
+      fetch: async (url, init) => {
+        if (!stands()) throw conflict('The key was changed or removed.');
+        return this.fetch(url, init);
+      },
+      note: (problem) => {
+        if (stands()) this.settings.setProblem(name, problem);
+      },
+    };
+  }
+
+  /**
+   * One look at a site at a time, for each kind of look: two at once, and the one that began first, with
+   * the older answers, could have the last word. `work` gets the site as it is in its turn, and reads what
+   * it compares with there.
+   */
+  lookAt<T>(what: 'sitemaps' | 'checks' | 'top pages', site: SiteRow, work: (site: SiteRow) => Promise<T>): Promise<T> {
+    return this.looks.take(`${what} ${site.id}`, () => work(this.site(site.id) ?? site));
   }
 
   /** The data was deleted (ModuleRuntime.forget): nothing of it stays in memory. */
@@ -443,7 +493,7 @@ export class MarketingService {
       urls += d.sent;
       if (d.ok) {
         this.backoff.delete(siteId);
-      } else if (this.maySend(siteId, 'queue')) {
+      } else if (!d.serviceOff && this.maySend(siteId, 'queue')) {
         failed++;
         this.backOff(siteId, wait, now);
       }
@@ -462,10 +512,11 @@ export class MarketingService {
 
   /**
    * Send `urls` of a site: IndexNow when it is on, else Bing's own API when there is a key and Bing
-   * verified the site. Null when there is nowhere to send (`nowhere` says why).
+   * verified the site. Null when there is nowhere to send (`nowhere` says why). Settings are asked again
+   * after each wait: a service turned off meanwhile gets nothing more.
    */
   async deliver(site: SiteRow, row: MktSiteRow, all: string[], why: SendFor): Promise<Delivery | null> {
-    const settings = this.settings.get();
+    const indexNow = () => this.settings.get().indexNow;
     const home = this.home(site)!;
     // The others are done with too: left out, rather than failing the rest.
     const own = this.sendable(site);
@@ -473,18 +524,19 @@ export class MarketingService {
     const others: string[] = [];
     for (const url of all) (own(url) ? urls : others).push(url);
     if (urls.length === 0) return { done: all, sent: 0, ok: true };
-    let key = settings.indexNow ? row.indexNowKey : null;
+    let key = indexNow() ? row.indexNowKey : null;
     let noKey: string | null = null;
-    if (settings.indexNow && !key) {
+    if (indexNow() && !key) {
       // Set up while IndexNow was off, or its key file could not be written then.
       try {
         key = await placeKey(this, site, () => {
-          if (!this.maySend(site.id, why)) throw conflict('Sending was turned off.');
+          if (!this.maySend(site.id, why) || !indexNow()) throw conflict('Sending was turned off.');
         });
       } catch (err) {
         noKey = `The IndexNow key file could not be written: ${err instanceof Error ? err.message : String(err)}`;
       }
       if (!this.maySend(site.id, why)) return { done: others, sent: 0, ok: false };
+      if (!indexNow()) key = noKey = null;
     }
     if (key) {
       const res = await submitIndexNow(this.fetch, {
@@ -499,10 +551,10 @@ export class MarketingService {
       if (res.ok && why !== 'setup') await this.pingFeeds(site, why);
       return res.ok ? { done: all, sent: urls.length, ok: true } : { done: others, sent: 0, ok: false };
     }
-    const bingKey = this.settings.key('bing');
+    const bingKey = this.keyInUse('bing');
     const atBing = this.atBing(site, row);
     if (bingKey && atBing?.verified) {
-      const bing = new BingClient(bingKey, this.fetch);
+      const bing = new BingClient(bingKey.key, bingKey.fetch);
       const sent: string[] = [];
       /** `why`: what kept Bing from taking them all. */
       const done = (why: string | null): Delivery => {
@@ -510,20 +562,30 @@ export class MarketingService {
           this.record(site.id, 'bing', sent.length, true, 200, why && `Bing took ${sent.length} of ${urls.length}: ${why}`, sent[0]!);
           this.markSent(site.id, sent);
         }
-        return { done: [...others, ...sent], sent: sent.length, ok: why === null };
+        return { done: [...others, ...sent], sent: sent.length, ok: why === null, ...(why ? { why } : {}) };
+      };
+      /** What a person ended while Bing was asked: sending, or the use of this key. Null while neither is. */
+      const ended = (): Delivery | Promise<Delivery | null> | null => {
+        if (!this.maySend(site.id, why)) return done('sending was turned off.');
+        if (bingKey.stands()) return null;
+        // With nothing sent yet, from the start again as Settings are now.
+        if (sent.length === 0) return this.deliver(site, this.row(site.id) ?? row, all, why);
+        return { ...done('the Bing key was changed or removed.'), serviceOff: true };
       };
       try {
         // Bing refuses a whole batch bigger than what the site's quota has left: as many as it takes,
         // and the rest wait for the next day.
         const quota = await bing.getUrlSubmissionQuota(atBing.url);
+        if (!bingKey.stands()) return ended();
         const left = Math.min(quota.daily, quota.monthly);
         for (let at = 0; at < Math.min(urls.length, left); at += BING_BATCH) {
-          if (!this.maySend(site.id, why)) return done('sending was turned off.');
+          const over = ended();
+          if (over) return over;
           const part = urls.slice(at, Math.min(at + BING_BATCH, left));
           await bing.submitUrlBatch(atBing.url, part);
           sent.push(...part);
         }
-        this.settings.setProblem('bing', null);
+        bingKey.note(null);
         if (sent.length < urls.length) {
           this.holdOff(site.id, BACKOFF_MS.at(-1)!);
           if (sent.length === 0) this.record(site.id, 'bing', urls.length, false, null, "The site's quota at Bing is used up for today.", urls[0]!);
@@ -531,9 +593,10 @@ export class MarketingService {
         }
         return done(null);
       } catch (err) {
-        if (!this.isOn) return done('Marketing was switched off.');
+        // Refused by a switch-off, or said of a key that is not used any more: not the site's to wait out.
+        if (!this.isOn || !bingKey.stands()) return ended();
         const message = err instanceof Error ? err.message : String(err);
-        if (err instanceof BingError && err.keyRefused) this.settings.setProblem('bing', message);
+        if (err instanceof BingError && err.keyRefused) bingKey.note(message);
         // Bing slows the whole account down, for an hour or more; a used-up quota lasts the day.
         if (err instanceof BingError && (err.reason === 'throttled' || err.reason === 'quota')) this.holdOff(site.id, BACKOFF_MS.at(-1)!);
         this.record(site.id, 'bing', urls.length - sent.length, false, err instanceof BingError ? err.httpStatus || null : null, message, urls[sent.length]!);
