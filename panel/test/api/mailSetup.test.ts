@@ -410,6 +410,25 @@ describe('POST /api/mail/domains/:domain/publish', () => {
     expect(res.json().error.message).toMatch(/not in the panel's DNS account/);
   });
 
+  it('writes nothing for a site only a wildcard record reaches, and says what to add first', async () => {
+    const { world, dnsProvider } = await setupWorld({ zones: ['acme.test'] });
+    seedSite(world, 'shop', 'shop.acme.test');
+    dnsProvider.records.set('*.acme.test', '203.0.113.9');
+    const { app, headers } = await authedApp(world);
+    const publish = () => app.inject({ method: 'POST', url: '/api/mail/domains/shop.acme.test/publish', headers });
+
+    const refused = await publish();
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json().error.message).toContain('First add A records for shop.acme.test and *.shop.acme.test');
+    expect(dnsProvider.txt.size).toBe(0);
+    expect(world.core.mail.dkimKeyFor('shop.acme.test')).toBeUndefined();
+
+    dnsProvider.records.set('*.shop.acme.test', '203.0.113.9');
+    dnsProvider.records.set('shop.acme.test', '203.0.113.9');
+    const res = await publish();
+    expect((res.json().results as { outcome: string }[]).map((r) => r.outcome)).toEqual(['created', 'created', 'created']);
+  });
+
   it('never proposes an SPF record for a smarthost', async () => {
     const dnsProvider = new FakeDnsProvider();
     dnsProvider.zones = ['acme.test'];

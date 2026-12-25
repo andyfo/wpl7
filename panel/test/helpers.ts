@@ -1627,6 +1627,7 @@ export class FakeDnsProvider implements DnsClient {
   zones: string[] = [];
   records = new Map<string, string>(); // fqdn -> ip
   txt = new Map<string, DnsTxtRecord[]>(); // fqdn -> TXT records
+  others = new Map<string, string[]>(); // fqdn -> types of other records there, e.g. ['CNAME']
   refuse: CloudflareApiError | null = null;
   recordsRefused = new Set<string>();
   private txtSeq = 0;
@@ -1663,6 +1664,10 @@ export class FakeDnsProvider implements DnsClient {
   async deleteA(zone: DnsZone, fqdn: string): Promise<void> {
     this.calls.push({ method: 'deleteA', fqdn, zone: zone.name });
     this.records.delete(fqdn);
+  }
+  async recordTypes(zone: DnsZone, name: string): Promise<string[]> {
+    this.calls.push({ method: 'recordTypes', fqdn: name, zone: zone.name });
+    return [...(this.records.has(name) ? ['A'] : []), ...(this.txt.get(name) ?? []).map(() => 'TXT'), ...(this.others.get(name) ?? [])];
   }
 
   // --- TXT (SPF / DKIM / DMARC), keyed by name so several can share one.
