@@ -4,7 +4,7 @@
  * at a time, and says what it did. test/unit/schedulers.test.ts pins the list.
  */
 import { asc, isNotNull } from 'drizzle-orm';
-import type { CoreServices, ModuleTask } from '../api.js';
+import { ModuleOffError, type CoreServices, type ModuleTask } from '../api.js';
 import { AI_EVERY_MS, aiProviders } from './ai/tracking.js';
 import { BING_SYNC_EVERY_MS, LINKS_EVERY_MS, readBacklinks, syncBing } from './bing/view.js';
 import { runChecks } from './checks.js';
@@ -73,6 +73,12 @@ export function marketingTasks(d: TaskDeps): ModuleTask[] {
     const site = m.site(siteId);
     return site && m.cannotOpen(site) === null && !core.worker.activeSiteJob(site.id) ? site : null;
   };
+  /**
+   * A look at a set-up site's own pages, which ends as well once they cannot be opened: a job may start while
+   * it waits for its turn, or for an answer. It throws a ModuleOffError then, keeps nothing, and a later tick
+   * looks again.
+   */
+  const whileOpenable = <T>(siteId: number, work: () => Promise<T>): Promise<T> => during(() => isSetUp(siteId) && openable(siteId) !== null, work);
   /** When each site was last asked about at Bing, or tried (task marketing-bing). */
   const bingTried = new Map<number, number>();
   /** Google's numbers just came: clicks that halved, on any linked site. */
@@ -146,14 +152,10 @@ export function marketingTasks(d: TaskDeps): ModuleTask[] {
           if (!due) continue;
           // It is waited for no more once the site is stopped, or sending is turned off.
           const send = () => (overflow && m.sitemapsDue.get(site.id) === overflow ? 'overflow' : sendsOf(m, site));
-          const result = await whileSetUp(site.id, () => readSitePages(m, site, { send, done: overflow?.done })).catch((err: unknown) => ({
-            error: errText(err),
-            again: true,
-            whole: [],
-          }));
-          // Switched off meanwhile: read again when it is on.
-          if (!m.isOn) break;
-          if (!isSetUp(site.id)) continue;
+          const result = await whileOpenable(site.id, () => readSitePages(m, site, { send, done: overflow?.done })).catch((err: unknown) =>
+            err instanceof ModuleOffError ? null : { error: errText(err), again: true, whole: [] },
+          );
+          if (!result || !isSetUp(site.id)) continue;
           // One more overflow since then is still to be read. A sitemap that did not answer is tried again,
           // for its own pages: those of the others are sent.
           if (overflow && m.sitemapsDue.get(site.id) === overflow) {
@@ -190,8 +192,11 @@ export function marketingTasks(d: TaskDeps): ModuleTask[] {
           if (how !== 'manual' && row.checkedAt && row.checkedAt >= cutoff) continue;
           const site = openable(row.siteId);
           if (!site) continue;
-          await whileSetUp(site.id, () => runChecks(m, site)).catch(() => undefined);
-          if (m.isOn && isSetUp(site.id)) checked++;
+          const over = await whileOpenable(site.id, () => runChecks(m, site)).then(
+            () => false,
+            (err: unknown) => err instanceof ModuleOffError,
+          );
+          if (!over && isSetUp(site.id)) checked++;
         }
         const reported = report === 'sent' ? 'Monthly report sent' : null;
         if (checked === 0) return reported ? { message: reported } : { idle: true };
@@ -235,8 +240,12 @@ export function marketingTasks(d: TaskDeps): ModuleTask[] {
             fetched++;
           } catch (err) {
             if (!m.isOn) break;
-            // Its key is another by now, or gone: no failure of the site's either.
-            if (!isSetUp(site.id) || !key.stands()) continue;
+            if (!isSetUp(site.id)) continue;
+            // Its key is another by now, or gone: no failure of the site's either. The next tick asks with the new one.
+            if (!key.stands()) {
+              bingTried.delete(row.siteId);
+              continue;
+            }
             failed++;
             why ||= errText(err);
             if (m.settings.problem('bing')) break;
@@ -367,16 +376,15 @@ export function marketingTasks(d: TaskDeps): ModuleTask[] {
           if (!site) continue;
           m.watchDue.delete(row.siteId);
           try {
-            const r = await whileSetUp(site.id, () => watchSite(m, sc, site));
+            const r = await whileOpenable(site.id, () => watchSite(m, sc, site));
             broke += r.broke.length;
             watched++;
           } catch (err) {
-            // Switched off meanwhile: still to be watched when it is on.
-            if (!m.isOn) {
-              m.watchDue.add(row.siteId);
-              break;
+            if (err instanceof ModuleOffError) {
+              // Switched off, stopped or busy by then: still to be watched.
+              m.watchDue.add(site.id);
+              continue;
             }
-            if (!isSetUp(site.id)) continue;
             failed++;
             why ||= errText(err);
           }

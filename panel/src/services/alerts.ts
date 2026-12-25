@@ -192,9 +192,12 @@ export class AlertService {
   async raise(key: string, siteId: number | null, on: boolean, message: () => [string, string[]]): Promise<void> {
     const row = this.state(key);
     const detail = parse<Delivery>(row?.detail);
-    const now = Date.now();
+    const since = row?.since ?? Date.now();
+    // It stands before its email goes, so one that is ended while that is on its way does not come back.
+    if (!row) this.put({ key, siteId, since, notifiedAt: null, detail: JSON.stringify(detail) });
     const { next, notifiedAt } = await this.deliver(detail, row?.notifiedAt ?? null, on, message);
-    this.put({ key, siteId, since: row?.since ?? now, notifiedAt, detail: JSON.stringify(next) });
+    if (this.state(key)?.since !== since) return;
+    this.put({ key, siteId, since, notifiedAt, detail: JSON.stringify(next) });
   }
 
   /** The alert under `key` is over: its recovery email goes when the alert itself was said. Returns whether one stood. */

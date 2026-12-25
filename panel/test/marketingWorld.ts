@@ -245,10 +245,10 @@ export async function marketingPanel() {
     await world.core.modules.settled('marketing', 5000);
   };
   /** A Google account signed in, as a person would: the client saved, Connect, then Google's redirect back. */
-  const connectGoogle = async (scopes = ['openid', 'email', SCOPE_SEARCH_CONSOLE, SCOPE_VERIFY]) => {
+  const connectGoogle = async (scopes = ['openid', 'email', SCOPE_SEARCH_CONSOLE, SCOPE_VERIFY], email?: string) => {
     await call('PUT', '/api/search-console/client', { clientId: FAKE_CLIENT_ID, clientSecret: FAKE_CLIENT_SECRET });
     const state = new URL((await call('POST', '/api/search-console/connect')).json().url).searchParams.get('state')!;
-    await app.inject({ method: 'GET', url: `/api/search-console/callback?state=${state}&code=${net.google.issueCode(scopes)}&scope=x` });
+    await app.inject({ method: 'GET', url: `/api/search-console/callback?state=${state}&code=${net.google.issueCode(scopes, email)}&scope=x` });
   };
   /** The sites' files in memory, in place of the containers' scripted answers. */
   const webRoots = () => {

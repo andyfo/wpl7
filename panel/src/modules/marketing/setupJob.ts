@@ -1,12 +1,12 @@
 // @docs marketing/bing, marketing/overview, marketing/site
 import { and, eq, ne } from 'drizzle-orm';
 import { z } from 'zod';
-import { AppError, isContainerApp, loadSite, type CoreServices, type JobContext, type SiteRow } from '../api.js';
+import { AppError, conflict, isContainerApp, loadSite, type CoreServices, type JobContext, type SiteRow } from '../api.js';
 import { BingClient, BingError, sameSite } from './bing/client.js';
 import { runChecks } from './checks.js';
 import { addToSearchConsole, filesOf } from './google/addJob.js';
 import { MAX_URLS as INDEXNOW_MAX_URLS } from './indexnow.js';
-import { readSitePages } from './pages.js';
+import { readSitePages, sendsOf } from './pages.js';
 import { checkpoint, marketingOf } from './runtime.js';
 import { mktPages } from './schema.js';
 import type { MarketingService } from './service.js';
@@ -75,9 +75,11 @@ export async function marketingSetup(ctx: JobContext<z.infer<typeof marketingSet
   }
   checkpoint(ctx, m);
 
-  // 2. The sitemaps, and the pages they list.
+  // 2. The sitemaps, and the pages they list. On a site set up before, what changed since the last read
+  // waits to be sent from here on: this may end before step 5, and the next read finds it no more.
   ctx.info('Reading the sitemaps…');
-  const read = await readSitePages(m, site, { send: 'none' }).catch((err: unknown) => {
+  const send = m.row(site.id)?.setUpAt ? sendsOf(m, site) : 'none';
+  const read = await readSitePages(m, site, { send }).catch((err: unknown) => {
     checkpoint(ctx, m);
     ctx.warn(`Could not read the sitemaps: ${errMsg(err)}`);
     return null;
@@ -105,6 +107,7 @@ export async function marketingSetup(ctx: JobContext<z.infer<typeof marketingSet
     ctx.info('Send changed pages is off for this site, so no pages were sent.');
   } else {
     const home = m.home(site)!;
+    const picked = Date.now();
     const listed = m.core.db
       .select({ url: mktPages.url })
       .from(mktPages)
@@ -113,6 +116,7 @@ export async function marketingSetup(ctx: JobContext<z.infer<typeof marketingSet
       .all();
     const pages = [home, ...listed.map((p) => p.url)];
     const sent = await m.deliver(site, row, pages, 'setup');
+    if (sent) m.dequeue(site.id, sent.done, picked);
     if (sent === null) ctx.info(m.nowhere());
     else if (sent.ok) ctx.info(`Told the search engines about ${pages.length === 1 ? 'the home page' : `${pages.length.toLocaleString('en-US')} pages`}.`);
     else if (sent.sent > 0) ctx.info(`Bing took ${sent.sent.toLocaleString('en-US')} of ${pages.length.toLocaleString('en-US')} pages: ${sent.why} It finds the others in the sitemap.`);
@@ -157,6 +161,8 @@ export async function setUpBing(ctx: JobContext<unknown>, s: CoreServices, m: Ma
       const files = await filesOf(s, site);
       const path = inWebRoot(site, 'BingSiteAuth.xml');
       checkpoint(ctx, m);
+      // The code is the account's, so it is no use to the next key (said below).
+      if (!key.stands()) throw conflict('The Bing key was changed or removed.');
       // Only a new file. One the site has already, for another Bing account, is never overwritten:
       // it takes a second <user> line, which the job names rather than writing into the site's file.
       const wrote = await files
@@ -212,6 +218,14 @@ export async function setUpBing(ctx: JobContext<unknown>, s: CoreServices, m: Ma
 async function setUpGoogle(ctx: JobContext<unknown>, s: CoreServices, site: SiteRow, sitemaps: string[], by: string | null): Promise<void> {
   const { searchConsole: sc, marketing: m } = marketingOf(s);
   if (!sc.connected()) return;
+  const account = sc.accountInUse();
+  /** After an error: whether the account is gone, which is no news of the site. Said once, for all that is left. */
+  const over = (err: unknown): boolean => {
+    checkpoint(ctx, m);
+    if (account.stands()) return false;
+    ctx.warn(`Google: ${errMsg(err)} The rest of Google was left out.`);
+    return true;
+  };
   const link = sc.linkRow(site.id);
   if (!link || !sc.covers(site, link.property)) {
     const left = link ? ` The site stays linked to ${link.property}, which is not its address any more: link its new one on the Google tab.` : '';
@@ -225,8 +239,7 @@ async function setUpGoogle(ctx: JobContext<unknown>, s: CoreServices, site: Site
       ctx.info('Google: adding the site to Search Console, verified by a file on the site…');
       await addToSearchConsole(ctx, s, site, 'file', by);
     } catch (err) {
-      checkpoint(ctx, m);
-      ctx.warn(`Google: ${errMsg(err)}${left}`);
+      if (!over(err)) ctx.warn(`Google: ${errMsg(err)}${left}`);
       return;
     }
   }
@@ -236,7 +249,7 @@ async function setUpGoogle(ctx: JobContext<unknown>, s: CoreServices, site: Site
       await sc.submitSitemap(site, sitemap);
       m.record(site.id, 'google-sitemap', 1, true, 200, null, sitemap);
     } catch (err) {
-      checkpoint(ctx, m);
+      if (over(err)) return;
       m.record(site.id, 'google-sitemap', 1, false, null, errMsg(err), sitemap);
       ctx.warn(`Google did not take the sitemap ${sitemap}: ${errMsg(err)}`);
     }

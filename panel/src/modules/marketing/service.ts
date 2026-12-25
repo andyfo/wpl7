@@ -32,8 +32,6 @@ export interface Delivery {
   ok: boolean;
   /** Why the rest did not, where only some went. */
   why?: string;
-  /** Its service was turned off in Settings on the way: no failure, and the rest goes where they say next. */
-  serviceOff?: boolean;
 }
 
 /** An API key as a run of requests uses it (MarketingService.keyInUse). */
@@ -66,6 +64,10 @@ const BACKOFF_MS = [MIN, 5 * MIN, 30 * MIN, 120 * MIN];
 /** Pages sent in one go: IndexNow takes 10,000; Bing's own API 500. */
 const BING_BATCH = 500;
 
+/** The ways a site's pages go: to IndexNow, or to Bing with this key. What one has them wait for holds up no other. */
+const toIndexNow = (siteId: number) => `${siteId} indexnow`;
+const toBing = (siteId: number, key: string) => `${siteId} bing ${key}`;
+
 /** An address as `new URL()` writes it, which is how the pages of a sitemap are kept; as it is when it is none. */
 function asListed(url: string): string {
   try {
@@ -85,8 +87,8 @@ const clip = (text: string, max = 300) => (text.length > max ? `${text.slice(0, 
 export class MarketingService {
   /** A robots.txt, or a page that was fine, that does not answer is asked again this much later (checks.ts, watch.ts). */
   retryMs = 5_000;
-  /** Sites whose last send failed: when the next try may go. */
-  private readonly backoff = new Map<number, { failures: number; nextAt: number }>();
+  /** After a send that failed, by the way it went (`way`): when the next try may go. */
+  private readonly backoff = new Map<string, { failures: number; nextAt: number }>();
   /** Sites to set up (again) once the job that changed them is over (startSetups). */
   readonly setupDue = new Set<number>();
   /**
@@ -158,7 +160,7 @@ export class MarketingService {
    * the older answers, could have the last word. `work` gets the site as it is in its turn, and reads what
    * it compares with there.
    */
-  lookAt<T>(what: 'sitemaps' | 'checks' | 'top pages', site: SiteRow, work: (site: SiteRow) => Promise<T>): Promise<T> {
+  lookAt<T>(what: 'sitemaps' | 'checks' | 'top pages' | 'speed', site: SiteRow, work: (site: SiteRow) => Promise<T>): Promise<T> {
     return this.looks.take(`${what} ${site.id}`, () => work(this.site(site.id) ?? site));
   }
 
@@ -432,6 +434,11 @@ export class MarketingService {
     return site.status === 'stopped' ? null : { site, row };
   }
 
+  /** The way a site's pages go as Settings are now (deliver). */
+  private way(siteId: number): string {
+    return this.settings.get().indexNow ? toIndexNow(siteId) : toBing(siteId, this.settings.key('bing'));
+  }
+
   /** Whether there is a service to send the site's pages to (deliver). */
   private somewhere(site: SiteRow, row: MktSiteRow): boolean {
     return this.settings.get().indexNow || (this.settings.key('bing') !== '' && !!this.atBing(site, row)?.verified);
@@ -451,7 +458,8 @@ export class MarketingService {
     for (const { siteId } of due) {
       // Switched off meanwhile: what waits goes when it is on again.
       if (!this.isOn) break;
-      const wait = this.backoff.get(siteId);
+      const way = this.way(siteId);
+      const wait = this.backoff.get(way);
       if (wait && wait.nextAt > now) continue;
       const waiting = this.sender(siteId);
       if (!waiting || !this.somewhere(waiting.site, waiting.row)) continue;
@@ -470,7 +478,7 @@ export class MarketingService {
         if (this.core.worker.activeSiteJob(siteId)) continue;
         this.record(siteId, this.settings.get().indexNow ? 'indexnow' : 'bing', this.queued(siteId), false, null, 'Not sent yet: WordPress did not answer.', this.home(site));
         failed++;
-        this.backOff(siteId, wait, now);
+        this.backOff(way, wait, now);
         continue;
       }
       const picked = Date.now();
@@ -483,31 +491,37 @@ export class MarketingService {
         .all();
       const d = await this.deliver(site, row, batch.map((b) => b.url), 'queue');
       if (d === null) continue;
-      for (let i = 0; i < d.done.length; i += SQL_BATCH) {
-        this.core.db
-          .delete(mktQueue)
-          .where(and(eq(mktQueue.siteId, siteId), inArray(mktQueue.url, d.done.slice(i, i + SQL_BATCH)), lte(mktQueue.queuedAt, picked)))
-          .run();
-      }
+      this.dequeue(siteId, d.done, picked);
       if (d.sent > 0) sitesSent++;
       urls += d.sent;
       if (d.ok) {
-        this.backoff.delete(siteId);
-      } else if (!d.serviceOff && this.maySend(siteId, 'queue')) {
+        this.backoff.delete(way);
+      } else if (this.way(siteId) === way && this.maySend(siteId, 'queue')) {
+        // Settings changed meanwhile are no failure: the rest goes where they say next.
         failed++;
-        this.backOff(siteId, wait, now);
+        this.backOff(way, wait, now);
       }
     }
     return { sites: sitesSent, urls, failed };
   }
 
+  /** Take pages that are done with off the queue. One that changed again after they were `picked` still waits. */
+  dequeue(siteId: number, urls: string[], picked: number): void {
+    for (let i = 0; i < urls.length; i += SQL_BATCH) {
+      this.core.db
+        .delete(mktQueue)
+        .where(and(eq(mktQueue.siteId, siteId), inArray(mktQueue.url, urls.slice(i, i + SQL_BATCH)), lte(mktQueue.queuedAt, picked)))
+        .run();
+    }
+  }
+
   /** A site's send failed: the next try waits, longer each time. `had` is what it waited for before this one. */
-  private backOff(siteId: number, had: { failures: number; nextAt: number } | undefined, now: number): void {
+  private backOff(way: string, had: { failures: number; nextAt: number } | undefined, now: number): void {
     const failures = (had?.failures ?? 0) + 1;
     const nextAt = now + BACKOFF_MS[Math.min(failures, BACKOFF_MS.length) - 1]!;
     // A service that said how long to wait (holdOff) is waited for at least that long.
-    const asked = this.backoff.get(siteId);
-    this.backoff.set(siteId, { failures, nextAt: asked && asked !== had && asked.nextAt > nextAt ? asked.nextAt : nextAt });
+    const asked = this.backoff.get(way);
+    this.backoff.set(way, { failures, nextAt: asked && asked !== had && asked.nextAt > nextAt ? asked.nextAt : nextAt });
   }
 
   /**
@@ -546,7 +560,7 @@ export class MarketingService {
         urls: urls.slice(0, INDEXNOW_MAX_URLS),
       }).catch((err: unknown) => ({ ok: false, status: null, message: err instanceof Error ? err.message : String(err), retryAfterMs: null }));
       this.record(site.id, 'indexnow', urls.length, res.ok, res.status, res.message, urls[0]!);
-      if (res.retryAfterMs) this.holdOff(site.id, res.retryAfterMs);
+      if (res.retryAfterMs) this.holdOff(toIndexNow(site.id), res.retryAfterMs);
       if (res.ok) this.markSent(site.id, urls);
       if (res.ok && why !== 'setup') await this.pingFeeds(site, why);
       return res.ok ? { done: all, sent: urls.length, ok: true } : { done: others, sent: 0, ok: false };
@@ -555,6 +569,7 @@ export class MarketingService {
     const atBing = this.atBing(site, row);
     if (bingKey && atBing?.verified) {
       const bing = new BingClient(bingKey.key, bingKey.fetch);
+      const way = toBing(site.id, bingKey.key);
       const sent: string[] = [];
       /** `why`: what kept Bing from taking them all. */
       const done = (why: string | null): Delivery => {
@@ -570,7 +585,7 @@ export class MarketingService {
         if (bingKey.stands()) return null;
         // With nothing sent yet, from the start again as Settings are now.
         if (sent.length === 0) return this.deliver(site, this.row(site.id) ?? row, all, why);
-        return { ...done('the Bing key was changed or removed.'), serviceOff: true };
+        return done('the Bing key was changed or removed.');
       };
       try {
         // Bing refuses a whole batch bigger than what the site's quota has left: as many as it takes,
@@ -587,7 +602,7 @@ export class MarketingService {
         }
         bingKey.note(null);
         if (sent.length < urls.length) {
-          this.holdOff(site.id, BACKOFF_MS.at(-1)!);
+          this.holdOff(way, BACKOFF_MS.at(-1)!);
           if (sent.length === 0) this.record(site.id, 'bing', urls.length, false, null, "The site's quota at Bing is used up for today.", urls[0]!);
           return done("the site's quota for today is used up.");
         }
@@ -598,7 +613,7 @@ export class MarketingService {
         const message = err instanceof Error ? err.message : String(err);
         if (err instanceof BingError && err.keyRefused) bingKey.note(message);
         // Bing slows the whole account down, for an hour or more; a used-up quota lasts the day.
-        if (err instanceof BingError && (err.reason === 'throttled' || err.reason === 'quota')) this.holdOff(site.id, BACKOFF_MS.at(-1)!);
+        if (err instanceof BingError && (err.reason === 'throttled' || err.reason === 'quota')) this.holdOff(way, BACKOFF_MS.at(-1)!);
         this.record(site.id, 'bing', urls.length - sent.length, false, err instanceof BingError ? err.httpStatus || null : null, message, urls[sent.length]!);
         return done(message);
       }
@@ -615,11 +630,10 @@ export class MarketingService {
     return `Nowhere to send pages: IndexNow is off in Settings → Marketing, and ${this.settings.key('bing') ? 'Bing has not verified the site' : 'there is no Bing key'}.`;
   }
 
-  /** Don't send the site's pages again for `ms`: the service asked to wait. */
-  private holdOff(siteId: number, ms: number): void {
-    const now = Date.now();
-    const had = this.backoff.get(siteId);
-    this.backoff.set(siteId, { failures: had?.failures ?? 0, nextAt: Math.max(had?.nextAt ?? 0, now + ms) });
+  /** Don't send the site's pages this way again for `ms`: the service asked to wait. */
+  private holdOff(way: string, ms: number): void {
+    const had = this.backoff.get(way);
+    this.backoff.set(way, { failures: had?.failures ?? 0, nextAt: Math.max(had?.nextAt ?? 0, Date.now() + ms) });
   }
 
   /** Tell the feed hub (WebSub) that a WordPress site's feed changed. Its answer is noted, never a reason to fail. */

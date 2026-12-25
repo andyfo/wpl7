@@ -631,6 +631,15 @@ export class SearchConsoleService {
     return true;
   }
 
+  /**
+   * For work that takes several calls: whether the account connected now still is, asked again later. What
+   * Google gives for one account, a proof that a site is its own above all, is no use to another.
+   */
+  accountInUse(): { stands: () => boolean } {
+    const account = this.account();
+    return { stands: () => account !== null && this.isConnectedAccount(account.email, account.sub ?? null) };
+  }
+
   private fail(problem: string): ConnectResult {
     this.settings.setRaw(KEY.problem, problem);
     this.log.warn(`Search Console: connecting failed: ${problem}`);
@@ -1444,7 +1453,9 @@ export class SearchConsoleService {
           // Not an address: the next line.
         }
       }
-    } catch {
+    } catch (err) {
+      // Not asked at all: nothing to keep of it.
+      if (err instanceof ModuleOffError) throw err;
       // The site did not answer, or the outbound guard refused its address: the usual address.
     }
     url ??= `${home}${site.app === 'wordpress' ? 'wp-sitemap.xml' : 'sitemap.xml'}`;

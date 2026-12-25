@@ -1,7 +1,7 @@
 /**
  * When Marketing's alerts are emailed, and when they keep quiet: a top page that breaks and one that never
  * was fine, two looks at once, pages Google was not asked about yet, a speed around the line, a site
- * that is stopped.
+ * that is stopped, or busy with a job.
  */
 import { eq } from 'drizzle-orm';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -165,6 +165,54 @@ describe('Marketing: two looks at a site at the same time', () => {
     await Promise.all(looks);
     expect([net.to(`${HOME}robots.txt`).length, net.to('https://example.org/robots.txt').length]).toEqual([1, 1]);
   });
+
+  it('say once that it turned slow: the daily fetch, and Fetch now beside it', async () => {
+    const t = await marketingPanel();
+    const site = addSite(t.world, 'acme', ['example.com']);
+    t.m.update(site.id, { setUpAt: 1 });
+    await t.call('PUT', '/api/marketing/keys/google', { key: GOOGLE_KEY });
+    t.net.crux.PHONE = cruxRecord('PHONE', 2000, 100, 0.05);
+    await t.task('marketing-speed');
+    vi.setSystemTime(start + 2 * DAY);
+    t.net.crux.PHONE = cruxRecord('PHONE', 9000, 900, 0.5);
+    // Long enough on its way for the other fetch to get as far.
+    const { notifyOperator } = t.world.core.mail;
+    t.world.core.mail.notifyOperator = async (...mail) => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return notifyOperator(...mail);
+    };
+    const [scheduled, byHand] = await Promise.all([t.task('marketing-speed'), t.call('POST', '/api/sites/acme/marketing/speed/fetch')]);
+    expect([scheduled, byHand.json().rating]).toEqual([{ message: '1 site fetched' }, 'poor']);
+    expect(subjects(t)).toEqual(["Site acme turned slow for Chrome's users"]);
+  });
+});
+
+describe('Marketing: Stop while an alert is on its way', () => {
+  it.each([
+    ['marketing-checks', 'indexable'],
+    ['marketing-watch', 'watch'],
+  ] as const)('ends it for good, so the same trouble is said again once the site is set up again: %s', async (key, alert) => {
+    const t = await marketingPanel();
+    const site = addSite(t.world, 'acme', ['example.com']);
+    t.m.update(site.id, { setUpAt: 1, indexNowKey: KEY });
+    t.net.pages.set('https://example.com/', { body: '<title>Acme</title>' });
+    await t.task(key);
+    t.net.pages.set('https://example.com/', { body: '<title>Acme</title><meta name="robots" content="noindex">' });
+    const { notifyOperator } = t.world.core.mail;
+    t.world.core.mail.notifyOperator = async (...mail) => {
+      expect((await t.call('DELETE', '/api/sites/acme/marketing/setup')).statusCode).toBe(200);
+      return notifyOperator(...mail);
+    };
+    await t.task(key, 'manual');
+    expect(t.mail).toHaveLength(1);
+    expect(standing(t.world, alertKey(alert, site.id))).toBeUndefined();
+
+    t.world.core.mail.notifyOperator = notifyOperator;
+    t.m.update(site.id, { setUpAt: 1 });
+    await t.task(key, 'manual');
+    expect(t.mail).toHaveLength(2);
+    expect(standing(t.world, alertKey(alert, site.id))).toBeTruthy();
+  });
 });
 
 describe('Marketing: a site that is stopped, or busy', () => {
@@ -181,7 +229,21 @@ describe('Marketing: a site that is stopped, or busy', () => {
     expect(await all()).toEqual([{ message: '1 site read' }, { message: '1 site checked' }, { message: '1 site watched' }]);
     vi.setSystemTime(start + 2 * DAY);
     t.net.calls.length = 0;
-    return { ...t, t, site, all };
+    /** An update of the site begins, and answers for it with an error. Returns what ends it. */
+    const update = () => {
+      const fine = new Map(t.net.pages);
+      const { id } = t.world.db
+        .insert(jobs)
+        .values({ type: 'wp.coreUpdate', lane: 'server:1', payload: '{}', status: 'running', siteId: site.id, siteSlug: 'acme', createdAt: start, startedAt: start })
+        .returning()
+        .get();
+      for (const url of fine.keys()) t.net.pages.set(url, { status: 503 });
+      return () => {
+        t.net.pages = fine;
+        t.world.db.update(jobs).set({ status: 'succeeded' }).where(eq(jobs.id, id)).run();
+      };
+    };
+    return { ...t, t, site, all, update };
   }
   const idle = [{ idle: true }, { idle: true }, { idle: true }];
 
@@ -206,17 +268,50 @@ describe('Marketing: a site that is stopped, or busy', () => {
   });
 
   it('busy with an update, which answers for it with an error: looked at once that is over', async () => {
-    const { t, world, net, site, all } = await setUp();
-    const job = world.db
-      .insert(jobs)
-      .values({ type: 'wp.coreUpdate', lane: 'server:1', payload: '{}', status: 'running', siteId: site.id, siteSlug: 'acme', createdAt: start, startedAt: start })
-      .returning()
-      .get();
-    for (const url of [`${HOME}robots.txt`, HOME]) net.pages.set(url, { status: 503 });
+    const { t, net, all, update } = await setUp();
+    const over = update();
     expect(await all()).toEqual(idle);
     expect([net.calls, t.mail]).toEqual([[], []]);
-    world.db.update(jobs).set({ status: 'succeeded' }).where(eq(jobs.id, job.id)).run();
+    over();
+    net.pages.set(HOME, { status: 503 });
     expect((await all())[2]).toEqual({ message: '1 site watched, 1 page broke' });
+  });
+
+  it.each([
+    ['marketing-sitemaps', 'sitemaps', `${HOME}robots.txt`, 'read'],
+    ['marketing-checks', 'checks', `${HOME}robots.txt`, 'checked'],
+    ['marketing-watch', 'top pages', /^https:\/\/example\.com\/$/, 'watched'],
+  ] as const)('busy with one that begins during a look: that ends, says nothing, and is done once the update is over: %s', async (key, kind, at, done) => {
+    const { t, world, net, m, site, task, update } = await setUp();
+    const kept = () => [m.row(site.id), world.db.select().from(mktWatch).all()];
+    // Due for its update as well, whenever it was last watched.
+    m.watchDue.add(site.id);
+    for (const when of ['while it waits for another look to end', 'while its first request is out']) {
+      const before = kept();
+      net.calls.length = 0;
+      let over = () => undefined as void;
+      if (when.includes('waits')) {
+        let end = () => undefined as void;
+        const other = m.lookAt(kind, site, () => new Promise<void>((resolve) => (end = resolve)));
+        const look = task(key);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        over = update();
+        end();
+        expect([await look, await other, net.calls.length], when).toEqual([{ idle: true }, undefined, 0]);
+      } else {
+        const { reached, release } = net.holdFirst(at);
+        const look = task(key);
+        await reached;
+        over = update();
+        release();
+        expect([await look, net.calls.length], when).toEqual([{ idle: true }, 1]);
+      }
+      expect([kept(), t.mail], when).toEqual([before, []]);
+      expect(m.watchDue.has(site.id), when).toBe(true);
+      over();
+    }
+    expect(await task(key)).toEqual({ message: `1 site ${done}` });
+    expect(t.mail).toEqual([]);
   });
 });
 

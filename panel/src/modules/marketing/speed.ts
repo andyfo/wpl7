@@ -66,9 +66,18 @@ function putSpeed(m: MarketingService, siteId: number, patch: Partial<typeof mkt
 /**
  * Fetch the site's field data, and its history once a week. Phones and desktops each: a site with
  * few Chrome visitors has data for one, or neither ("not enough data" is not an error). Returns the
- * rating before and after.
+ * rating before and after. One fetch for a site at a time: what turned slow is told from the one before.
  */
-export async function fetchField(m: MarketingService, site: SiteRow): Promise<{ before: SpeedRating | null; after: SpeedRating | null }> {
+export function fetchField(m: MarketingService, site: SiteRow): Promise<Rated> {
+  return m.lookAt('speed', site, (now) => fetchRated(m, now));
+}
+
+interface Rated {
+  before: SpeedRating | null;
+  after: SpeedRating | null;
+}
+
+async function fetchRated(m: MarketingService, site: SiteRow): Promise<Rated> {
   const google = m.keyInUse('google');
   const origin = m.origin(site);
   const row = speedRow(m, site.id);

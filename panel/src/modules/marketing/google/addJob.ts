@@ -34,20 +34,26 @@ export async function siteSearchConsoleAdd(ctx: JobContext<z.infer<typeof siteSe
 /** The add itself, for this job and for Marketing's setup (setupJob.ts), which runs it in its own. */
 export async function addToSearchConsole(ctx: JobContext<unknown>, s: CoreServices, site: SiteRow, method: 'dns' | 'file', by: string | null): Promise<void> {
   const { searchConsole: sc, marketing: m } = marketingOf(s);
+  const account = sc.accountInUse();
+  /** Before each step that is for this account alone: its proof on the site or in DNS, and the property. */
+  const goOn = () => {
+    checkpoint(ctx, m);
+    if (!account.stands()) throw new Error('The Google account was changed or disconnected meanwhile.');
+  };
   const problem = (await sc.addOptions(site))[method].problem;
   if (problem) throw new Error(problem);
   const target = sc.addTarget(site, method);
 
   ctx.info(`Asking Google how to verify ${target.property}…`);
   const token = await sc.verificationToken(target);
-  if (method === 'dns') await placeRecord(ctx, s, target.identifier, token);
-  else await placeFile(ctx, s, site, token);
-  ctx.checkCanceled();
+  if (method === 'dns') await placeRecord(ctx, s, target.identifier, token, goOn);
+  else await placeFile(ctx, s, site, token, goOn);
 
-  await verify(ctx, s, target);
+  await verify(ctx, s, target, goOn);
+  goOn();
   ctx.info('Adding it to Search Console…');
   await sc.addProperty(target.property);
-  checkpoint(ctx, m);
+  goOn();
 
   const linked = sc.linkRow(site.id);
   if (linked && sc.covers(site, linked.property)) {
@@ -60,10 +66,10 @@ export async function addToSearchConsole(ctx: JobContext<unknown>, s: CoreServic
   ctx.info(link.syncError ? `Linked to the site. Its numbers were not fetched yet: ${link.syncError}` : 'Linked to the site, with its numbers.');
 }
 
-async function placeRecord(ctx: JobContext<unknown>, s: CoreServices, domain: string, token: string): Promise<void> {
+async function placeRecord(ctx: JobContext<unknown>, s: CoreServices, domain: string, token: string, goOn: () => void): Promise<void> {
   const records = await s.dns.listTxt(domain);
   if (records === null) throw new Error(`${domain} is not in your Cloudflare account.`);
-  checkpoint(ctx, marketingOf(s).marketing);
+  goOn();
   if (records.some((r) => unquote(r.content) === token)) {
     ctx.info(`The TXT record is in place at ${domain}.`);
     return;
@@ -72,11 +78,11 @@ async function placeRecord(ctx: JobContext<unknown>, s: CoreServices, domain: st
   ctx.info(`Added a TXT record at ${domain}: ${token}. Keep it: Google checks it again from time to time.`);
 }
 
-async function placeFile(ctx: JobContext<unknown>, s: CoreServices, site: SiteRow, token: string): Promise<void> {
+async function placeFile(ctx: JobContext<unknown>, s: CoreServices, site: SiteRow, token: string, goOn: () => void): Promise<void> {
   // Google's file names are google<hex>.html: anything else is not one to write into a site.
   if (!/^google[0-9a-f]+\.html$/.test(token)) throw new Error(`Google asked for an unexpected file name: ${token}`);
   const files = await filesOf(s, site);
-  checkpoint(ctx, marketingOf(s).marketing);
+  goOn();
   const path = site.webRoot ? `${site.webRoot}/${token}` : token;
   await files.write(path, Buffer.from(`google-site-verification: ${token}`));
   ctx.info(`Wrote ${path} on the site. Keep it: Google checks it again from time to time.`);
@@ -95,10 +101,11 @@ export async function filesOf(s: CoreServices, site: SiteRow): Promise<FilesBack
 }
 
 /** Ask Google to verify until it finds the token, or the attempts run out. */
-async function verify(ctx: JobContext<unknown>, s: CoreServices, target: VerifyTarget): Promise<void> {
+async function verify(ctx: JobContext<unknown>, s: CoreServices, target: VerifyTarget, goOn: () => void): Promise<void> {
   const sc = marketingOf(s).searchConsole;
   const attempts = target.method === 'DNS_TXT' ? DNS_ATTEMPTS : FILE_ATTEMPTS;
   for (let attempt = 1; ; attempt++) {
+    goOn();
     try {
       await sc.verify(target);
       ctx.info('Google verified it.');
@@ -108,7 +115,6 @@ async function verify(ctx: JobContext<unknown>, s: CoreServices, target: VerifyT
       if (!(err instanceof GoogleError) || err.googleStatus !== 400 || attempt >= attempts) throw err;
       ctx.info(`${err.message} Trying again in ${Math.round(sc.verifyWaitMs / 1000)} seconds…`);
       await new Promise((resolve) => setTimeout(resolve, sc.verifyWaitMs));
-      ctx.checkCanceled();
     }
   }
 }

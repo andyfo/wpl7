@@ -1,16 +1,19 @@
 /**
  * The pages Marketing knows of each site, from its sitemaps, and which of them it sends: a first
- * read, one after WordPress lost count, a sitemap cut short, two reads at once, one that does not
- * answer, a site in a folder, and a very big one.
+ * read, a site set up again, one after WordPress lost count, a sitemap cut short, two reads at once,
+ * one that does not answer, a site in a folder, and a very big one.
  */
 import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 import { siteConnections, type SiteRow } from '../../src/db/schema.js';
+import { BING_API } from '../../src/modules/marketing/bing/client.js';
 import { runChecks } from '../../src/modules/marketing/checks.js';
+import { INDEXNOW_ENDPOINT } from '../../src/modules/marketing/indexnow.js';
 import { readSitePages } from '../../src/modules/marketing/pages.js';
 import { mktPages, mktQueue } from '../../src/modules/marketing/schema.js';
+import { FAKE_BING_KEY } from '../bingFake.js';
 import { externalWorld, siteRow } from '../connectWorld.js';
-import { addSite, KEY, marketingPanel } from '../marketingWorld.js';
+import { addSite, finished, KEY, marketingPanel } from '../marketingWorld.js';
 
 type Panel = Awaited<ReturnType<typeof marketingPanel>>;
 
@@ -52,6 +55,68 @@ describe('Marketing: a site whose sitemap comes later', () => {
     await readSitePages(t.m, site, { send: 'none' });
     await t.task('marketing-sitemaps', 'manual');
     expect(queued(t, site)).toEqual([]);
+  });
+});
+
+describe('Marketing: a site whose sitemaps say what changed, set up again', () => {
+  const B = 'https://app.example.com/';
+
+  /** Set up, and its pages known. Since then one changed, one is new and one is gone. */
+  const setUp = async () => {
+    const t = await marketingPanel();
+    t.webRoots();
+    const site = addSite(t.world, 'app', ['app.example.com'], { app: 'php' });
+    t.m.update(site.id, { setUpAt: 1, indexNowKey: KEY });
+    const sitemap = (changed: string, last: string) =>
+      t.net.sitemap(`${B}sitemap.xml`, [{ loc: B, lastmod: '2026-12-01' }, { loc: `${B}changed/`, lastmod: changed }, { loc: `${B}${last}/`, lastmod: '2026-12-01' }], { robots: true });
+    sitemap('2026-12-01', 'gone');
+    await readSitePages(t.m, site, { send: 'none' });
+    sitemap('2026-12-20', 'new');
+    const waiting = () => t.world.db.select().from(mktQueue).all().map((q) => `${q.url.slice(B.length)} ${q.kind}`).sort();
+    const sent = () => t.net.sent().map((s) => s.urlList.map((u) => u.slice(B.length)).sort());
+    /** Set up again: how its job ended. `during` is done while `at` answers. */
+    const again = async (at?: string, during?: (jobId: number) => Promise<unknown>) => {
+      const hold = at ? t.net.holdFirst(at) : null;
+      const { id } = (await t.call('POST', '/api/sites/app/marketing/setup')).json().job;
+      t.world.worker.start();
+      await hold?.reached;
+      await during?.(id);
+      hold?.release();
+      const { job } = await finished(t.world, id);
+      await t.world.worker.stop();
+      return job.status;
+    };
+    return { ...t, site, waiting, sent, again };
+  };
+
+  it('tells of all its pages, after which only the one that is gone waits', async () => {
+    const { m, waiting, sent, again } = await setUp();
+    expect(await again()).toBe('succeeded');
+    expect([sent(), waiting()]).toEqual([[['', 'changed/', 'new/']], ['gone/ removed']]);
+    expect(await m.sendQueued()).toEqual({ sites: 1, urls: 1, failed: 0 });
+    expect([sent()[1], waiting()]).toEqual([['gone/'], []]);
+  });
+
+  it('has what changed wait when the job is canceled before it gets to send', async () => {
+    const { m, call, waiting, sent, again } = await setUp();
+    // Bing comes after the sitemaps, and before the pages are sent.
+    await call('PUT', '/api/marketing/keys/bing', { key: FAKE_BING_KEY });
+    expect(await again(`${BING_API}/GetUserSites`, (id) => call('POST', `/api/jobs/${id}/cancel`))).toBe('canceled');
+    expect([sent(), waiting()]).toEqual([[], ['changed/ changed', 'gone/ removed', 'new/ changed']]);
+    expect(await m.sendQueued()).toEqual({ sites: 1, urls: 3, failed: 0 });
+  });
+
+  it('has what changed wait when IndexNow does not take it, and a page that changes on the way as well', async () => {
+    const { net, m, site, waiting, sent, again } = await setUp();
+    net.indexNow = { status: 503 };
+    expect(await again()).toBe('succeeded');
+    expect(waiting()).toEqual(['changed/ changed', 'gone/ removed', 'new/ changed']);
+    net.indexNow = { status: 200 };
+    await again(INDEXNOW_ENDPOINT, async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      m.queue(site, [`${B}new/`], 'changed');
+    });
+    expect([sent().at(-1), waiting()]).toEqual([['', 'changed/', 'new/'], ['gone/ removed', 'new/ changed']]);
   });
 });
 

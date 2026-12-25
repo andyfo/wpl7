@@ -44,6 +44,7 @@ export async function syncBing(m: MarketingService, site: SiteRow): Promise<bool
   if (!bing) return false;
   try {
     const [traffic, crawl] = await Promise.all([bing.client.getRankAndTrafficStats(bing.site), bing.client.getCrawlStats(bing.site)]);
+    m.assertOn();
     const db = m.core.db;
     db.transaction((tx) => {
       for (const t of traffic) {
@@ -94,6 +95,7 @@ export async function readBacklinks(m: MarketingService, site: SiteRow): Promise
     const targets = counts.links.sort((a, b) => b.count - a.count).slice(0, LINK_TARGETS);
     const read: { target: string; links: { url: string; anchorText: string | null }[]; whole: boolean }[] = [];
     for (const { url } of targets) read.push({ target: url, ...(await wholeList((page) => bing.client.getUrlLinks(bing.site, url, page))) });
+    m.assertOn();
     m.core.db.transaction((tx) => {
       for (const { target, links, whole } of read) {
         const ofTarget = and(eq(mktBacklinks.siteId, site.id), eq(mktBacklinks.target, target));
