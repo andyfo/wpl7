@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import type { SiteMarketingDto } from '../../shared/marketing/types.js';
 import { alertStates, jobs, siteConnections, sites, type SiteRow } from '../../src/db/schema.js';
 import { runChecks } from '../../src/modules/marketing/checks.js';
+import { sendMonthlyReport } from '../../src/modules/marketing/report.js';
 import { FAKE_BING_KEY } from '../bingFake.js';
 import { connectionRow, externalWorld, shopFiles, siteRow } from '../connectWorld.js';
 import { addSite, finished, GOOGLE_KEY, KEY, marketingPanel } from '../marketingWorld.js';
@@ -112,8 +113,9 @@ describe('Marketing: a site nobody set up', () => {
     expect([t.net.calls, t.net.google.calls.length - googleBefore, fake.requests.length - askedBefore]).toEqual([[], 0, 0]);
     expect([written(), all.slice(1).flatMap((s) => [...t.roots.of(s.slug).keys()]), t.world.docker.calls]).toEqual([[], [], []]);
     expect([t.world.db.select().from(jobs).all().length - jobsBefore, t.world.db.select().from(alertStates).all(), t.mail]).toEqual([0, [], []]);
-    // Nor does its WordPress get the panel's plugin.
+    // Nor does its WordPress get the panel's plugin, or its tab say that no account has it.
     expect(all.map((s) => t.world.core.siteHooks.desired(s))).toEqual([null, null, null, null]);
+    for (const s of all) expect((await t.shown(s.slug)).checks).toEqual([]);
     expect((await t.call('GET', '/api/marketing/sites')).json().items.map((r: { setUpAt: number | null }) => r.setUpAt)).toEqual([null, null, null, null]);
   });
 
@@ -231,6 +233,52 @@ describe("Marketing: the panel's accounts at Google and Bing", () => {
     await t.call('DELETE', '/api/sites/acme/search-console');
     await t.run((await t.call('POST', '/api/sites/acme/search-console/add', { method: 'file' })).json().job.id);
     expect([t.sc.linkRow(site.id)?.property, await accounts(t, 'acme')]).toEqual([property, { google: true, bing: true }]);
+  });
+
+  it('have a site or not as of now, on its Overview, in the list and in the report, however long ago it was checked', async () => {
+    const t = await marketingPanel();
+    t.webRoots();
+    const dev = 'acme.dev.example.net';
+    const site = here(t, 'acme', 'example.com', { devHostname: dev });
+    const { shown, setUp, run } = actions(t);
+    const says = async () => (await shown('acme')).checks.filter((c) => c.id === 'google' || c.id === 'bing').map((c) => c.title);
+    const warnings = async () => (await t.call('GET', '/api/marketing/sites')).json().items[0].warnings as number;
+    const report = async (month: number) => {
+      expect(await sendMonthlyReport(t.m, Date.UTC(2027, month, 3, 8))).toBe('sent');
+      return t.mail.at(-1)!.body;
+    };
+    await t.call('PUT', '/api/marketing/settings', { monthlyReport: true });
+    await setUp('acme');
+    const { checkedAt } = await shown('acme');
+    const others = await warnings();
+    expect([checkedAt, await says()]).toEqual([expect.any(Number), []]);
+    const opened = t.net.to('https://example.com/').length;
+
+    // The panel gets both accounts only now.
+    await t.connectGoogle();
+    await t.call('PUT', '/api/marketing/keys/bing', { key: FAKE_BING_KEY });
+    expect(await says()).toEqual(['Not verified in Bing Webmaster Tools', 'Not in Google Search Console']);
+    expect(await warnings()).toBe(others + 1);
+    expect(await report(0)).toContain('! Not verified in Bing Webmaster Tools');
+    // Added on the Google tab, as that line says.
+    await run((await t.call('POST', '/api/sites/acme/search-console/add', { method: 'file' })).json().job.id);
+    expect(await says()).toEqual(['Not verified in Bing Webmaster Tools', 'In Google Search Console']);
+    // With only its dev address it is told to no one, so it is not asked to be anywhere.
+    const domains = (list: string[]) => t.world.db.update(sites).set({ domains: JSON.stringify(list) }).where(eq(sites.id, site.id)).run();
+    domains([dev]);
+    expect(await says()).toEqual([]);
+    domains(['example.com']);
+    await t.call('DELETE', '/api/sites/acme/search-console');
+    expect((await t.call('PUT', '/api/marketing/keys/bing', { key: null })).statusCode).toBe(200);
+    expect([await says(), await warnings()]).toEqual([[], others]);
+    expect(await report(1)).not.toContain('Bing Webmaster Tools');
+    // None of it took a check.
+    expect([(await shown('acme')).checkedAt, t.net.to('https://example.com/').length]).toEqual([checkedAt, opened]);
+    // After one with both accounts there, each is said once.
+    await t.call('PUT', '/api/marketing/keys/bing', { key: FAKE_BING_KEY });
+    await t.call('PUT', '/api/sites/acme/search-console', { property: 'https://example.com/' });
+    await runChecks(t.m, site);
+    expect(await says()).toEqual(['Not verified in Bing Webmaster Tools', 'In Google Search Console']);
   });
 
   it('get what was ticked before again, once an unlinked site is linked by hand', async () => {

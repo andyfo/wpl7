@@ -92,7 +92,7 @@ export const mktSites = sqliteTable('mkt_sites', {
   sitemapError: text('sitemap_error'),
   /** Pages the last read listed on other addresses (JSON {host, count}[]): a site moved from another domain. */
   sitemapOffsite: text('sitemap_offsite'),
-  /** The last checks (JSON MarketingCheckDto[]) and when they ran. */
+  /** The last checks (JSON MarketingCheckDto[]) and when they ran. Whether Bing and Google have the site is not kept (accountChecks). */
   checks: text('checks'),
   checkedAt: integer('checked_at'),
   /** The last fetch of Bing's numbers that worked, and the error of the last one, when it failed. */

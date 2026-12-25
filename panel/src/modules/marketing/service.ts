@@ -801,14 +801,49 @@ export class MarketingService {
       .map((r) => ({ id: r.id, service: r.service as SendService, at: r.at, urls: r.urls, ok: r.ok, status: r.status, message: r.message, sample: r.sample }));
   }
 
-  checksOf(row: MktSiteRow | undefined): MarketingCheckDto[] {
+  /** What the last check of the site found (checks.ts), and whether Bing and Google have it now. None before its first check. */
+  checksOf(site: SiteRow, row = this.row(site.id)): MarketingCheckDto[] {
     if (!row?.checks) return [];
     try {
       const list = JSON.parse(row.checks) as unknown;
-      return Array.isArray(list) ? (list as MarketingCheckDto[]) : [];
+      return Array.isArray(list) ? [...(list as MarketingCheckDto[]), ...this.accountChecks(site, row)] : [];
     } catch {
       return [];
     }
+  }
+
+  /**
+   * Whether Bing and Google have the site, where it is to be there. A property linked by hand is checked too.
+   * The panel knows this itself, so it is not kept with a check: a link, an Unlink or another key would leave
+   * it wrong until the next one, half a day later.
+   */
+  accountChecks(site: SiteRow, row = this.row(site.id)): MarketingCheckDto[] {
+    if (this.noAddress(site)) return [];
+    const out: MarketingCheckDto[] = [];
+    if (this.settings.key('bing') && this.uses('bing', site, row)) {
+      out.push(
+        this.atBing(site, row)?.verified
+          ? { id: 'bing', state: 'ok', title: 'In Bing Webmaster Tools', detail: null }
+          : { id: 'bing', state: 'warn', title: 'Not verified in Bing Webmaster Tools', detail: 'Set up again to add it.' },
+      );
+    }
+    const sc = marketingOf(this.core).searchConsole;
+    const link = sc.linkRow(site.id);
+    if (sc.connected() && (link || this.uses('google', site, row))) {
+      out.push(
+        !link
+          ? { id: 'google', state: 'info', title: 'Not in Google Search Console', detail: 'Add it on the Google tab.' }
+          : sc.covers(site, link.property)
+            ? { id: 'google', state: 'ok', title: 'In Google Search Console', detail: null }
+            : {
+                id: 'google',
+                state: 'warn',
+                title: 'Google Search Console has the site at another address',
+                detail: `It is linked to ${link.property}. Link its new address on the Google tab: the numbers so far stay.`,
+              },
+      );
+    }
+    return out;
   }
 
   dto(site: SiteRow): SiteMarketingDto {
@@ -836,7 +871,7 @@ export class MarketingService {
       pages: this.core.db.select({ n: count() }).from(mktPages).where(eq(mktPages.siteId, site.id)).get()?.n ?? 0,
       queued: this.queued(site.id),
       bing: { site: atBing?.url ?? null, verified: atBing?.verified ?? false, keySet: this.settings.key('bing') !== '' },
-      checks: this.checksOf(row),
+      checks: this.checksOf(site, row),
       checkedAt: row?.checkedAt ?? null,
       sends: this.sends(site.id),
       setupJob: job?.type === 'marketing.setup' ? job.id : null,
@@ -880,7 +915,7 @@ export class MarketingService {
     return all
       .map((site) => {
         const row = rows.get(site.id);
-        const checks = this.checksOf(row);
+        const checks = this.checksOf(site, row);
         const n = numbers.get(site.id);
         return {
           slug: site.slug,

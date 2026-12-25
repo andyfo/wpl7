@@ -5,7 +5,7 @@
  * for each site that is set up or linked to Search Console. Everything in it is already stored.
  */
 import { and, count, desc, eq, gte, isNotNull, lt, lte, sql } from 'drizzle-orm';
-import type { MarketingCheckDto, SpeedRating } from '../../../shared/marketing/types.js';
+import type { SpeedRating } from '../../../shared/marketing/types.js';
 import { panelUrl, type SiteRow } from '../api.js';
 import { mktAiRuns, mktBingDaily, mktIndexDaily, mktSites, mktWatch, siteSearchConsole, siteSearchDaily } from './schema.js';
 import type { MarketingService } from './service.js';
@@ -101,8 +101,7 @@ export function siteLines(m: MarketingService, site: SiteRow, month: string): st
   const speed = speedRow(m, site.id);
   const rating = speed?.field ? ratingOf(JSON.parse(speed.field) as Parameters<typeof ratingOf>[0]) : null;
   if (rating) lines.push(`  Speed (Chrome's users): ${RATING[rating]}`);
-  const row = m.row(site.id);
-  const problems = (row?.checks ? (JSON.parse(row.checks) as MarketingCheckDto[]) : []).filter((c) => c.state === 'fail' || c.state === 'warn');
+  const problems = m.checksOf(site).filter((c) => c.state === 'fail' || c.state === 'warn');
   const broken = db.select({ n: count() }).from(mktWatch).where(and(eq(mktWatch.siteId, site.id), isNotNull(mktWatch.problem))).get()?.n ?? 0;
   for (const c of problems.slice(0, 5)) lines.push(`  ! ${c.title}`);
   if (broken > 0) lines.push(`  ! ${broken === 1 ? '1 top page has' : `${broken} top pages have`} a problem`);

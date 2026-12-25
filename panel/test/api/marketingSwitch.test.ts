@@ -732,7 +732,7 @@ describe('Marketing: Stop, or sending turned off, in the middle of its work', ()
     const { result, asked } = await after(HOME_PAGE, () => call('POST', '/api/sites/acme/marketing/check'), stop);
     expect(result.statusCode).toBe(200);
     expect(asked).toContain(`${B}${KEY}.txt`);
-    expect(m.checksOf(m.row(site.id)).map((c) => c.id)).toContain('safe-browsing');
+    expect(m.checksOf(site).map((c) => c.id)).toContain('safe-browsing');
   });
 
   describe('or a set-up, which sends all of the pages itself', () => {

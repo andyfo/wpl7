@@ -90,8 +90,6 @@ export function seedMarketing(world: TestWorld): void {
       { id: 'home', state: 'ok', title: 'Home page can be indexed', detail: null },
       { id: 'sitemap', state: 'ok', title: 'Sitemap lists 46 pages', detail: null },
       { id: 'indexnow', state: 'ok', title: 'IndexNow can read its key file', detail: null },
-      { id: 'bing', state: 'ok', title: 'In Bing Webmaster Tools', detail: null },
-      { id: 'google', state: 'ok', title: 'In Google Search Console', detail: null },
       { id: 'safe-browsing', state: 'ok', title: "Not on Google's lists of unsafe sites", detail: null },
       ...extra,
     ]);
@@ -120,6 +118,7 @@ export function seedMarketing(world: TestWorld): void {
         setUpAt: ago(30 * DAY),
         setUpBy: null,
         notify: true,
+        useBing: false,
         indexNowKey: '0a9b8c7d6e5f4a3b2c1d0e9f8a7b6c5d',
         sitemaps: JSON.stringify([`${PRESS}/sitemap_index.xml`]),
         sitemapsReadAt: ago(2 * HOUR),

@@ -6,7 +6,6 @@ import type { MarketingCheckDto } from '../../../shared/marketing/types.js';
 import { fetchRobots, siteHostsOf } from './pages.js';
 import { canonicalOf, headerNoindex, metaNoindex, readTags } from './pageTags.js';
 import { AI_TRAINING_LINES, checkCrawlers, CRAWLERS } from './robots.js';
-import { marketingOf } from './runtime.js';
 import type { MarketingService } from './service.js';
 import { mktPages } from './schema.js';
 import { GoogleApiError } from './google/crux.js';
@@ -49,8 +48,9 @@ async function openHome(m: MarketingService, home: string, hosts: string[]): Pro
 
 /**
  * What stands between the site and search engines: its robots.txt, its home page, its sitemaps,
- * its IndexNow key, and whether Bing and Google know it. Each request goes through the outbound
- * guard. Run at setup, every 12 hours for a site that is set up, and on Check now; one run of a site at a time.
+ * its IndexNow key and Google's lists of unsafe sites, with whether Bing and Google have it
+ * (MarketingService.accountChecks). Each request goes through the outbound guard. Run at setup, every
+ * 12 hours for a site that is set up, and on Check now; one run of a site at a time.
  */
 export function runChecks(m: MarketingService, site: SiteRow): Promise<MarketingCheckDto[]> {
   return m.lookAt('checks', site, (now) => check(m, now));
@@ -245,31 +245,6 @@ async function check(m: MarketingService, site: SiteRow): Promise<MarketingCheck
     }
   }
 
-  // Bing and Google, where the site is to be there. A property linked by hand is checked too.
-  if (m.settings.key('bing') && m.uses('bing', site, fresh)) {
-    out.push(
-      m.atBing(site, fresh)?.verified
-        ? { id: 'bing', state: 'ok', title: 'In Bing Webmaster Tools', detail: null }
-        : { id: 'bing', state: 'warn', title: 'Not verified in Bing Webmaster Tools', detail: 'Set up again to add it.' },
-    );
-  }
-  const sc = marketingOf(m.core).searchConsole;
-  const link = sc.linkRow(site.id);
-  if (sc.connected() && (link || m.uses('google', site, fresh))) {
-    out.push(
-      !link
-        ? { id: 'google', state: 'info', title: 'Not in Google Search Console', detail: 'Add it on the Google tab.' }
-        : sc.covers(site, link.property)
-          ? { id: 'google', state: 'ok', title: 'In Google Search Console', detail: null }
-          : {
-              id: 'google',
-              state: 'warn',
-              title: 'Google Search Console has the site at another address',
-              detail: `It is linked to ${link.property}. Link its new address on the Google tab: the numbers so far stay.`,
-            },
-    );
-  }
-
   // Google's lists of unsafe sites (Web Risk): needs the Google API key, with the API and billing on.
   const googleKey = m.settings.key('google');
   if (googleKey) out.push(await safeBrowsing(m, googleKey, home));
@@ -278,7 +253,7 @@ async function check(m: MarketingService, site: SiteRow): Promise<MarketingCheck
   m.assertOn();
   const { setUpAt } = m.update(site.id, { checks: JSON.stringify(out), checkedAt: Date.now() });
   if (setUpAt) await checksAlerts(m, site, out).catch((err: unknown) => m.log.warn(`Marketing: alert for ${site.slug} not sent: ${err instanceof Error ? err.message : String(err)}`));
-  return out;
+  return [...out, ...m.accountChecks(site)];
 }
 
 async function safeBrowsing(m: MarketingService, key: string, home: string): Promise<MarketingCheckDto> {

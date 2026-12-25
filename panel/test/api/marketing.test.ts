@@ -847,7 +847,7 @@ describe('Marketing: a site that moved to another domain', () => {
       await t.world.worker.stop();
       return done;
     };
-    const googleCheck = () => t.m.checksOf(t.m.row(site.id)).find((c) => c.id === 'google');
+    const googleCheck = () => t.m.checksOf(site).find((c) => c.id === 'google');
     return { ...t, roots, site, setUpAgain, googleCheck };
   }
 

@@ -150,7 +150,7 @@ describe('Marketing: two looks at a site at the same time', () => {
     await scheduled;
     expect((await checking).statusCode).toBe(200);
     if (alert === 'watch') expect(t.world.db.select().from(mktWatch).all().map((p) => p.problem)).toEqual([null]);
-    else expect(t.m.checksOf(t.m.row(site.id)).filter((c) => c.state === 'fail')).toEqual([]);
+    else expect(t.m.checksOf(site).filter((c) => c.state === 'fail')).toEqual([]);
     expect(standing(t.world, alertKey(alert, site.id))).toBeUndefined();
   });
 
