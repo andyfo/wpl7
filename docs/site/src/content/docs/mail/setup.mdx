@@ -36,6 +36,10 @@ provider publishes it.
 3. **Prove it works**: send a test message from the relay and from a site to a Gmail or Outlook
    address. Its headers should show `DKIM-Signature`, `spf=pass` and `dkim=pass`.
 
+When only a wildcard record such as `*.example.com` reaches a site, an SPF record takes it offline.
+[Give the site A records of its own](/docs/integrations/dns/#a-site-only-a-wildcard-record-reaches)
+first.
+
 Each record names the DNS zone it goes in, and gives its name within that zone, the way DNS
 providers' forms ask for it: `_dmarc` in `example.com`, and `@` for the domain itself. Choose
 **Check** beside a record once you have added it, or **Check all** at the top. Reverse DNS is set
@@ -64,6 +68,7 @@ reports what it did.
 - A published DMARC record is never changed, even a broken one.
 - Other TXT records at the same name are kept.
 - DKIM is published only once its key is on every server.
+- For a site only a wildcard record reaches, nothing is published. It says what to add first.
 
 ### Add the Cloudflare token
 
