@@ -9,6 +9,7 @@ import {
   normalizePath,
   parseAccessLog,
   parseAccessLogLine,
+  isSameSite,
   referrerHostOf,
   siteSlugFromRouter,
 } from '../../src/lib/accessLog.js';
@@ -51,6 +52,7 @@ describe('parseAccessLogLine', () => {
       router: 'wp-acme',
       userAgent: expect.stringContaining('Chrome'),
       referrerHost: 'news.ycombinator.com',
+      internal: false,
     });
   });
 
@@ -225,6 +227,17 @@ describe('isPageView', () => {
     expect(view('/feed/')).toBe(false);
     expect(view('/missing-page', { status: 404 })).toBe(false);
     expect(view('/contact', { method: 'POST' })).toBe(false);
+  });
+});
+
+describe('isSameSite', () => {
+  it('knows a click within the site, www or not, from a visit that starts there', () => {
+    expect(isSameSite('https://www.acme.test/blog/', 'acme.test')).toBe(true);
+    expect(isSameSite('https://acme.test/', 'www.acme.test')).toBe(true);
+    expect(isSameSite('https://google.com/', 'acme.test')).toBe(false);
+    expect(isSameSite('', 'acme.test')).toBe(false);
+    expect(isSameSite('-', 'acme.test')).toBe(false);
+    expect(isSameSite('not a url', 'acme.test')).toBe(false);
   });
 });
 

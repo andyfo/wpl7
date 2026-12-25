@@ -40,3 +40,11 @@ export class JobCanceledError extends Error {
     this.name = 'JobCanceledError';
   }
 }
+
+/** A module of the panel's (src/modules) is off: what it had begun makes no further request, and keeps nothing half done. */
+export class ModuleOffError extends AppError {
+  constructor(module: string) {
+    super('conflict', 409, `${module} is off.`);
+    this.name = 'ModuleOffError';
+  }
+}

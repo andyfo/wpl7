@@ -57,7 +57,6 @@ describe('built-in schedules', () => {
       'traffic-ingest',
       'update-check',
       'php-releases',
-      'search-console',
       'catalog',
       'mail-ingest',
       'adminer-idle',
@@ -69,6 +68,16 @@ describe('built-in schedules', () => {
       'wildcard-token',
       'ftp',
       'update-watchdog',
+      // A module's own come last (src/modules).
+      'search-console',
+      'marketing-notify',
+      'marketing-sitemaps',
+      'marketing-checks',
+      'marketing-bing',
+      'marketing-ai',
+      'marketing-inspect',
+      'marketing-speed',
+      'marketing-watch',
     ]);
     expect(byKey.get('backups')).toMatchObject({ kind: 'builtin', group: 'jobs', pausable: true, settingsHref: '/settings#backups' });
     expect(byKey.get('backups')!.cadence.cron).toBe(w.deps.settings.get('backupCron'));

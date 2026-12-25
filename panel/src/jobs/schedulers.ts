@@ -13,7 +13,6 @@ import { sweepSiteRuntime } from '../services/siteCaches.js';
 import { sweepPhpReleases } from '../services/phpReleases.js';
 import { sweepWildcardSites } from '../services/wildcardSites.js';
 import { FIRST_CHECK_DELAY_MS } from '../services/updates.js';
-import { SYNC_EVERY_MS } from '../services/searchConsole.js';
 import { fleetScanPass } from '../services/wpBulk.js';
 import { ScheduleStore, customCronProblem, graceMs, nextCronRun } from '../services/schedules.js';
 import { describeCron } from '../../shared/cron.js';
@@ -79,7 +78,7 @@ export interface TaskCadence {
   settingsHref?: string;
 }
 
-interface BuiltinTask {
+export interface BuiltinTask {
   key: string;
   /** `jobs`: queues jobs you can open; `background`: works inside the panel process. */
   group: 'jobs' | 'background';
@@ -464,29 +463,6 @@ export class Schedulers {
         },
       },
       {
-        key: 'search-console',
-        group: 'background',
-        name: 'Search Console',
-        description: "Fetches each linked site's daily numbers from Google Search Console: the newest days again until Google calls them final.",
-        pausable: true,
-        pauseWarning: "The sites' Search Console numbers stop growing until you resume.",
-        cadence: () => ({
-          everyMs: SYNC_EVERY_MS,
-          text: 'Every 6 hours per site, checked every 10 minutes',
-          settingsHref: '/settings?tab=search-console',
-        }),
-        nextRunAt: () => s.searchConsole.nextDue(),
-        // Run now fetches every linked site; the timer, those whose six hours are up.
-        tick: async (how) => {
-          const { synced, failed } = await s.searchConsole.syncAll({ due: how !== 'manual' });
-          if (synced + failed === 0) return { idle: true };
-          if (failed > 0) {
-            return { outcome: 'failed', error: `${plural(failed, 'site')} not fetched`, message: synced > 0 ? `${plural(synced, 'site')} fetched` : null };
-          }
-          return { message: `${plural(synced, 'site')} fetched` };
-        },
-      },
-      {
         key: 'catalog',
         group: 'background',
         name: 'Recipe catalog',
@@ -657,7 +633,15 @@ export class Schedulers {
         cadence: () => ({ everyMs: 30_000, text: 'Every 30 seconds' }),
         tick: () => this.maintenanceFlagTick(),
       },
+      // The modules' own (src/modules/host.ts): each runs only while its module is on.
+      ...s.modules.tasks().map((t) => ({ ...t, group: t.group ?? ('background' as const) })),
     ];
+  }
+
+  /** The module a task belongs to, when it is a module's: its runs and its row follow the module's switch. */
+  private moduleOff(key: string): boolean {
+    const owner = (this.tasks.get(key) as { owner?: string } | undefined)?.owner;
+    return owner !== undefined && !this.s.modules.enabled(owner);
   }
 
   // ------------------------------------------------------------------ timers
@@ -744,13 +728,12 @@ export class Schedulers {
       every('catalog', 3600_000),
       // PHP's releases: a security one should reach the sites within the hour its image is out.
       every('php-releases', 15 * MIN),
-      // Search Console: each linked site every six hours, checked every ten minutes, so a restart
-      // does not put the next fetch six hours off, and a site linked meanwhile waits no longer.
-      every('search-console', 10 * MIN),
       // An update that dies before it ever gets as far as replacing the panel - a pull that
       // fails, a pre-flight that aborts - leaves this process running with the read-only
       // flag it set for itself and no boot to clear it on. Nothing else asks.
       every('update-watchdog', 30_000),
+      // The modules' tasks, each at its own interval; a tick of a module that is off does nothing.
+      ...this.s.modules.tasks().map((t) => setInterval(() => void this.run(t.key, 'timer').catch(() => undefined), t.everyMs)),
       setInterval(() => void this.runDueCustom(), CUSTOM_TICK_MS),
       // Not at boot: a panel that has just been replaced has migrations, a network reconcile
       // and a mail sync to get through first, and nothing about an update is urgent.
@@ -841,7 +824,7 @@ export class Schedulers {
    */
   run(key: string, how: RunHow): Promise<RunReport | null> {
     const task = this.tasks.get(key);
-    if (!task) return Promise.reject(notFound(`No task "${key}"`));
+    if (!task || this.moduleOff(key)) return Promise.reject(notFound(`No task "${key}"`));
     const row = this.store.byKey(key);
     if (!row) return Promise.resolve(null);
     if (how !== 'manual' && row.enabled === 0) return Promise.resolve(null);
@@ -1134,7 +1117,13 @@ export class Schedulers {
         for (const site of list) {
           if (this.s.monitor.busySlugs.has(site.slug)) continue;
           try {
-            await handle.wp.cronRunDue(site.containerName);
+            // The panel's hooks plugin first (a call only when what it should hold changed): it
+            // prints the pages that changed after this very run.
+            await this.s.siteHooks.ensure(handle, site).catch((err: unknown) =>
+              this.s.log.warn(`${site.slug}: could not put the WPL7 hooks plugin right: ${err instanceof Error ? err.message : String(err)}`),
+            );
+            const res = await handle.wp.cronRunDue(site.containerName);
+            this.s.siteHooks.fromCron(site, res.stdout);
             ran++;
           } catch {
             /* site may be restarting; next tick catches up */
@@ -1478,6 +1467,7 @@ export class Schedulers {
     const rows = this.store.list();
     const context = this.dtoContext(rows);
     const builtins = [...this.tasks.keys()]
+      .filter((key) => !this.moduleOff(key))
       .map((key) => rows.find((r) => r.key === key))
       .filter((r): r is ScheduleRow => r !== undefined);
     const custom = rows.filter((r) => r.key === null);
@@ -1486,7 +1476,7 @@ export class Schedulers {
 
   get(idOrKey: string): ScheduleDto {
     const row = this.store.resolve(idOrKey);
-    if (!row || (row.key !== null && !this.tasks.has(row.key))) throw notFound(`No schedule "${idOrKey}"`);
+    if (!row || (row.key !== null && (!this.tasks.has(row.key) || this.moduleOff(row.key)))) throw notFound(`No schedule "${idOrKey}"`);
     return this.toDto(row);
   }
 

@@ -21,7 +21,6 @@ import {
   siteUpdateDomainsPayload,
 } from './handlers/sites.js';
 import { siteObjectCache, siteObjectCachePayload } from './handlers/caches.js';
-import { siteSearchConsoleAdd, siteSearchConsoleAddPayload } from './handlers/searchConsole.js';
 import {
   backupCreate,
   backupCreatePayload,
@@ -90,6 +89,10 @@ import { siteShell, siteShellPayload, wpCli, wpCliPayload, wpRest, wpRestPayload
 import { housekeepingPayload, systemHousekeeping } from './handlers/housekeeping.js';
 import { pluginZipCheck, pluginZipCheckPayload, siteMalwareScan, siteMalwareScanPayload, wpReinstall, wpReinstallPayload } from './handlers/security.js';
 import { appDeploy, appDeployPayload, appDeployQueuedCancel, appMountUpload, appMountUploadPayload, appMountUploadQueuedCancel } from './handlers/apps.js';
+
+import { JobCanceledError, ModuleOffError } from '../lib/errors.js';
+import { notRun } from '../modules/host.js';
+import { INSTALLED_MODULES } from '../modules/installed.js';
 
 export interface RegistryEntry<TSchema extends z.ZodType = z.ZodType> {
   payloadSchema: TSchema;
@@ -256,9 +259,32 @@ const registry: Partial<Record<JobType, RegistryEntry>> = {
   'app.deploy': entry(appDeployPayload, appDeploy, plusBackup(60 * 60_000), appDeployQueuedCancel) as RegistryEntry,
   // Two runs of half an hour at most each (list, unpack), and a restart.
   'app.mountUpload': entry(appMountUploadPayload, appMountUpload, 65 * 60_000, appMountUploadQueuedCancel) as RegistryEntry,
-  // A few calls to Google, and two minutes of waiting at most for it to see a new DNS record.
-  'site.searchConsoleAdd': entry(siteSearchConsoleAddPayload, siteSearchConsoleAdd, 10 * 60_000) as RegistryEntry,
 };
+
+// The modules' job types (src/modules/host.ts): the same for every panel, so they are here once. Each
+// run counts as its module's work until it is over, also one that ran out of time and still unwinds.
+// A switch-off cancels them: one that a request queued just after it does nothing, and one it stopped
+// at work, at a request or between two steps, ends canceled too. Nothing of it failed.
+for (const m of INSTALLED_MODULES) {
+  for (const [type, job] of Object.entries(m.jobs ?? {})) {
+    const run: RegistryEntry['handler'] = async (ctx, s) => {
+      if (!s.modules.enabled(m.id)) {
+        ctx.warn(notRun(m));
+        throw new JobCanceledError();
+      }
+      const before = s.modules.switchCount(m.id);
+      try {
+        await job.handler(ctx, s);
+      } catch (err) {
+        const stopped = err instanceof JobCanceledError && s.modules.switchCount(m.id) !== before;
+        if (!stopped && !(err instanceof ModuleOffError)) throw err;
+        ctx.warn(`${m.name} was switched off: the rest was not done.`);
+        throw new JobCanceledError();
+      }
+    };
+    registry[type as JobType] = { ...job, handler: (ctx, s) => s.modules.track(m.id, run(ctx, s)) };
+  }
+}
 
 export function getRegistry(): Partial<Record<JobType, RegistryEntry>> {
   return registry;

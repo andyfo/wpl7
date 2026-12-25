@@ -1,0 +1,150 @@
+---
+title: A site's Marketing tab
+description: "Set a site up for search engines, send its changed pages, and choose whether AI companies may train on it."
+sidebar:
+  order: 2
+since: 0.7.0
+sources:
+  - panel/web/src/modules/marketing/site/SiteMarketingTab.tsx
+  - panel/web/src/modules/marketing/site/Overview.tsx
+  - panel/web/src/modules/marketing/site/OverviewMore.tsx
+  - panel/src/modules/marketing/routes.ts
+  - panel/src/modules/marketing/setupJob.ts
+  - panel/src/modules/marketing/robots.ts
+---
+
+import Screenshot from '~/components/Screenshot.astro';
+
+Each site's **Marketing** tab has five views. **Overview** sets the site up for search engines,
+and shows what stands in their way. **Google**, **Bing**, **AI** and **Speed** show what each
+service makes of the site.
+
+<Screenshot name="site-marketing" alt="A site's Marketing tab: the site set up for search engines, its checks, its top pages and the proofs for other services" />
+
+## Before you start
+
+- A site hosted here has a domain of its own. A [dev address](/docs/reference/glossary/#dev-domain)
+  is never sent to search engines.
+- A [site hosted elsewhere](/docs/sites/external/) is connected.
+
+## Set the site up
+
+1. Open the site's **Marketing** tab.
+2. Choose **Set up**. The [job console](/docs/automations/jobs/#watch-the-jobs-you-start) follows
+   the job.
+
+The job does what [Marketing](/docs/marketing/overview/#how-it-works) describes, then runs the
+[checks](/docs/marketing/checks/). A step that fails is said in the job's log, and the rest still
+run. A key file that could not be written is written before the next pages are sent.
+**Set up again** runs the job once more, and keeps **Send changed pages** as it is.
+
+For two kinds of site, the job names the files to add yourself: the IndexNow key file, and Bing's
+`BingSiteAuth.xml`.
+
+- A [container app](/docs/reference/glossary/#container-app) serves only what its image holds.
+- On a site hosted elsewhere, WPL7 Connect writes only in WordPress's folder. When that folder has an
+  address of its own, such as `https://northwindbakery.example/wp/`, the files belong at the home
+  page's address instead.
+
+## Which sites are set up on their own
+
+When a site [goes live](/docs/reference/glossary/#go-live), or is created on its own domain, the panel
+sets it up only if it is a WordPress site that allows search engines. For every other site, you choose
+**Set up**.
+
+| Site | Set up on its own |
+|---|---|
+| WordPress that allows search engines | Yes |
+| WordPress that discourages search engines, such as a staging site | No |
+| A PHP site or a container app | No, because it may be a private tool |
+| A site hosted elsewhere | No |
+| Any site with only its dev address | No, and **Set up** is off |
+
+To keep a WordPress site out, turn **Allow search engines** off when it goes live, or leave
+**Discourage search engines from indexing this site** on in **New site**. Allowing search engines
+later does not set the site up. Choose **Set up** then.
+
+A site that is stopped when it goes live is set up once it runs. To set every site up by hand, turn
+off **Set up WordPress sites when they go live** in **Settings → Marketing**.
+
+## When a site is set up again
+
+A set-up site is set up again when its first domain changes, and a connected site when the panel
+takes its new address. Adding or removing another domain does not set it up again. A WordPress site
+that discourages search engines by then is not set up again, and its changed pages are not sent.
+
+Before you move an old site aside, for example to `old.northwindbakery.example`, choose **Stop**. Or
+turn on **Discourage search engines from indexing this site** in its WordPress. Otherwise the panel
+tells search engines about it there.
+
+## Send changed pages
+
+Once the site is set up, **Send changed pages** sends what changes. On a WordPress site hosted
+here, WordPress says which pages it published, changed or deleted. On other sites, the panel
+reads the sitemaps every 6 hours and on **Check now**, and sends the pages that are new, changed or
+gone. A stopped site's pages wait until it runs. When a site's WordPress does not answer, its pages
+wait too, and **Sent** says so.
+
+While WordPress discourages search engines, the panel notes no changes and sends nothing on its own.
+Once WordPress allows them again, choose **Set up again** to send the site's pages.
+
+**Send home page now** sends the home page at once. Turning **Send changed pages** off drops the
+pages waiting to be sent. **Stop** ends the sending, the site's scheduled checks and a setup still
+running, each at its next request. The key file, and the site's place in Bing and Google, stay.
+
+The card names the sitemaps found, from robots.txt or at `/wp-sitemap.xml`, `/sitemap_index.xml`
+or `/sitemap.xml`. **Sent** lists the last sends, each with its result.
+
+## Refuse AI training
+
+**AI training** set to **Refuse** asks AI companies, in robots.txt, not to train their models on
+the site. Their assistants can still read it to answer questions. **As in Settings** follows the
+default in **Settings → Marketing**.
+
+On a WordPress site hosted here, the panel adds these lines to the robots.txt WordPress makes,
+within about 5 minutes:
+
+```
+User-agent: __usage_ai-training
+Disallow: /
+
+User-agent: GPTBot
+User-agent: ClaudeBot
+User-agent: Google-Extended
+User-agent: Applebot-Extended
+User-agent: CCBot
+User-agent: meta-externalagent
+User-agent: MistralAI-Training
+Disallow: /
+```
+
+A robots.txt file in the web root is served instead of WordPress's. The check then shows the
+lines, to add to the file yourself.
+
+## Tell Brave Search
+
+Brave Search takes no pages from other software. Once the site is set up, the **Search engines**
+card shows its address to copy. **Open Brave's form** opens Brave's page for it. Paste the address
+there once.
+
+## Limits
+
+- **Refuse** changes robots.txt only on WordPress sites hosted here, when WordPress makes it.
+  Elsewhere, add the lines yourself.
+- On a site hosted elsewhere, the panel does not see whether WordPress discourages search engines.
+  Turn **Send changed pages** off when it does.
+- Only pages on the site's first domain are sent. Its other domains redirect there.
+- A site hosted elsewhere can live in a folder, such as `https://northwindbakery.example/blog/`. Only
+  the pages in that folder are the site's.
+- WordPress notes 500 changed pages at a time. When more changed, the panel reads the sitemaps, and
+  sends the pages they date in the last two days or give no date. A sitemap that does not answer then
+  is tried again every hour, for a day.
+- A stopped site takes no key file. Start it before you set it up.
+
+## Related
+
+- [Marketing](/docs/marketing/overview/)
+- [Checks and top pages](/docs/marketing/checks/)
+- [Verify a site for other services](/docs/marketing/verify/)
+- [Domains and going live](/docs/sites/domains/)
+- [Marketing across sites](/docs/marketing/sites/)

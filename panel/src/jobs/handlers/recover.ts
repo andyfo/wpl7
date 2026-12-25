@@ -19,6 +19,7 @@ import { appRows, runningReference } from '../../services/appSpec.js';
 import { pinned, pullAuthFor, pullPinned } from '../../services/appImages.js';
 import { repointSiteDns, writeForwarding, type DnsRepoint } from './siteHandover.js';
 import { finalizeCleanup } from './move.js';
+import { tellDomains } from '../../modules/hooks.js';
 import { checkRecoverRequest, routesRefusal, serverAnswers, serverReach, siteRecoveryState, siteRowFromManifest, type BackupManifest } from '../../services/recovery.js';
 import { TABLE_PREFIX_RE } from '../../../shared/schemas.js';
 import type { RecoveryState } from '../../../shared/types.js';
@@ -306,6 +307,8 @@ async function recoverSites(
     });
     ctx.clearCompensations(); // the target is authoritative now - never tear it down below
     committed = true;
+    // A deleted site made again is a new one to the modules, live from the start when it was.
+    for (const st of staged) if (st.prepared) tellDomains(s.hooks, st.site, null, { live: st.site.isLive === 1, domains: st.domains });
     // Nothing is left that a cancel could stop: refused from now on, saying why.
     ctx.closeCancel(`${slugs.length === 1 ? `"${slugs[0]}" is` : 'The sites are'} on "${target.name}" now: the rest of the recovery finishes on its own.`);
 

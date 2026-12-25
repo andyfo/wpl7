@@ -18,6 +18,13 @@ export interface ProbeAttempt {
   error?: string;
 }
 
+/**
+ * How the panel names itself in its own requests to sites. The visitor statistics leave it out
+ * (services/traffic.ts), and a site's page cache lets it through to the site itself
+ * (shared/cacheRules.ts): a check has to see a failure the cache would hide.
+ */
+export const PROBE_AGENT = 'wpl7-probe/1';
+
 /** "No answer within 15 s": the reason a probe gives when its time ran out. */
 export function noAnswerWithin(timeoutMs: number): string {
   return `No answer within ${timeoutMs >= 1000 ? `${Math.round(timeoutMs / 1000)} s` : `${timeoutMs} ms`}`;
@@ -72,7 +79,7 @@ export function httpProbeOnce(url: string, hostHeader: string, timeoutMs = 8000,
         path: target.pathname + target.search,
         method: 'GET',
         // node:http honours an explicit Host (and SNI), unlike fetch.
-        headers: { host: hostHeader, 'user-agent': 'wpl7-probe/1' },
+        headers: { host: hostHeader, 'user-agent': PROBE_AGENT },
         ...(secure ? { servername: hostHeader, rejectUnauthorized: false } : {}),
         // No keep-alive pool: probes are one-shot and spread across every site on every
         // server, so pooled sockets would only accumulate.
@@ -178,7 +185,7 @@ export function probeExternal(url: string, opts: { lookup?: LookupFn; timeoutMs?
             hostname: target.url.hostname.replace(/^\[|\]$/g, ''),
             port: target.url.port || (secure ? 443 : 80),
             path: `${target.url.pathname}${target.url.search}`,
-            headers: { 'user-agent': 'wpl7-probe/1', accept: 'text/html' },
+            headers: { 'user-agent': PROBE_AGENT, accept: 'text/html' },
             lookup,
             agent: false,
             timeout: timeoutMs,

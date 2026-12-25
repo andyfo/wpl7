@@ -14,6 +14,7 @@ import { siteImage, sitePaths } from '../../services/siteSpec.js';
 import type { SiteRow } from '../../db/schema.js';
 import { safeJoin } from '../../lib/slug.js';
 import { LICENSES_MU_PLUGIN_PATH } from '../../services/licenses.js';
+import { HOOKS_MU_PLUGIN_PATH } from '../../services/siteHooks.js';
 import { MU_PLUGIN_PATH } from '../../services/adminLogin.js';
 import type { ServerHandle } from '../../servers/registry.js';
 import { fixWordPress, importPathProblem, listFiles, makeRoomForStatements, pullDatabase, pullFiles, reportSkipped } from './import.js';
@@ -37,7 +38,7 @@ const errMsg = (err: unknown): string => (err instanceof Error ? err.message : S
 const MAINTENANCE_TTL_S = 3600;
 
 /** Never removed, whatever the old site no longer has: the new copy's own. */
-const KEEP = new Set(['wp-config.php', '.htaccess', MU_PLUGIN_PATH, LICENSES_MU_PLUGIN_PATH]);
+const KEEP = new Set(['wp-config.php', '.htaccess', MU_PLUGIN_PATH, LICENSES_MU_PLUGIN_PATH, HOOKS_MU_PLUGIN_PATH]);
 
 /** The flags of a folder the old site listed without looking inside it. */
 const NOT_LOOKED_INTO = ['unreadable', 'too_deep', 'cycle'];

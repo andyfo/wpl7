@@ -7,6 +7,7 @@ import { RESTORED_FROM_SNAPSHOT } from '../db/restored.js';
 import type { JobType } from '../../shared/schemas.js';
 import { jobConflict } from '../lib/errors.js';
 import { JobCanceledError } from '../lib/errors.js';
+import { Turns } from '../lib/turns.js';
 import type { CoreServices } from '../services/index.js';
 import { readSitePhp } from '../services/phpReleases.js';
 import { currentActor, withoutActor } from './actor.js';
@@ -127,7 +128,7 @@ export class JobWorker {
   /** Changes to a site made outside the queue that are still under way, per site (see holdSite). */
   private siteHolds = new Map<number, Set<{ since: number }>>();
   /** Changes to a site's runtime files under way, per site, each ended before the next (see inRuntimeTurn). */
-  private runtimeTurns = new Map<number, Promise<void>>();
+  private readonly runtimeTurns = new Turns<number>();
 
   constructor(
     private readonly db: Db,
@@ -145,16 +146,7 @@ export class JobWorker {
    * whatever reads the row for such a change reads it in here, after the one before it.
    */
   inRuntimeTurn<T>(siteId: number, change: () => Promise<T>): Promise<T> {
-    const run = (this.runtimeTurns.get(siteId) ?? Promise.resolve()).then(change);
-    const ended = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    this.runtimeTurns.set(siteId, ended);
-    void ended.then(() => {
-      if (this.runtimeTurns.get(siteId) === ended) this.runtimeTurns.delete(siteId);
-    });
-    return run;
+    return this.runtimeTurns.take(siteId, change);
   }
 
   /** The site's queued or running job, if it has one (there is never more than one). */
@@ -409,6 +401,20 @@ export class JobWorker {
   }
 
   /**
+   * End every unfinished job of these types: one that waits is canceled now, with `why` in its log, and
+   * one that runs is asked to stop at its next checkpoint.
+   */
+  endAll(types: readonly string[], why: string): void {
+    const unfinished = this.db
+      .select({ id: jobs.id })
+      .from(jobs)
+      .where(and(inArray(jobs.type, [...types]), inArray(jobs.status, ['queued', 'running'])))
+      .orderBy(asc(jobs.id))
+      .all();
+    for (const { id } of unfinished) if (this.cancel(id) === 'canceled') new JobContext(id, {}, this.db).warn(why);
+  }
+
+  /**
    * What a cancel of this running job does now, and why it would do nothing once it is past that point
    * (JobContext): the job's own, or for one that another job runs as part of its own, that job's.
    */
@@ -427,7 +433,7 @@ export class JobWorker {
    * cancel ends it: whether it did.
    */
   private endLeftBehind(jobId: number): boolean {
-    const job = this.db.select({ type: jobs.type, status: jobs.status }).from(jobs).where(eq(jobs.id, jobId)).get();
+    const job = this.db.select({ type: jobs.type, status: jobs.status, siteId: jobs.siteId }).from(jobs).where(eq(jobs.id, jobId)).get();
     if (!job || job.status !== 'running' || !getRegistry()[job.type as JobType]?.runBy) return false;
     if (this.running.has(jobId) || this.zombieLanes.has(jobId)) return false;
     const ended = this.db
@@ -435,7 +441,10 @@ export class JobWorker {
       .set({ status: 'canceled', finishedAt: Date.now() })
       .where(and(eq(jobs.id, jobId), eq(jobs.status, 'running')))
       .run().changes;
-    if (ended > 0) new JobContext(jobId, {}, this.db).warn('Canceled: nothing ran it any more.');
+    if (ended > 0) {
+      new JobContext(jobId, {}, this.db).warn('Canceled: nothing ran it any more.');
+      this.services.hooks.emit('job.finished', { id: jobId, type: job.type, siteId: job.siteId, status: 'canceled' });
+    }
     return ended > 0;
   }
 
@@ -445,7 +454,7 @@ export class JobWorker {
       .update(jobs)
       .set({ status: 'canceled', finishedAt: Date.now() })
       .where(and(eq(jobs.id, jobId), eq(jobs.status, 'queued')))
-      .returning({ id: jobs.id, type: jobs.type, payload: jobs.payload })
+      .returning({ id: jobs.id, type: jobs.type, payload: jobs.payload, siteId: jobs.siteId })
       .get();
     if (!job) return false;
     const entry = getRegistry()[job.type as JobType];
@@ -454,6 +463,7 @@ export class JobWorker {
       if (parsed.success) entry.onQueuedCancel(parsed.data, this.services);
     }
     this.forgetSecrets(job);
+    this.services.hooks.emit('job.finished', { id: job.id, type: job.type, siteId: job.siteId, status: 'canceled' });
     return true;
   }
 
@@ -513,11 +523,12 @@ export class JobWorker {
       .update(jobs)
       .set({ status: 'failed', error: 'Interrupted by panel restart', finishedAt: Date.now() })
       .where(eq(jobs.status, 'running'))
-      .returning({ id: jobs.id, type: jobs.type })
+      .returning({ id: jobs.id, type: jobs.type, siteId: jobs.siteId })
       .all();
     this.forgetOldSecrets();
     for (const job of interrupted) {
       this.services.log.warn(`Job #${job.id} was running at shutdown; marked failed`);
+      this.services.hooks.emit('job.finished', { id: job.id, type: job.type, siteId: job.siteId, status: 'failed' });
       if (job.type === 'site.move') {
         this.services.log.warn(
           `Job #${job.id} was a site move - re-run the move; leftovers on the target are cleaned automatically by its preflight`,
@@ -933,6 +944,7 @@ export class JobWorker {
         .where(eq(jobs.id, job.id))
         .run();
       this.forgetSecrets(job);
+      this.services.hooks.emit('job.finished', { id: job.id, type: job.type, siteId: job.siteId, status: 'succeeded' });
     } catch (err) {
       if (!clearsLater) await this.clearCaches(job, ctx);
       await this.releaseChecks(job, release);
@@ -959,6 +971,7 @@ export class JobWorker {
         .where(eq(jobs.id, job.id))
         .run();
       this.forgetSecrets(job);
+      this.services.hooks.emit('job.finished', { id: job.id, type: job.type, siteId: job.siteId, status: canceled ? 'canceled' : 'failed' });
     }
   }
 }

@@ -11,6 +11,7 @@ import { JobConsole } from './jobConsole/JobConsole';
 import { JobConsoleChip } from './jobConsole/JobConsoleChip';
 import { forgetJobConsole } from './jobConsole/JobConsoleProvider';
 import { ThemeSwitch } from './ThemeSwitch';
+import { MODULE_UI, moduleOn } from '../modules';
 import { Wordmark } from './Wordmark';
 
 /**
@@ -117,6 +118,15 @@ const watchAlwaysOpen = (onChange: () => void) => {
   return () => ALWAYS_OPEN.removeEventListener('change', onChange);
 };
 
+/** NAV with each module's entries (web/src/modules) under their sections, while the module is on. */
+function navWithModules(meta: Parameters<typeof moduleOn>[0]): NavItem[] {
+  return NAV.map((item) => {
+    const extra = MODULE_UI.filter((ui) => moduleOn(meta, ui.id)).flatMap((ui) => (ui.nav ?? []).filter((n) => n.parent === item.to));
+    if (extra.length === 0 || !item.children) return item;
+    return { ...item, children: [...item.children, ...extra.map(({ to, label, match }) => ({ to, label, match }))] };
+  });
+}
+
 const OFF_NAV_PAGES: Record<string, string> = { '/about': 'About', '/support': 'Support', '/wp-godmode': 'WP Godmode' };
 
 export function Layout() {
@@ -153,6 +163,7 @@ export function Layout() {
   const signedOut = !me.data && me.error instanceof ApiError && me.error.status === 401;
   if (signedOut || (me.isPending && !DOCUMENT_SIGNED_IN)) return null;
   const account = me.data?.user ?? null;
+  const nav = navWithModules(meta.data);
 
   // About is reached from the header, Support from the foot of the sidebar and WP Godmode
   // from an entry kept apart from NAV, so none of them has a NAV entry to take its name from
@@ -162,7 +173,7 @@ export function Layout() {
   const page = location.pathname.includes('/terminal')
     ? 'Terminal'
     : (OFF_NAV_PAGES[location.pathname] ??
-      NAV.find((item) =>
+      nav.find((item) =>
         item.to === '/'
           ? location.pathname === '/'
           : [item.to, ...(item.children ?? []).map((child) => child.to)].some((to) => location.pathname.startsWith(to)),
@@ -186,7 +197,7 @@ export function Layout() {
           onScroll={(e) => e.currentTarget.querySelectorAll<HTMLElement>('.nav-group-folded').forEach(placeFlyout)}
         >
           <nav className="sidebar-nav" aria-label="Main navigation">
-            {NAV.map((item) =>
+            {nav.map((item) =>
               item.children ? (
                 <NavGroup key={item.to} item={item} pages={item.children} />
               ) : (

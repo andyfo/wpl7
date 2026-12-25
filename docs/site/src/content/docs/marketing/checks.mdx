@@ -1,0 +1,96 @@
+---
+title: Checks and top pages
+description: "What could keep a site out of search results, checked twice a day, and the pages that bring it most visits, opened daily."
+sidebar:
+  order: 2.1
+since: 0.7.0
+sources:
+  - panel/src/modules/marketing/checks.ts
+  - panel/src/modules/marketing/pageTags.ts
+  - panel/src/modules/marketing/robots.ts
+  - panel/src/modules/marketing/pages.ts
+  - panel/src/modules/marketing/sitemaps.ts
+  - panel/src/modules/marketing/watch.ts
+  - panel/src/modules/marketing/siteRoutes.ts
+  - panel/web/src/modules/marketing/site/Overview.tsx
+  - panel/web/src/modules/marketing/site/OverviewMore.tsx
+---
+
+A site's **Marketing** tab checks what search engines get from it. **Checks** looks at the site as a
+whole. **Top pages** opens the pages that bring it most visits, and notices when one breaks.
+
+## Read the checks
+
+The checks run at setup, every 12 hours for a set-up site, and on **Check now**. **Check now**
+reads the sitemaps again first. While a site is stopped, or a job works on it, the panel waits with
+its checks and its top pages.
+
+| Check | Looks at |
+|---|---|
+| robots.txt | Whether it answers, and which crawlers it keeps from the home page. One that does not answer is asked again a few seconds later |
+| Home page | Its answer, a noindex in its header or meta tag, and its canonical address. A redirect to another of the site's addresses is followed |
+| Sitemap | Whether one is found and read, whether it lists pages, and whether they are on the site's own address, over HTTPS |
+| IndexNow | Whether the site has its key file, and IndexNow can read it |
+| Bing | Whether Bing Webmaster Tools has verified the site, with a Bing key |
+| Google | Whether the site is in Google Search Console at the address it has now, with a Google account |
+| Unsafe sites | Whether Google lists the site as unsafe, with the Google API key and its Web Risk API |
+
+Each check is marked ✓, ✗ for a problem, ! for a warning, or i for a note. A robots.txt that
+answers with an error or blocks a search engine, a home page that says noindex, and a listing as
+unsafe are emailed, as [alerts](/docs/marketing/alerts/) describe. A robots.txt that does not
+answer the panel at all is a warning only: the fault may be on the panel's way to the site.
+
+A noindex counts when it is for every crawler, for Google or for Bing.
+
+When the robots.txt or a sitemap does not answer, or shows a "coming soon" page, the panel keeps the
+sitemaps and pages it knows. Meanwhile it uses another sitemap only when robots.txt names one, or the
+ones it knows are gone. It takes a page for gone only when every sitemap answered and none lists it.
+
+| Crawlers | Their names in robots.txt |
+|---|---|
+| Search engines | `Googlebot`, `bingbot`, `Applebot`, `DuckDuckBot` |
+| AI assistants' search | `OAI-SearchBot`, `Claude-SearchBot`, `PerplexityBot`, `DuckAssistBot`, `meta-webindexer`, `Amzn-SearchBot`, `MistralAI-Index` |
+| AI training | `GPTBot`, `ClaudeBot`, `Google-Extended`, `Applebot-Extended`, `CCBot`, `meta-externalagent`, `MistralAI-Training`, `__usage_ai-training` |
+
+## Watch the top pages
+
+**Top pages** follows up to 20 pages: the home page, and the pages with the most clicks from Google
+over 28 days. Without Search Console, the panel's own visitor statistics pick them.
+
+For a set-up site, the panel opens them daily. It opens them again minutes after a plugin, theme,
+WordPress or PHP change, a go-live or a domain change. **Check now** opens them at once.
+
+For each page it keeps what a search engine gets: the answer and its type, a redirect, noindex, the
+canonical address, the title, the description, and the share title and image. **Changed** names
+what differs from before. Choose a page to see both.
+
+A page has a problem when it:
+
+- does not answer, or answers an error
+- redirects to another site
+- says noindex
+- names another site as its canonical address
+- is a web page without a title
+- has a share image that does not load
+
+You get an email when a page that was fine gets a problem. A page that was never fine, such as a
+cart that says noindex, only shows its problem here.
+
+A page that does not answer, answers a server error, or has a share image that does not load is
+opened once more a few seconds later, before it counts as broken. The panel keeps watching a broken
+page until it is fine, for 28 days at most, even when it brings no more visits.
+
+## Limits
+
+- The checks look at the home page only. **Top pages** covers the 20 with the most visits, and the
+  ones that broke.
+- The pages are opened from the panel's server, at the site's public address.
+- The unsafe-sites check needs the Web Risk API turned on, with billing, in the Google API key's
+  Google Cloud project. Without it, the check says it did not run.
+
+## Related
+
+- [A site's Marketing tab](/docs/marketing/site/)
+- [Alerts and reports](/docs/marketing/alerts/)
+- [Visitor statistics](/docs/sites/visitors/)
+- [Google Search Console](/docs/integrations/search-console/)

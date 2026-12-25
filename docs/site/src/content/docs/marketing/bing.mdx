@@ -1,0 +1,90 @@
+---
+title: Bing
+description: "Add sites to Bing Webmaster Tools, and see their Bing clicks, searches, links and crawl issues in the panel."
+sidebar:
+  order: 4
+since: 0.7.0
+sources:
+  - panel/src/modules/marketing/bing/view.ts
+  - panel/src/modules/marketing/bing/client.ts
+  - panel/src/modules/marketing/setupJob.ts
+  - panel/src/modules/marketing/siteRoutes.ts
+  - panel/web/src/modules/marketing/bing/SiteBing.tsx
+---
+
+import Screenshot from '~/components/Screenshot.astro';
+
+The **Bing** view of a site's **Marketing** tab shows the site's numbers from Bing Webmaster
+Tools: clicks, searches, the sites that link to it, and what Bing could not crawl. Bing's numbers
+include Copilot, which answers from Bing's index.
+
+<Screenshot name="site-marketing-bing" alt="A site's Bing view: clicks and impressions, clicks per day, top searches, the most linked pages, new and lost links, and crawl issues" />
+
+## Before you start
+
+- An account in Bing Webmaster Tools, and its API key. **Get a key** beside the key's field opens
+  Bing Webmaster Tools.
+- The site [set up](/docs/marketing/overview/) on its **Marketing** tab, or ready to be.
+
+## Add the Bing key
+
+1. In **Settings → Marketing → API keys**, paste the key under **Bing Webmaster Tools**, and choose
+   **Save**.
+2. On each site's **Marketing** tab, choose **Set up**, or **Set up again** for a site set up
+   before the key.
+
+When Bing refuses the key, **Settings → Marketing** shows **Refused** beside it, with Bing's words.
+
+## What setup does in Bing
+
+1. It adds the site to the Bing account the key belongs to, at its home address, unless the
+   account has it already.
+2. It verifies the site with Bing's file, `BingSiteAuth.xml`, in the site's web root. Keep the
+   file: Bing checks it again from time to time.
+3. It sends Bing the site's sitemaps.
+
+When Bing has not verified the site, the view says so. Choose **Set up again** later.
+
+When the site's address changes, setup runs again and adds the new address. Until Bing has verified
+it there, the view shows no numbers, and nothing is sent through Bing's own API.
+
+## Read the numbers
+
+| Card | What it shows | Updated |
+|---|---|---|
+| **Clicks**, **Impressions** | The last 28 days Bing has numbers for | Every 6 hours |
+| **Clicks per day** | Up to 90 days. Each day also has its impressions, pages crawled and crawl errors | Every 6 hours |
+| **Top searches** | The 10 searches with the most clicks | When the view opens |
+| **Most linked pages** | The site's 10 pages with the most links from elsewhere | When the view opens |
+| **Links to the site** | **New** and **Lost** links to the 5 most linked pages | Once a week |
+| **Sitemaps in Bing** | The sitemaps Bing has, when it read each, and how many addresses each lists | When the view opens |
+| **Crawl issues** | Up to 50 pages Bing could not crawl as it should, with the HTTP code | When the view opens |
+
+What Bing says when the view opens is kept for an hour. **Fetch now** asks Bing for everything at
+once.
+
+A link is **New** when Bing first listed it in the last 30 days, after the first read. A link is
+**Lost** when the page it pointed to was read again without it.
+
+## How Bing hears about changed pages
+
+With **Send changed pages to IndexNow** on in **Settings → Marketing**, the default, changed pages
+go to IndexNow, which Bing takes part in. With it off, they go through Bing's own API, for the
+sites Bing verified. Bing gives each site a daily quota there. The panel sends as many pages as the
+quota has left, and the rest wait for the next day.
+
+## Limits
+
+- One Bing key per panel. Every site goes to the Bing account the key belongs to.
+- A site Bing has not verified shows no numbers.
+- Bing counts Copilot and Bing search together. The view cannot tell them apart.
+- Links are read for the site's 5 most linked pages only. A lost link is listed for 90 days.
+- Bing gives its links in parts, and the panel reads the first 10. When a page has more, none of its
+  links is called new or lost.
+
+## Related
+
+- [Marketing](/docs/marketing/overview/)
+- [Searches and pages in Google](/docs/marketing/google/)
+- [AI answers](/docs/marketing/ai/)
+- [What leaves your server](/docs/security/privacy/)

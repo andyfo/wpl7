@@ -446,6 +446,73 @@ describe('countries, crawlers and addresses', () => {
   });
 });
 
+describe('sources, missing pages and crawler trouble', () => {
+  const GOOGLEBOT = 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
+
+  it('sorts page views by the kind of site that sent them, an AI link without a referrer too', async () => {
+    const w = await makeWorld();
+    const siteId = addSite(w, 'acme');
+    await ingest(w, [
+      hit({ ClientHost: '198.51.100.1', request_Referer: 'https://www.google.de/' }),
+      hit({ ClientHost: '198.51.100.2', request_Referer: 'https://duckduckgo.com/' }),
+      hit({ ClientHost: '198.51.100.3', request_Referer: 'https://chatgpt.com/' }),
+      // No referrer, but the link names where it came from.
+      hit({ ClientHost: '198.51.100.4', RequestPath: '/guide/?utm_source=chatgpt.com' }),
+      // A campaign word is not a site.
+      hit({ ClientHost: '198.51.100.5', RequestPath: '/?utm_source=newsletter' }),
+      hit({ ClientHost: '198.51.100.6', request_Referer: 'https://l.facebook.com/' }),
+      hit({ ClientHost: '198.51.100.7', request_Referer: 'https://blog.example.org/post' }),
+      // Clicks from one of the site's pages to another: no visit's start, so no "No referrer".
+      hit({ ClientHost: '198.51.100.1', RequestPath: '/about/', request_Referer: 'https://acme.test/' }),
+      hit({ ClientHost: '198.51.100.1', RequestPath: '/contact/', request_Referer: 'https://www.acme.test/about/' }),
+    ]);
+    const t = w.deps.traffic.siteTraffic(siteId, 1, 1);
+    expect(t.totals.pageViews).toBe(9);
+    expect(t.sources).toEqual({ search: 2, ai: 2, social: 1, other: 1, direct: 1 });
+    expect(t.topReferrers).toContainEqual({ referrer: 'chatgpt.com', views: 2 });
+  });
+
+  it('lists the pages that answered 404, and not what a scanner asks for', async () => {
+    const w = await makeWorld();
+    const siteId = addSite(w, 'acme');
+    await ingest(w, [
+      hit({ RequestPath: '/old-offer/', DownstreamStatus: 404, request_Referer: 'https://blog.example.org/post' }),
+      hit({ ClientHost: '198.51.100.2', RequestPath: '/old-offer/?ref=x', DownstreamStatus: 404 }),
+      hit({ RequestPath: '/old-offer/', DownstreamStatus: 404, 'request_User-Agent': GOOGLEBOT }),
+      hit({ RequestPath: '/about.html', DownstreamStatus: 404 }),
+      // Not pages: a dot-folder, a script, an image, the admin, a page that is there.
+      hit({ RequestPath: '/.env', DownstreamStatus: 404 }),
+      hit({ RequestPath: '/.git/config', DownstreamStatus: 404 }),
+      hit({ RequestPath: '/backup.php', DownstreamStatus: 404 }),
+      hit({ RequestPath: '/logo.png', DownstreamStatus: 404 }),
+      hit({ RequestPath: '/wp-admin/x', DownstreamStatus: 404 }),
+      hit({ RequestPath: '/fine/', DownstreamStatus: 200 }),
+      hit({ RequestPath: '/old-offer/', DownstreamStatus: 404, RequestMethod: 'POST' }),
+    ]);
+    const t = w.deps.traffic.siteTraffic(siteId, 1, 1);
+    expect(t.missingPages.map(({ lastSeenAt: _, ...row }) => row)).toEqual([
+      { path: '/old-offer/', requests: 3, crawlerRequests: 1, referrer: 'blog.example.org' },
+      { path: '/about.html', requests: 1, crawlerRequests: 0, referrer: null },
+    ]);
+    // A missing page is no page view.
+    expect(t.topPages).toEqual([{ path: '/fine/', views: 1 }]);
+  });
+
+  it("counts what went wrong for each crawler", async () => {
+    const w = await makeWorld();
+    const siteId = addSite(w, 'acme');
+    await ingest(w, [
+      hit({ 'request_User-Agent': GOOGLEBOT }),
+      hit({ 'request_User-Agent': GOOGLEBOT, DownstreamStatus: 404 }),
+      hit({ 'request_User-Agent': GOOGLEBOT, DownstreamStatus: 403 }),
+      hit({ 'request_User-Agent': GOOGLEBOT, DownstreamStatus: 429 }),
+      hit({ 'request_User-Agent': GOOGLEBOT, DownstreamStatus: 503 }),
+    ]);
+    const t = w.deps.traffic.siteTraffic(siteId, 1, 1);
+    expect(t.topCrawlers.map(({ lastSeenAt: _, ...c }) => c)).toEqual([{ crawler: 'Googlebot', requests: 5, missing: 1, refused: 2, failed: 1 }]);
+  });
+});
+
 describe('addresses left out', () => {
   const OTHER = { RouterName: 'wp-other@docker', ServiceName: 'wp-other@docker' };
   const GOOGLEBOT = 'Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';

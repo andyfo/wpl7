@@ -97,7 +97,7 @@ The page's header shows the site's title, its badges and its address. The tabs:
 |---|---|
 | **Overview** | **Start**, **Stop**, **Restart**, **Recreate container**, **Clear cache**, **Log in to WordPress** and **Go live →**. Below them, the site's facts and its last 24 hours of response time, CPU and memory. |
 | **Visitors** | [Visitor statistics](/docs/sites/visitors/). |
-| **Search Console** | <Since v="0.7.0" /> The site's Google search numbers. See [Google Search Console](/docs/integrations/search-console/). |
+| **Marketing** | <Since v="0.7.0" /> The site in search engines and AI answers, and its speed for Chrome's users. See [A site's Marketing tab](/docs/marketing/site/). |
 | **Backups** | The site's backups, and whether it is in the scheduled ones. See [How backups work](/docs/backups/overview/). |
 | **WordPress** | Updates, plugins, themes, maintenance mode and WP-CLI. See [Manage WordPress](/docs/sites/wordpress/). |
 | **Files** | The site's [files](/docs/sites/files/) in the browser. |
@@ -111,12 +111,13 @@ outgoing mail is suspended, with **Resume mail**, and after a move, with **Check
 **Finalize now**. One also appears when the site
 [could not move to PHP-FPM](/docs/panel/updating/#if-a-site-cannot-move), with **Retry**.
 
-A site hosted elsewhere has **Overview**, **Search Console**, **Backups**, **WordPress**, **Files**,
+A site hosted elsewhere has **Overview**, **Marketing**, **Backups**, **WordPress**, **Files**,
 **Database** and **Settings**. See [Sites hosted elsewhere](/docs/sites/external/). A PHP site has
 every tab above but **WordPress**, and no **Clear cache** or **Log in to WordPress**. See
-[PHP sites](/docs/sites/php/). A container app has **Overview**, **Visitors**, **Search Console**,
+[PHP sites](/docs/sites/php/). A container app has **Overview**, **Visitors**, **Marketing**,
 **Deploys**, **Logs**, **Database**, **Backups** and **Settings**. See
-[Container apps](/docs/sites/container/).
+[Container apps](/docs/sites/container/). The **Marketing** tab is there while
+[Marketing](/docs/marketing/overview/) is on.
 
 A site that is still being created has no tabs yet. Its page shows the job's log and the site's
 facts, and the tabs appear once the site runs. A site that an

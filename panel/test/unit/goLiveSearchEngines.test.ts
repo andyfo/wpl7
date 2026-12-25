@@ -1,9 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { jobs } from '../../src/db/schema.js';
+import { marketingOf } from '../../src/modules/marketing/runtime.js';
+import type { DockerPort, RunResult } from '../../src/services/docker.js';
 import { sitePaths } from '../../src/services/siteSpec.js';
+import { WpService } from '../../src/services/wp.js';
 import { makeApp, makeWorld, waitFor, type TestWorld } from '../helpers.js';
 
 function seedCoreFilesOnStart(w: TestWorld): void {
@@ -139,5 +142,95 @@ describe('going live and search engines', () => {
     const edit = await app.inject({ method: 'PUT', url: '/api/sites/launch/domains', headers, payload: { domains: ['launch.example.test'] } });
     expect(edit.statusCode, edit.body).toBe(202);
     expect(payloadOf(edit.json().job.id)).toMatchObject({ goLive: false, allowSearchEngines: false });
+  });
+});
+
+describe('whether WordPress lets search engines in', () => {
+  const said = async (answer: Partial<RunResult>) => {
+    const commands: string[] = [];
+    const docker = {
+      exec: async (_name: string, cmd: string[]) => {
+        commands.push(cmd.join(' '));
+        return { stdout: '', stderr: '', exitCode: 0, ...answer };
+      },
+    } as unknown as DockerPort;
+    const allowed = await new WpService(docker).searchEnginesAllowed('wp-launch');
+    // With its plugins, which may say otherwise than the option does.
+    expect(commands).toEqual(['wp option get blog_public']);
+    return allowed;
+  };
+
+  it('is only so at 1, also after a notice of a plugin', async () => {
+    expect(await said({ stdout: '1\n' })).toBe(true);
+    expect(await said({ stdout: 'Deprecated: Something is old in /var/www/html/x.php on line 1\n1\n' })).toBe(true);
+    expect(await said({ stdout: '0\n' })).toBe(false);
+    expect(await said({ stdout: 'Deprecated: Something is old in /var/www/html/x.php on line 1\n0\n' })).toBe(false);
+    // Restricted Site Access's value for people who are signed in only, and an empty one.
+    expect(await said({ stdout: '2\n' })).toBe(false);
+    expect(await said({ stdout: '\n' })).toBe(false);
+  });
+
+  it('is not known when WP-CLI fails', async () => {
+    expect(await said({ stderr: 'Error: Error establishing a database connection.', exitCode: 1 })).toBeNull();
+  });
+});
+
+describe('a site on its own domain, and Marketing', () => {
+  // Over HTTPS, which a set-up needs; with staging's certificates a go-live does not wait for an answer.
+  const world = async () => {
+    const w = await makeWorld({ env: { TLS_MODE: 'staging' } });
+    marketingOf(w.core).marketing.retryMs = 0;
+    return w;
+  };
+  beforeEach(() => {
+    vi.stubGlobal('fetch', async () => {
+      throw new Error('no network in tests');
+    });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** The set-ups for search engines queued once the job and what follows from it are over. */
+  const setups = async (w: TestWorld) => {
+    await w.core.modules.settled('marketing', 5000);
+    return w.db.select().from(jobs).where(eq(jobs.type, 'marketing.setup')).all().length;
+  };
+
+  it.each([
+    ['allowing them', true, '0', 1],
+    ['leaving them discouraged', false, '0', 0],
+    // The choice counts, not only what WordPress says: it was opened to them on its dev address.
+    ['without them, though WordPress would let them in', false, '1', 0],
+  ])('goes live %s', async (_how, allowSearchEngines, blogPublic, expected) => {
+    const w = await world();
+    const site = await createSite(w);
+    w.docker.blogPublic.set(site.containerName, blogPublic);
+    expect(await setups(w)).toBe(0);
+    const done = await runJob(w, w.deps.sites.updateDomains(site.slug, ['launch.example.test'], true, true, { allowSearchEngines }).id);
+    expect(done.error).toBeNull();
+    expect(await setups(w)).toBe(expected);
+  });
+
+  it.each([
+    ['open to them', false, true, 1],
+    ['discouraging them, as a new site does unless told otherwise', undefined, true, 0],
+    ['to discourage them, but its WordPress did not take that', true, false, 0],
+  ])('is made %s', async (_how, discourageSearchEngines, taken, expected) => {
+    const w = await world();
+    seedCoreFilesOnStart(w);
+    if (!taken) w.servers.handleFor(1).wp.searchEngineVisibility = async () => Promise.reject(new Error('wp option update failed'));
+    const { job } = w.deps.sites.create({
+      title: 'Staging',
+      slug: 'staging',
+      domainMode: 'custom',
+      domains: ['staging.example.test'],
+      adminUser: 'boss',
+      adminEmail: 'boss@example.test',
+      ...(discourageSearchEngines === undefined ? {} : { discourageSearchEngines }),
+      plugins: { catalogIds: [], extraWporgSlugs: [] },
+    });
+    expect((await runJob(w, job.id)).error).toBeNull();
+    expect(await setups(w)).toBe(expected);
   });
 });

@@ -1,25 +1,27 @@
 /**
- * Search Console per site (services/searchConsole.ts): the Google sign-in, which properties cover a
+ * Search Console per site (src/modules/marketing/google/searchConsole.ts): the Google sign-in, which properties cover a
  * site, the numbers fetched and kept, a period's report, and sitemaps - against a fake Google.
  */
+import { marketingOf } from '../../src/modules/marketing/runtime.js';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { eq } from 'drizzle-orm';
 import { describe, expect, it, vi } from 'vitest';
-import { siteConnections, siteSearchConsole, siteSearchDaily, sites, type SiteRow } from '../../src/db/schema.js';
+import { siteConnections, sites, type SiteRow } from '../../src/db/schema.js';
+import { mktGoogleDaily, siteSearchConsole, siteSearchDaily } from '../../src/modules/marketing/schema.js';
+import { guardedFetch, pinnedFetch } from '../../src/lib/guardedFetch.js';
+import { PROBE_AGENT } from '../../src/lib/httpProbe.js';
 import {
   SCOPE_SEARCH_CONSOLE,
   SCOPE_VERIFY,
   SYNC_EVERY_MS,
   addMonths,
-  guardedGet,
   hostsOf,
   matchRank,
   narrowTo,
   pacificDay,
   periodStart,
-  pinnedGet,
-} from '../../src/services/searchConsole.js';
+} from '../../src/modules/marketing/google/searchConsole.js';
 import { externalWorld, siteRow } from '../connectWorld.js';
 import { FAKE_CLIENT_ID, FAKE_CLIENT_SECRET, FakeGoogle, type FakeRow } from '../googleFake.js';
 import { makeWorld, type TestWorld } from '../helpers.js';
@@ -28,9 +30,8 @@ const ALL_SCOPES = ['openid', 'email', SCOPE_SEARCH_CONSOLE, SCOPE_VERIFY];
 
 async function world(env: Record<string, string> = {}) {
   const google = new FakeGoogle();
-  const w = await makeWorld({ googleFetch: google.fetch, env: { TLS_MODE: 'letsencrypt', ...env } });
-  w.core.searchConsole.pageGet = google.pageGet;
-  return { w, google, sc: w.core.searchConsole };
+  const w = await makeWorld({ moduleFetch: google.fetch, modulePageFetch: google.pageFetch, env: { TLS_MODE: 'letsencrypt', ...env } });
+  return { w, google, sc: marketingOf(w.core).searchConsole };
 }
 
 /** A signed-in account, as the callback leaves it. */
@@ -407,9 +408,12 @@ describe('Search Console: the numbers', () => {
       release = resolve;
     });
     const first = encodeURIComponent('sc-domain:example.com');
+    const asked = () => google.calls.filter((c) => c.url.includes(`/sites/${first}/searchAnalytics`)).length;
+    // The link's own fetch asked already: its daily numbers, then Google's other ones (AI features, images...).
+    const before = asked();
     google.hold = (url) => (url.includes(`/sites/${first}/searchAnalytics`) ? held : Promise.resolve());
     const late = sc.sync(site.id);
-    await vi.waitFor(() => expect(google.calls.filter((c) => c.url.includes(`/sites/${first}/searchAnalytics`))).toHaveLength(2));
+    await vi.waitFor(() => expect(asked()).toBe(before + 1));
     sc.unlink(site.id);
     await sc.link(site, 'https://example.com/', null);
     release();
@@ -453,6 +457,48 @@ describe('Search Console: the numbers', () => {
     await sc.sync(site.id);
     expect(google.bodiesOf('searchAnalytics/query').at(-1)!.startDate).toBe(daysAgo(3));
     expect(w.db.select().from(siteSearchDaily).all()).toHaveLength(1);
+  });
+
+  it('fetches the whole history of each of the other numbers once, for a link older than them too, and again until it came', async () => {
+    const { w, sc, google } = await connected();
+    google.properties.set('sc-domain:example.com', { permission: 'siteOwner' });
+    google.daily.set('sc-domain:example.com', [row(daysAgo(300), 4, 40, 3), row(daysAgo(2), 6, 60, 4)]);
+    const site = addSite(w, 'acme', ['example.com']);
+    // Linked before the panel asked for them: its web numbers fetched a moment ago, the others never.
+    w.db.insert(siteSearchConsole).values({ siteId: site.id, property: 'sc-domain:example.com', linkedAt: 1, syncedAt: Date.now() }).run();
+    /** What each kind was asked from, at the fetches since the last look. */
+    const asked = () => {
+      const from = new Map<string, string>();
+      for (const b of google.bodiesOf('searchAnalytics/query')) {
+        const dimensions = b.dimensions as string[];
+        if (dimensions[0] !== 'date') continue;
+        from.set(dimensions[1] === 'brandedClassification' ? 'branded' : b.scope ? 'ai' : String(b.type), b.startDate as string);
+      }
+      google.calls.length = 0;
+      return from;
+    };
+    const oldest = (day: string | undefined) => day !== undefined && day < daysAgo(400);
+
+    // Google does not answer for Discover the first time.
+    google.refuseQuery = (body) => (body.type === 'discover' ? 'Try again later.' : null);
+    await sc.sync(site.id);
+    const first = asked();
+    expect(first.get('web')).toBe(daysAgo(3));
+    for (const kind of ['ai', 'image', 'video', 'news', 'discover', 'googleNews', 'branded']) expect(oldest(first.get(kind)), kind).toBe(true);
+    const days = (kind: string) => w.db.select().from(mktGoogleDaily).all().filter((r) => r.kind === kind).map((r) => r.day).sort();
+    expect(days('ai')).toEqual([daysAgo(300), daysAgo(2)]);
+    expect(days('discover')).toEqual([]);
+
+    google.refuseQuery = null;
+    await sc.sync(site.id);
+    const second = asked();
+    expect(second.get('ai')).toBe(daysAgo(3));
+    expect(oldest(second.get('discover'))).toBe(true);
+    expect(days('discover')).toEqual([daysAgo(300), daysAgo(2)]);
+    await sc.sync(site.id);
+    expect(asked().get('discover')).toBe(daysAgo(3));
+    // The newest days again, and the ones before them kept.
+    expect(days('ai')).toEqual([daysAgo(300), daysAgo(2)]);
   });
 
   it('keeps the history of a link that was not fetched for longer than Google keeps numbers', async () => {
@@ -558,7 +604,50 @@ describe('Search Console: sitemaps', () => {
     expect((await sc.sitemaps(org)).suggested).toBe('https://example.org/wp-sitemap.xml');
     expect(google.calls.filter((c) => c.url.endsWith('robots.txt')).map((c) => c.url)).toEqual(['https://example.org/robots.txt']);
 
-    await expect(guardedGet()('http://127.0.0.1/robots.txt')).rejects.toThrow(/private or reserved/);
+    await expect(guardedFetch()('http://127.0.0.1/robots.txt')).rejects.toThrow(/private or reserved/);
+  });
+
+  it("asks as the panel's probe, which the visitor statistics leave out", async () => {
+    const agents: (string | undefined)[] = [];
+    const server = http.createServer((req, res) => {
+      agents.push(req.headers['user-agent']);
+      res.end('<title>Acme</title>');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const target = { url: new URL(`http://example.com:${port}/`), address: '127.0.0.1', family: 4 as const };
+      expect(await pinnedFetch(target)).toMatchObject({ status: 200, truncated: false });
+      // test/unit/traffic.test.ts: a request that says so is no visit.
+      expect(agents).toEqual([PROBE_AGENT]);
+      expect(await pinnedFetch(target, { maxBytes: 5 })).toMatchObject({ status: 200, truncated: true, body: Buffer.from('<titl') });
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('hands over a header sent more than once line by line, but the first address and type', async () => {
+    const server = http.createServer((_req, res) => {
+      res.writeHead(302, [
+        ['X-Robots-Tag', 'googlebot-news: nosnippet, nofollow'],
+        ['Location', '/first'],
+        ['x-robots-tag', 'noindex'],
+        ['Location', '/second'],
+        ['Content-Type', 'text/html'],
+      ].flat());
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      const page = await pinnedFetch({ url: new URL(`http://example.com:${port}/`), address: '127.0.0.1', family: 4 });
+      expect(page).toMatchObject({ status: 302, location: '/first', contentType: 'text/html' });
+      expect(page.headers['x-robots-tag']).toBe('googlebot-news: nosnippet, nofollow\nnoindex');
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
   });
 
   it('gives up on a page that comes in slower than its deadline, however often a piece arrives', async () => {
@@ -573,7 +662,7 @@ describe('Search Console: sitemaps', () => {
       const started = Date.now();
       // The guard's checked address, as the panel would have it: this test's own server stands in.
       const target = { url: new URL(`http://example.com:${port}/robots.txt`), address: '127.0.0.1', family: 4 as const };
-      await expect(pinnedGet(target, 300)).rejects.toThrow('No answer within 300 ms');
+      await expect(pinnedFetch(target, { timeoutMs: 300 })).rejects.toThrow('No answer within 300 ms');
       expect(Date.now() - started).toBeLessThan(2000);
     } finally {
       server.closeAllConnections();

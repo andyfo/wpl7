@@ -10,6 +10,7 @@
  * Everything here is pure: `TrafficService` owns the I/O, the hashing and the database.
  */
 // @docs sites/visitors
+import { utmSourceHost } from '../../shared/referrerSources.js';
 import { parseAppRouterName } from '../../shared/apps.js';
 import { PROXY_HEADERS, parseSecurityName, type ProxyHeader } from '../../shared/security.js';
 import { resolveClient, type ProxyHeaders, type TrustedProxy } from './clientIp.js';
@@ -50,6 +51,8 @@ export interface AccessEvent {
   userAgent: string;
   /** Referring host only (never the full URL, which can carry query strings). */
   referrerHost: string;
+  /** The visitor came from another page of the same site: a click within it, no referral and no visit's start. */
+  internal?: boolean;
 }
 
 /**
@@ -252,6 +255,16 @@ export function isPageView(event: Pick<AccessEvent, 'path' | 'method' | 'status'
   return !ASSET_EXT_RE.test(path);
 }
 
+/** Whether the referrer is the site itself (`www.` or not): a click from one of its pages to another. */
+export function isSameSite(referer: string, siteHost: string): boolean {
+  if (!referer || referer === '-') return false;
+  try {
+    return new URL(referer).hostname.toLowerCase().replace(/^www\./, '') === siteHost.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return false;
+  }
+}
+
 /** Referrer host, lower-cased and without `www.`; '' for direct, invalid or same-site. */
 export function referrerHostOf(referer: string, siteHost: string): string {
   if (!referer || referer === '-') return '';
@@ -264,6 +277,24 @@ export function referrerHostOf(referer: string, siteHost: string): string {
   const bare = host.replace(/^www\./, '');
   // Internal navigation is not a referral; it would otherwise be every site's top source.
   return bare === siteHost.toLowerCase().replace(/^www\./, '') ? '' : bare;
+}
+
+/** `source`, unless it is the site itself. */
+function notSelf(source: string, siteHost: string): string {
+  return source && source !== siteHost.toLowerCase().replace(/^www\./, '') ? source : '';
+}
+
+/**
+ * A page that is not there: a GET for a page-like path (no file extension but .html) that
+ * answered 404. Not the machinery paths, not a dot-folder (`/.git/`, `/.env`): what a scanner
+ * asks for is not a broken link.
+ */
+export function isMissingPage(event: Pick<AccessEvent, 'path' | 'method' | 'status'>): boolean {
+  if (event.status !== 404 || (event.method !== 'GET' && event.method !== 'HEAD')) return false;
+  const path = event.path.split('?')[0] ?? '';
+  if (NON_PAGE_PREFIX_RE.test(path) || /(?:^|\/)\./.test(path)) return false;
+  const last = path.slice(path.lastIndexOf('/') + 1);
+  return !last.includes('.') || /\.html?$/i.test(last);
 }
 
 /** Strip the query string and cap the length; a path is a grouping key, not a URL. */
@@ -322,7 +353,9 @@ export function parseAccessLogLine(line: string, now = Date.now(), proxies: read
     via,
     router: routerName.split('@')[0] ?? '',
     userAgent: str(row['request_User-Agent']),
-    referrerHost: referrerHostOf(str(row.request_Referer), host),
+    // An assistant that sends no referrer may still name itself in the link (`?utm_source=chatgpt.com`).
+    referrerHost: referrerHostOf(str(row.request_Referer), host) || notSelf(utmSourceHost(str(row.RequestPath)), host),
+    internal: isSameSite(str(row.request_Referer), host),
   };
 }
 

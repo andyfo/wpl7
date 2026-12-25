@@ -24,6 +24,7 @@ export interface DnsProviderClient {
   listTxt(zone: DnsZone, fqdn: string): Promise<DnsTxtRecord[]>;
   createTxt(zone: DnsZone, fqdn: string, content: string, ttlSec: number): Promise<void>;
   updateTxt(zone: DnsZone, recordId: string, fqdn: string, content: string, ttlSec: number): Promise<void>;
+  deleteTxt(zone: DnsZone, recordId: string): Promise<void>;
 }
 
 const RECORD_TTL_SEC = 300; // low TTL so moves cut over fast
@@ -169,6 +170,18 @@ export class DnsService {
     else await found.provider.createTxt(found.zone, fqdn, content, RECORD_TTL_SEC);
     return 'written';
   }
+
+  /** Remove the TXT records at this name that hold exactly `content`; the name's other records stay. */
+  async deleteTxt(fqdn: string, content: string): Promise<'deleted' | 'unmanaged'> {
+    const found = await this.locate(fqdn);
+    if (!found) return 'unmanaged';
+    // Cloudflare quotes what it stores; either form is the record.
+    const unquoted = (v: string) => v.replace(/^"(.*)"$/s, '$1');
+    for (const r of await found.provider.listTxt(found.zone, fqdn)) {
+      if (unquoted(r.content) === unquoted(content)) await found.provider.deleteTxt(found.zone, r.id);
+    }
+    return 'deleted';
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -298,5 +311,9 @@ export class CloudflareDnsClient implements DnsProviderClient, DnsAccountProbe {
 
   async updateTxt(zone: DnsZone, recordId: string, fqdn: string, content: string, ttlSec: number): Promise<void> {
     await this.api('PUT', `/zones/${zone.id}/dns_records/${recordId}`, { type: 'TXT', name: fqdn, content, ttl: ttlSec });
+  }
+
+  async deleteTxt(zone: DnsZone, recordId: string): Promise<void> {
+    await this.api('DELETE', `/zones/${zone.id}/dns_records/${recordId}`);
   }
 }

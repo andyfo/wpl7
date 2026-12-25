@@ -92,6 +92,7 @@ const DESTRUCTIVE = [
   'DELETE /api/mail/dkim/:domain',
   'DELETE /api/mail/queue/:serverId/:queueId',
   'DELETE /api/mcp/connections/:id',
+  'DELETE /api/modules/:id/data',
   'DELETE /api/plugins/:id',
   'DELETE /api/recipes/:id/inputs/:input',
   'DELETE /api/recipes/:id/install',
@@ -108,6 +109,8 @@ const DESTRUCTIVE = [
   'DELETE /api/sites/:slug/databases/:db',
   'DELETE /api/sites/:slug/databases/:db/tables/:table',
   'DELETE /api/sites/:slug/ftp/users/:id',
+  'DELETE /api/sites/:slug/marketing/ai/prompts/:id',
+  'DELETE /api/sites/:slug/marketing/verifications/:id',
   'DELETE /api/sites/:slug/search-console',
   'DELETE /api/sites/:slug/security/quarantine/:id',
   'DELETE /api/sites/:slug/wp/plugins/:name',
@@ -179,6 +182,7 @@ const DESTRUCTIVE = [
   'POST /api/wp/bulk',
   'PUT /api/dns/servers/:id/wildcard',
   'PUT /api/dns/token',
+  'PUT /api/marketing/keys/:name',
   'PUT /api/recipes/:id/inputs/:input',
   'PUT /api/search-console/client',
   'PUT /api/settings',
@@ -242,6 +246,8 @@ const NOT_THROUGH_MCP = [
   'POST /api/search-console/connect',
   'GET /api/search-console/callback',
   'DELETE /api/search-console/connection',
+  // Marketing's API keys: credentials, like the Google client's secret.
+  'PUT /api/marketing/keys/:name',
   'GET /api/backups/:id/download',
   'GET /api/sites/:slug/databases/:db/export',
   'POST /api/sites/:slug/databases/:db/adminer',
@@ -317,8 +323,6 @@ describe('access levels in the API catalog', () => {
       destinations: 'full',
       servers: 'full',
       dns: 'full',
-      // The Google account is the panel's; a site's link to a property is under sites.
-      'search-console': 'full',
       blocklist: 'full',
       mail: 'full',
       plugins: 'full',
@@ -328,6 +332,10 @@ describe('access levels in the API catalog', () => {
       system: 'full',
       auth: 'full',
       users: 'full',
+      // The Marketing module (src/modules/marketing): a site's links and numbers are the site's;
+      // the Google account is the panel's.
+      marketing: 'manage',
+      'marketing-accounts': 'full',
     });
   });
 

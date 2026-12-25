@@ -64,6 +64,7 @@ import { serverAnswers } from '../../services/recovery.js';
 import { PLACEHOLDER_FILE, renderPlaceholderPage } from '../../services/phpSite.js';
 import { writeMailFrom } from '../../services/siteCaches.js';
 import { parseSiteCacheRules } from '../../../shared/cacheRules.js';
+import { tellDomains } from '../../modules/hooks.js';
 
 const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
@@ -111,10 +112,19 @@ async function preparePhpSiteFolder(ctx: JobContext<unknown>, server: ServerHand
 
 export async function siteCreate(ctx: JobContext<z.infer<typeof siteCreatePayload>>, s: CoreServices): Promise<void> {
   const site = loadSite(s.db, ctx.payload.siteId);
+  // A site made on its own domain is live from the start: the modules hear of it as of any going live.
+  const searchEngines = site.app === 'wordpress' ? !ctx.payload.discourageSearchEngines : null;
+  const made = () => tellDomains(s.hooks, site, null, { live: site.isLive === 1, domains: siteDomains(site) }, searchEngines);
   // Its own image, folders and checks: none of the site image's steps (handlers/apps.ts).
-  if (isContainerApp(site)) return (await import('./apps.js')).createApp(ctx, s);
+  if (isContainerApp(site)) {
+    await (await import('./apps.js')).createApp(ctx, s);
+    return made();
+  }
   // Its files and database from the package, as an import's set-up brings them in (handlers/sitePackage.ts).
-  if (ctx.payload.package) return (await import('./sitePackage.js')).createSiteFromPackage(ctx, s, site);
+  if (ctx.payload.package) {
+    await (await import('./sitePackage.js')).createSiteFromPackage(ctx, s, site);
+    return made();
+  }
   const server = s.servers.handleFor(site.serverId);
   const domains = siteDomains(site);
   const primary = domains[0]!;
@@ -207,6 +217,7 @@ export async function siteCreate(ctx: JobContext<z.infer<typeof siteCreatePayloa
     if (!php && ctx.payload.passwordGenerated) result.adminPassword = ctx.payload.adminPassword;
     ctx.setResult(result);
     ctx.info(`Site created: ${url}`);
+    made();
   } catch (err) {
     ctx.error(`Provisioning failed: ${errMsg(err)}`);
     const clean = await ctx.runCompensations();
@@ -1480,6 +1491,10 @@ export async function siteUpdateDomains(
     keepDevAlias: ctx.payload.keepDevAlias ? 1 : 0,
     isLive: ctx.payload.goLive ? 1 : site.isLive,
   });
+  // From here on it is so, also when a step below fails.
+  const live = site.isLive === 1;
+  const searchEngines = ctx.payload.goLive && !isPhpSite(site) ? ctx.payload.allowSearchEngines : null;
+  tellDomains(s.hooks, site, { live, domains: oldDomains }, { live: live || ctx.payload.goLive, domains: newList }, searchEngines);
   // The containers above were made while the row still had the old domains, so the default sender
   // they were given is the old one. Read for each message: a site that went live sends as its new
   // domain from here on.

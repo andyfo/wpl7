@@ -1,5 +1,6 @@
 // @docs automations/jobs
 import type { JobCategory, JobType } from './schemas.js';
+import { MARKETING_JOB_TYPE_INFO, marketingJobSummary } from './marketing/jobs.js';
 
 /**
  * What every job type is called and what it does, in words an operator reads.
@@ -64,12 +65,6 @@ export const JOB_TYPE_INFO = {
     label: 'Deploy app',
     description:
       "Puts a container app's new image in place: pulls it by digest or loads the upload, checks it, holds the app's routes, replaces the container and waits for its health check. When that fails, the old container comes back.",
-    category: 'sites',
-  },
-  'site.searchConsoleAdd': {
-    label: 'Add to Search Console',
-    description:
-      "Adds the site to Google Search Console and verifies it there, with a DNS record in Cloudflare or a file in the site's web root. Both stay, as Google checks them again. Then the site is linked to it.",
     category: 'sites',
   },
   'app.mountUpload': {
@@ -313,6 +308,8 @@ export const JOB_TYPE_INFO = {
       "Downloads WordPress or a plugin again from wordpress.org, at the version the site has, over files a malware scan found changed. Then scans the site again.",
     category: 'security',
   },
+  // The modules' own (src/modules).
+  ...MARKETING_JOB_TYPE_INFO,
 } as const satisfies Record<JobType, JobTypeInfo>;
 
 export const JOB_CATEGORY_LABELS: Record<JobCategory, string> = {
@@ -335,6 +332,17 @@ export function jobLabel(type: string): string {
 
 export function jobInfo(type: string): JobTypeInfo | null {
   return INFO[type] ?? null;
+}
+
+/** What a module's job is about (src/jobs/summaries.ts), from the module's own list: each says null for a type not its own. */
+const MODULE_JOB_SUMMARIES: ((type: string, payload: Record<string, unknown>) => string | null)[] = [marketingJobSummary];
+
+export function moduleJobSummary(type: string, payload: Record<string, unknown>): string | null {
+  for (const summary of MODULE_JOB_SUMMARIES) {
+    const text = summary(type, payload);
+    if (text) return text;
+  }
+  return null;
 }
 
 /** Job types whose label contains `q`, case-insensitively - what a search for "backup" means. */

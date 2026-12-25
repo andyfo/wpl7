@@ -20,11 +20,11 @@ for a reason; remove one once there is nothing left to watch.
 | [RDAP: registry endpoints and bootstrap](#rdap-registry-endpoints-and-bootstrap) | Medium | 2026-12-14 19:14 UTC | .co, .io, .me and .us still absent from IANA (bootstrap of 2026-12-02); all four supplement endpoints publish `expiration`; RFC 8056 and ICANN's profile unchanged |
 | [Reminders: PHP and OS support dates](#reminders-php-and-os-support-dates) | Medium | 2026-12-14 19:16 UTC | All dates match; PHP 8.6 is on php.net's table (security support to 2030-12-31) but not in `PHP_EOL`, adding it proposed; the interim Ubuntu 26.10 is not in the map |
 | [Reminders: Cloudflare token lifetime](#reminders-cloudflare-token-lifetime) | Medium | 2026-12-14 19:17 UTC | Contracts unchanged (schema of 2026-12-14); neither verify endpoint is documented to take `cfoat_` OAuth tokens, so one would get no date; account tokens (`cfat_`) need the account endpoint, as the panel assumes |
-| [Traefik: an idle visitor's rate limit refills](#traefik-an-idle-visitors-rate-limit-refills) | High | 2026-12-08 19:13 UTC | Open upstream; 3.7.21, 3.8.1 and 2.11.65 have no fix; #13958 and #14329 still wait for review on `v3.7`; #14328 now links #13705, a memory fix that leaves the race; worked around |
-| [AMWScan: the pinned image and its signatures](#amwscan-the-pinned-image-and-its-signatures) | High | 2026-12-08 19:13 UTC | 0.21.20 is still the latest, pinned; engine test not run at this check |
+| [Traefik: an idle visitor's rate limit refills](#traefik-an-idle-visitors-rate-limit-refills) | High | 2026-12-24 11:31 UTC | Open upstream; 3.7.23, 3.8.3 and 2.11.67 have no fix; #13958 and #14329 still wait for review on `v3.7`; two new comments on #13957 measure the same; three new advisories, all fixed in 3.7.23, reach nothing WPL7 uses; worked around |
+| [AMWScan: the pinned image and its signatures](#amwscan-the-pinned-image-and-its-signatures) | High | 2026-12-24 11:31 UTC | 0.21.20 is still the latest, pinned; engine test not run at this check |
 | [AMWScan: WPL7's tuning of it](#amwscan-wpl7s-tuning-of-it) | Medium | 2026-12-01 14:45 UTC | 0.21.20 is still the latest; both overrides apply, `@preg_replace` is still dropped, and the probe signature `b694cdd3` is dropped only on a complete `sleep(…);` call alone on an indented line; engine test passes |
-| [SFTPGo: our build and its overwrite patch](#sftpgo-our-build-and-its-overwrite-patch) | High | 2026-12-08 19:13 UTC | 2.8.0 (2026-12-08) fixes four medium advisories, none of which WPL7's settings expose (one judged from the code only), and carries upstream's overwrite fix, which still leaves out the old mode and untruncated uploads; the patch no longer applies and 2.8.0 needs Go 1.27; still on 2.7.6, move proposed |
-| [PHP security releases and the site image's floor](#php-security-releases-and-the-site-images-floor) | High | 2026-12-14 19:12 UTC | No release since 2026-11-19; 8.4.29, 8.5.14 and 8.6.1 still at RC1, due 2026-12-17. The bases, 0.5.0's and edge's (f246bf5) images carry the floors; a notice's "between 14:00 and 14:30 UTC" is still read as its date alone; the 30-minute refresh starts 3 to 18 hours apart, every run passing; 2026-12-14's weekly rebuild had not started |
+| [SFTPGo: our build and its overwrite patch](#sftpgo-our-build-and-its-overwrite-patch) | High | 2026-12-24 11:31 UTC | No release or advisory since 2.8.0 (2026-12-08); `main` has 50 unreleased commits, none changing how an upload replaces a file, three in files the patch touches; still on 2.7.6, move to 2.8.0 proposed |
+| [PHP security releases and the site image's floor](#php-security-releases-and-the-site-images-floor) | High | 2026-12-21 19:27 UTC | 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1 (2026-12-17) are security releases: 15 advisories, no critical one reaching the site image as set up. The bases, 0.6.0's and edge's (9eef084) images carry them, pushed by the refresh at 19:22 UTC that day; the floors are still the old releases, raising them proposed; the new notice's "between 14:00 and 14:30 UTC" is still read as its date alone; runs start 2.5 to 15.6 hours apart, every one passing |
 | [phpredis: the pinned 6.3.0](#phpredis-the-pinned-630) | Medium | 2026-12-01 14:58 UTC | 6.3.0 is the latest stable; 6.4.0 is at RC2, the first to build on PHP 8.6, which the panel does not offer yet |
 | [Redis in the site image](#redis-in-the-site-image) | Medium | 2026-12-01 14:58 UTC | Debian's 5:8.0.2-3+deb13u3, unchanged; three issues open on trixie. CVE-2026-82631 needs no module, but only the site's own PHP reaches it, which gains nothing; `LICENSE.txt` still offers AGPLv3 |
 | [The Redis Object Cache plugin: its constants and `wp redis`](#the-redis-object-cache-plugin-its-constants-and-wp-redis) | Medium | 2026-12-01 14:58 UTC | 3.0.2 is the latest; all seven constants and `status`, `enable`, `disable` are in its code; its new drop-in scans clean; engine test not run at this check |
@@ -41,20 +41,20 @@ for a reason; remove one once there is nothing left to watch.
 | [Docker: the build cache and image names, as the nightly clean-up reads them](#docker-the-build-cache-and-image-names-as-the-nightly-clean-up-reads-them) | Medium | 2026-11-28 18:22 UTC | Docker 29.10.1: both prune parameters trim, oldest first; `all` would still remove shared layers first; GC policy and image listing unchanged |
 | [Docker: a CPU cap stays on a running container](#docker-a-cpu-cap-stays-on-a-running-container) | Low | 2026-10-19 16:22 UTC | Open upstream; worked around by a new container |
 | [Docker: a signal counts as stopping a container by hand](#docker-a-signal-counts-as-stopping-a-container-by-hand) | Medium | 2026-12-01 08:48 UTC | Unchanged up to Docker 29.10.1: any signal still sets the flag. 29.10.1 fixes `docker-default` denying signals inside a container on Ubuntu hosts that stack its profile, which the reload from inside needs |
-| [Traefik: a router on web beside the HTTPS redirect](#traefik-a-router-on-web-beside-the-https-redirect) | High | 2026-12-08 19:13 UTC | 3.7.21 and 3.8.1 (2026-12-07) change nothing on redirections, router priorities or HTTP-01; on 3.7.21 the engine test passes (item 1, 7 of 7) |
-| [Docker: an image's labels on its container](#docker-an-images-labels-on-its-container) | High | 2026-12-08 19:13 UTC | No Engine release since 29.10.1; Traefik 3.7.21 changes nothing on labels, `exposedByDefault` or the default rule; items 3 and 7 pass on Docker 28.1.1 with 3.7.21 |
-| [Docker: the names in an image archive](#docker-the-names-in-an-image-archive) | Medium | 2026-11-14 20:51 UTC | Docker 28.1.1 and 27.5.1: the classic store reads `manifest.json`, containerd's `index.json`; renamed in both, only the panel's name lands |
-| [Docker: the registry's distribution answer and pulls with a login](#docker-the-registrys-distribution-answer-and-pulls-with-a-login) | Medium | 2026-11-14 20:51 UTC | Docker 28.1.1 and 27.5.1: a digest without a pull, with the login; platforms for a list only on containerd's store |
+| [Traefik: a router on web beside the HTTPS redirect](#traefik-a-router-on-web-beside-the-https-redirect) | High | 2026-12-24 11:31 UTC | 3.7.23, 3.8.3 and 2.11.67 (2026-12-17) change nothing on redirections, router priorities or HTTP-01; on 3.7.23, with lego v5.10.3, the engine test passes (item 1, 7 of 7) |
+| [Docker: an image's labels on its container](#docker-an-images-labels-on-its-container) | High | 2026-12-24 11:31 UTC | Docker 29.10.2 is still the newest; it and Traefik 3.7.23 change nothing on labels, `exposedByDefault` or the default rule; items 3 and 7 pass on Docker 28.1.1 with Traefik 3.7.23 |
+| [Docker: the names in an image archive](#docker-the-names-in-an-image-archive) | Medium | 2026-12-14 21:56 UTC | Nothing on loading or saving images up to Docker 29.10.2. Measured 2026-11-14 on 28.1.1 and 27.5.1: the classic store reads `manifest.json`, containerd's `index.json`; renamed in both, only the panel's name lands |
+| [Docker: the registry's distribution answer and pulls with a login](#docker-the-registrys-distribution-answer-and-pulls-with-a-login) | Medium | 2026-12-14 21:56 UTC | Up to Docker 29.10.2 the endpoint is unchanged; a pull's stream errors now carry an HTTP code, and a missing image is still 404. Measured 2026-11-14 on 28.1.1 and 27.5.1: a digest without a pull, with the login; platforms for a list only on containerd's store |
 | [Docker: unprivileged ports from 0](#docker-unprivileged-ports-from-0) | Low | 2026-11-14 20:51 UTC | Docker 28.1.1 sets `ip_unprivileged_port_start=0` in a container's namespace |
-| [Traefik's image: busybox wget, tar and unzip](#traefiks-image-busybox-wget-tar-and-unzip) | Medium | 2026-11-14 20:51 UTC | traefik:v3.7 (3.7.19): all three answer as the way in and the mount unpacker use them |
+| [Traefik's image: busybox wget, tar and unzip](#traefiks-image-busybox-wget-tar-and-unzip) | Medium | 2026-12-24 11:31 UTC | traefik:v3.7 (3.7.23) is on Alpine 3.25.1 and busybox 1.38.0; all three applets are there, and items 8 and 11 of the engine test pass on it, 9 of 9 |
 | [Docker: a container whose image a build deleted](#docker-a-container-whose-image-a-build-deleted) | Low | 2026-11-03 09:08 UTC | Docker 29.9.2: a build deletes the image on the containerd store, and keeps it on overlay2; the container still stops, renames and starts |
 | [boky/postfix: how the relay picks its hostname](#bokypostfix-how-the-relay-picks-its-hostname) | Medium | 2026-12-08 19:26 UTC | `latest` is still v5.2.1 (same digest); no release since; master's one later commit (#299) touches only the SASL build |
 | [wordpress.org's checksum lists](#wordpressorgs-checksum-lists) | Medium | 2026-12-03 16:53 UTC | Both answer as expected for WordPress 7.1.5 and Akismet 5.7.2; no panel's scans looked at in this check |
 | [Search engines' crawler host names](#search-engines-crawler-host-names) | Medium | 2026-12-03 16:53 UTC | All six as listed; Google's page changed one example (2026-11-23); 158 of the 384 geo-crawl addresses in Google's list have Google Cloud names |
 | [AI assistants' address lists](#ai-assistants-address-lists) | Medium | 2026-12-03 16:52 UTC | All 13 lists pass, 1,222 ranges merged. New: Anthropic's `Claude-Agent` publishes 10 addresses in a TOML file (`/.well-known/sail`) the panel does not read |
-| [Traefik: the Cloudflare token from a file](#traefik-the-cloudflare-token-from-a-file) | Medium | 2026-12-08 19:26 UTC | Traefik v3.7.21 (`traefik:v3.7`) imports lego v5.7.0 (#14343, from v3.7.20); `GetOrFile` and `NewDNSProvider` unchanged; Traefik keeps the client, in 3.8.1 too |
+| [Traefik: the Cloudflare token from a file](#traefik-the-cloudflare-token-from-a-file) | Medium | 2026-12-24 11:31 UTC | Traefik 3.7.23 imports lego v5.10.3; `GetOrFile` and `NewDNSProvider` unchanged; Traefik keeps the client, in 3.8.3 too |
 | [Cloudflare: API tokens as the panel takes them](#cloudflare-api-tokens-as-the-panel-takes-them) | Medium | 2026-12-08 19:26 UTC | Formats page unchanged since 2026-10-23; List Zones takes Zone Read, List DNS Records DNS Read or Write; `cfoat_` still not refused; token creation redesigned 2026-11-06, the panel's hint not compared with it |
-| [Google's Search Console and Site Verification APIs](#googles-search-console-and-site-verification-apis) | Medium | 2026-12-20 16:31 UTC | As built: `siteEntry` and `permissionLevel`; Search Analytics with `dataState=all`, 25,000 rows, 16 months, Pacific Time; the discovery document names `metadata.firstIncompleteDate`, the reference page `first_incomplete_date`, both read; platform properties (`sc-creator-profile:`) listed since 2026-12-09, skipped; `DNS_TXT` for `INET_DOMAIN`, `FILE` for `SITE` |
+| [Google's Search Console and Site Verification APIs](#googles-search-console-and-site-verification-apis) | Medium | 2026-12-20 16:31 UTC | As built: `siteEntry` and `permissionLevel`; Search Analytics with `dataState=all`, 25,000 rows, 16 months, Pacific Time; the discovery document names `metadata.firstIncompleteDate`, the reference page `first_incomplete_date`, both read; platform properties (`sc-creator-profile:`) listed since 2026-12-09, skipped; `DNS_TXT` for `INET_DOMAIN`, `FILE` for `SITE`. Added 2026-12-21: `scope=generativeAi` and the other search types; URL Inspection, 2,000 a day per property |
 | [Google sign-in: Personal mode, scopes and tokens](#google-sign-in-personal-mode-scopes-and-tokens) | Medium | 2026-12-20 13:47 UTC | Personal mode: creator only, no verification, no 7-day expiry, a one-time choice; the secret shown once; clients unused for 6 months deleted; `webmasters` and `siteverification.verify_only` not restricted |
 | [Cloudflare's and Jetpack's address lists](#cloudflares-and-jetpacks-address-lists) | Low | 2026-09-30 07:23 UTC | All three answer |
 | [Ubuntu's `nftables.service`](#ubuntus-nftablesservice) | Low | 2026-09-29 | Disabled by default on 26.04 |
@@ -64,7 +64,7 @@ for a reason; remove one once there is nothing left to watch.
 | [The DKIM signer's image: x86-64 only](#the-dkim-signers-image-x86-64-only) | Low | 2026-10-07 11:05 UTC | Every tag is amd64 only |
 | [setup-php: PHP 7.0 in CI](#setup-php-php-70-in-ci) | Low | 2026-10-07 15:07 UTC | `v2` is the newest major, 2.37.2 the latest release; 7.0 and 8.5 supported |
 | [The migration plugin's floor: WordPress 5.0 and PHP 7.0](#the-migration-plugins-floor-wordpress-50-and-php-70) | Medium | 2026-12-08 19:26 UTC | PHP 7.0 on 0.52% (with 7.1 0.83%), WordPress 5.0 and older 2.64%; the 7.0 leg passes on `ubuntu-26.04`; PHP 8.6.0 out since 2026-11-19, matrix still ends at 8.5, move proposed |
-| [The WordPress image's entrypoint, as an import and `wpl7-start` rely on it](#the-wordpress-images-entrypoint-as-an-import-and-wpl7-start-rely-on-it) | Medium | 2026-11-24 06:45 UTC | Acts on a `php-fpm` first argument; seeds only an empty folder; writes wp-config.php only when absent, from the site folder's `wp-config-docker.php` before its own |
+| [The WordPress image's entrypoint, as an import and `wpl7-start` rely on it](#the-wordpress-images-entrypoint-as-an-import-and-wpl7-start-rely-on-it) | Medium | 2026-12-24 11:31 UTC | Acts on a `php-fpm` first argument; seeds only an empty folder; writes wp-config.php only when absent, from the site folder's `wp-config-docker.php` before its own |
 | [WPL7 Connect's floor: WordPress 5.2 and PHP 7.0](#wpl7-connects-floor-wordpress-52-and-php-70) | Medium | 2026-12-08 19:26 UTC | PHP 7.0 on 0.52% (with 7.1 0.83%), WordPress before 5.2 2.95%; the 7.0 leg passes; PHP 8.6.0 out, matrix still ends at 8.5, move proposed; Docker test not run at this check |
 | [WordPress's upgrader, as WPL7 Connect drives it](#wordpresss-upgrader-as-wpl7-connect-drives-it) | Medium | 2026-12-08 19:26 UTC | 7.2.0 out 2026-12-08: since the last check only `update-core.php`'s file lists changed (r65543, r65716); the field guide has nothing on the upgraders; Docker test not run at this check |
 | [WordPress's shutdown, as WPL7 Connect answers an activation that ended PHP](#wordpresss-shutdown-as-wpl7-connect-answers-an-activation-that-ended-php) | Medium | 2026-12-20 07:50 UTC | WordPress 7.2.0 and trunk hold every line relied on; the one commit since (r66011) only adds a `require` to wp-settings.php; Docker test not run at this check |
@@ -78,13 +78,13 @@ for a reason; remove one once there is nothing left to watch.
 | [WP-CLI 2.12 in the plugins' Docker tests](#wp-cli-212-in-the-plugins-docker-tests) | Low | 2026-12-03 17:25 UTC | 2.12.0 is the last 2.x; WP-CLI 3 needs PHP 7.2.24, and the oldest cases run 7.1 |
 | [GNU tar: its words for a file that changes while it is read](#gnu-tar-its-words-for-a-file-that-changes-while-it-is-read) | Low | 2026-11-25 10:47 UTC | 1.35 on Ubuntu 24.04 and 26.04: exit 1 and three messages for a file changed, removed or shorter while read; exit 2 for one it cannot read |
 | [The MariaDB image's bash and client, as the database browser and imports rely on them](#the-mariadb-images-bash-and-client-as-the-database-browser-and-imports-rely-on-them) | Medium | 2026-12-20 07:50 UTC | `mariadb:11.4` is now 11.4.14 (rebuilt 2026-12-16) on Ubuntu 24.04.5: bash 5.2.21 opens `/dev/tcp`, client 15.2 still refuses the four commands; the engine test passes, 19 of 19, on arm64 |
-| [Adminer: the pinned build and its advisories](#adminer-the-pinned-build-and-its-advisories) | High | 2026-12-08 19:13 UTC | 6.3.2 (2026-12-04) is out, bug fixes only, no new advisory; still pinned at 6.3.1-wpl7.1, move proposed; hooks unchanged in its file; base still PHP 8.4.28 |
+| [Adminer: the pinned build and its advisories](#adminer-the-pinned-build-and-its-advisories) | High | 2026-12-24 11:31 UTC | Changed: 6.3.3 (2026-12-18) fixes a medium advisory the pinned 6.3.1 has too, which the front door keeps out; the move to 6.3.3 is proposed, with PHP 8.4.29 |
 | [wordpress.org's directory, as the panel's closed flag reads it](#wordpressorgs-directory-as-the-panels-closed-flag-reads-it) | Medium | 2026-12-20 07:49 UTC | The feed no longer calls the five bbPress plugins closed (`closed: 0`) and still misses `captcha`; the directory answers as `wporgListing` reads them |
 | [Google's crawler address lists](#googles-crawler-address-lists) | Medium | 2026-12-03 16:52 UTC | Both answer: 589 prefixes, none wider than a /27 or a /64; Google's page names no new list |
 | [ssh2: how a channel closes, as the panel's SSH channels rely on it](#ssh2-how-a-channel-closes-as-the-panels-ssh-channels-rely-on-it) | Low | 2026-11-15 10:57 UTC | 1.17.0 is the latest; channels half-open by default, `destroy()` never marks one destroyed, `'close'` waits for `'end'` or an unreadable stream |
 | [ssh2: ed25519 keys from its own generator](#ssh2-ed25519-keys-from-its-own-generator) | Low | 2026-11-24 14:29 UTC | Open upstream since 2024, fix #1515 waiting for review; 1.17.0 cuts 1 key in 256 short; the panel does not use it |
 | [Duplicator's package format, as New site reads it](#duplicators-package-format-as-new-site-reads-it) | Medium | 2026-11-25 10:03 UTC | Lite 5.2.0 is the latest; the plugin's own records as its installer leaves them, the same from 5.0.0 to 5.2.0 and in 1.5.17; on real WordPress, the first login after a 5.2.0 and a 1.5.11 package ends on Duplicator's own message |
-| [MariaDB: MySQL 8's collations](#mariadb-mysql-8s-collations) | Medium | 2026-11-24 08:46 UTC | 11.4.13 has MySQL 8.0's 44 `0900` collations, with the weights of the `uca1400` `nopad` ones they are mapped to; 11.4.4 has only the latter |
+| [MariaDB: MySQL 8's collations](#mariadb-mysql-8s-collations) | Medium | 2026-12-24 11:31 UTC | 11.4.14 knows the same 44 `0900` names as 11.4.13, each with the weights of the collation it is mapped to |
 | [WordPress's incompatible SQL modes, as a package's triggers run in them](#wordpresss-incompatible-sql-modes-as-a-packages-triggers-run-in-them) | Low | 2026-11-24 10:31 UTC | 7.1.5 takes out six modes; trunk adds `NO_BACKSLASH_ESCAPES`, which the panel takes out already |
 | [MariaDB's keywords and functions, as a trigger's words are read](#mariadbs-keywords-and-functions-as-a-triggers-words-are-read) | Low | 2026-11-24 11:54 UTC | 11.4.13: 699 keywords, 268 functions, as `panel/src/lib/mariadbWords.ts` has them; spatial functions are not among them |
 | [MCP: no way to hand a tool a file](#mcp-no-way-to-hand-a-tool-a-file) | Low | 2026-11-25 18:17 UTC | `io.modelcontextprotocol/files` is a draft extension, last changed 2026-11-09, with no reference implementation and no app known to support it |
@@ -92,26 +92,38 @@ for a reason; remove one once there is nothing left to watch.
 | [rclone: its words for a failed connection, as the connection test reads them](#rclone-its-words-for-a-failed-connection-as-the-connection-test-reads-them) | Low | 2026-12-01 08:48 UTC | rclone 1.71.2: every message the test explains is worded as expected; `lsd` exits 3 for a missing directory or bucket; the engine test passes |
 | [Vitest: a stopped run and the global setup's teardown](#vitest-a-stopped-run-and-the-global-setups-teardown) | Low | 2026-11-26 13:47 UTC | 5.0.3 and 5.1.2, the latest: Ctrl-C and SIGTERM end `vitest run` with `process.exit()`, which skips the teardown; the `exit` hook deletes the run's temp folder |
 | [rclone: which destinations keep checksums, as a backup leaving the server relies on it](#rclone-which-destinations-keep-checksums-as-a-backup-leaving-the-server-relies-on-it) | Medium | 2026-11-29 20:16 UTC | rclone 1.76.0's docs: FTP keeps none; WebDAV keeps SHA1 and MD5 for Fastmail, ownCloud and Nextcloud only. In 1.71.0 and 1.76.0, `check` sums up "%d hashes could not be checked" and exits 0 for them |
-| [rclone: what install.sh --restore reads from it](#rclone-what-installsh---restore-reads-from-it) | Medium | 2026-11-21 10:15 UTC | `rclone/rclone:1.71` (v1.71.2): `lsf -R --files-only` lists the snapshots, exit 3 is a missing folder, crypt reads back with the pair; the engine test passes |
-| [Docker Compose: a quoted value in deploy/.env](#docker-compose-a-quoted-value-in-deployenv) | Medium | 2026-11-21 20:15 UTC | Compose v5.8.0, the newest, and v2.35.1: all 30 test values reach a container as `wpl7_env_set` was given them; the engine test passes |
+| [rclone: what install.sh --restore reads from it](#rclone-what-installsh---restore-reads-from-it) | Medium | 2026-12-21 19:28 UTC | `rclone/rclone:1.71` is still v1.71.2; up to v1.76.1 nothing changes what `lsf` prints for the snapshots, or exit 3; 63 advisories fixed since (1.73.5 to 1.76.1), with no 1.71 release; the 5 critical are in `rcd` and `serve`, which WPL7 never runs; the rest not weighed; engine test not run at this check (Docker not running) |
+| [Docker Compose: a quoted value in deploy/.env](#docker-compose-a-quoted-value-in-deployenv) | Medium | 2026-12-21 19:28 UTC | v5.8.1 (2026-11-27), the only release since v5.8.0, has nothing on `.env`, dotenv or interpolation; compose-go is still v2.17.0; engine test not run at this check (Docker not running) |
+| [IndexNow: the endpoint, the key file and the engines that take part](#indexnow-the-endpoint-the-key-file-and-the-engines-that-take-part) | Medium | 2026-12-21 | As built: one POST to `api.indexnow.org`, 10,000 URLs at most, `<key>.txt` at the host's root; Bing, Yandex, Seznam, Naver, Yep, the Internet Archive and Amazon take part |
+| [Bing Webmaster Tools' JSON API](#bing-webmaster-tools-json-api) | Medium | 2026-12-21 | As built: one API key per Bing user; JSON stays after SOAP and POX ended 2026-08-31; SubmitUrlBatch 500 at most and the daily quota; no API for Bing's AI Performance report yet |
+| [Google's WebSub hub](#googles-websub-hub) | Low | 2026-12-21 | As built: `hub.mode=publish` with `hub.url` repeated, 204 when taken; the hub knows only a feed that names it |
+| [The AI answer APIs: models, web search and prices](#the-ai-answer-apis-models-web-search-and-prices) | Medium | 2026-12-21 | As built: OpenAI `gpt-6-luna` (Responses, web search), Anthropic `claude-haiku-5-5` (Messages, `anthropic-version: 2026-10-21`, web search tool), Perplexity `perplexity/sonar` (Agent API) |
+| [Chrome UX Report and PageSpeed Insights](#chrome-ux-report-and-pagespeed-insights) | Low | 2026-12-21 | As built: CrUX 150 queries a minute, 40 weeks of history; PSI v5 with the experimental `AGENTIC_BROWSING` category, quota 0 without a key; PSI plans to drop field data |
+| [Google Web Risk: free tier and billing](#google-web-risk-free-tier-and-billing) | Medium | 2026-12-21 | As built: `uris.search` free up to 100,000 calls a month, then $0.50 per 1,000; `computeDiff` would make every search $50 per 1,000, never called; billing must be on |
+| [Google Search's status feed](#google-searchs-status-feed) | Low | 2026-12-21 | As built: `incidents.json`, newest first; Ranking's `service_key` `rGHU1u87FJnkP6W2GwMi`; updates can be announced ahead of their rollout |
+| [Crawlers' robots.txt tokens and the AI training token](#crawlers-robotstxt-tokens-and-the-ai-training-token) | Medium | 2026-12-21 | As built: 24 tokens in `CRAWLERS`; `__usage_ai-training` honoured by Anthropic now, Bing from 2027-02-01, Google in 2027 as announced; Applebot follows Googlebot's group |
+| [WordPress: Discourage search engines, robots.txt and the sitemap](#wordpress-discourage-search-engines-robotstxt-and-the-sitemap) | Low | 2026-12-24 11:31 UTC | As built: since 5.3 `blog_public = 0` adds a noindex meta tag and leaves robots.txt alone; only `1` is open, Restricted Site Access stores `2`; `robots_txt` filter; `/wp-sitemap.xml` since 5.5 |
+| [Search engines' and AI assistants' referrers, as Visitors counts sources](#search-engines-and-ai-assistants-referrers-as-visitors-counts-sources) | Low | 2026-12-21 | As built: hosts listed in `shared/referrerSources.ts`; AI hosts checked before search ones |
 
 ## Traefik: an idle visitor's rate limit refills
 
 - **Priority:** High
-- **Last checked:** 2026-12-08 19:13 UTC. v3.7.21, v3.8.1 and v2.11.65 came out on 2026-12-07;
-  `traefik:v3.7` is 3.7.21. None of their notes mention rate limits, and nothing under
+- **Last checked:** 2026-12-24 11:31 UTC. v3.7.23, v3.8.3 and v2.11.67 came out on 2026-12-17;
+  `traefik:v3.7` is 3.7.23. None of their notes mention rate limits, and nothing under
   `pkg/middlewares/ratelimiter` has changed on any branch since 2026-09-24.
-  [traefik#13957](https://github.com/traefik/traefik/issues/13957) is still open, with nothing from
-  the Traefik team since 2026-09-28; its fix
-  [traefik#13958](https://github.com/traefik/traefik/pull/13958) and the fix for
-  [traefik#14328](https://github.com/traefik/traefik/issues/14328),
-  [traefik#14329](https://github.com/traefik/traefik/pull/14329), still wait for review on `v3.7`.
-  New: on 2026-12-03 a maintainer linked
-  [traefik#13705](https://github.com/traefik/traefik/pull/13705) to #14328. It fixes the limiter's
-  memory (#13704), not the race or the expiry time, and it is now #14328's only closing reference:
-  merged, it would close #14328 with the race unfixed. 3.7's active support ended on 2026-11-23
-  (traefik#14370); security support has no end date. No Traefik advisory since the three of
-  2026-11-24.
+  [traefik#13957](https://github.com/traefik/traefik/issues/13957) got two comments on 2026-12-19
+  from another reader, who measured it on `master`: after 3 idle seconds, a visitor limited to 30 a
+  minute gets a whole burst of 30 again. Traefik has not answered them.
+  [traefik#14328](https://github.com/traefik/traefik/issues/14328) and the fixes
+  [traefik#13958](https://github.com/traefik/traefik/pull/13958) and
+  [traefik#14329](https://github.com/traefik/traefik/pull/14329) have had no activity since the last
+  check: both fixes still wait for review on `v3.7`.
+  [traefik#13705](https://github.com/traefik/traefik/pull/13705), a memory fix that leaves the race,
+  is still unmerged. 3.7's active support ended on 2026-11-23 (traefik#14370); security support has
+  no end date. Three high advisories came out on 2026-12-18, all patched in 3.7.23 and 3.8.3:
+  GHSA-jh7r-pf92-7jp8 (the Compress middleware's memory), GHSA-7vpc-68c2-vjw4 (TCP routers that end
+  TLS, patched in 2.11.67 too) and GHSA-h7j7-gm2j-mq6j (the Kubernetes Ingress NGINX provider). WPL7
+  has no Compress middleware and no TCP routers, and runs the Docker and file providers only.
 - **The problem:** Traefik drops a visitor's rate-limit bucket after `1 + 1/rate` seconds without
   a request - 2 seconds for limits of one a second or more, 4 for 20 a minute - and starts the
   next request on a full burst. With logins at 20 a minute in bursts of 30, a guesser who paused
@@ -138,10 +150,10 @@ for a reason; remove one once there is nothing left to watch.
 ## AMWScan: the pinned image and its signatures
 
 - **Priority:** High
-- **Last checked:** 2026-12-08 19:13 UTC. 0.21.20 is still the latest release, and pinned:
-  Docker Hub's `latest`, `0.21` and `0.21.20` are the pinned digest. Upstream has merged only #196
-  since, unreleased, which changes the WordPress checksum check that `--disable-checksum` leaves
-  out. Engine test not run at this check.
+- **Last checked:** 2026-12-24 11:31 UTC. 0.21.20 (2026-11-15) is still the latest release, and
+  pinned: Docker Hub's `latest`, `0.21` and `0.21.20` are still the pinned digest. Upstream's last
+  commit is still #196 (2026-12-04), unreleased, which changes the WordPress checksum check that
+  `--disable-checksum` leaves out. Engine test not run at this check.
 - **Pinned at 0.21.20** on 2026-11-24, released 2026-11-15. Its image,
   `sha256:430618977f11050678535ea591417e157d2c9f70b2fe42f9370ac09afdcd5b22` (amd64 and arm64),
   bundles the same definitions as 0.21.12, 2026.09.08.1. 0.21.12 crashed on an
@@ -213,24 +225,34 @@ for a reason; remove one once there is nothing left to watch.
 ## SFTPGo: our build and its overwrite patch
 
 - **Priority:** High
-- **Last checked:** 2026-12-08 19:13 UTC. **v2.8.0 came out on 2026-12-08**, a security release:
-  four medium advisories, all for 2.7.6 and earlier, fixed only in 2.8.0 (the `2.7.x` branch has
-  not moved since 2026-09-26). By how WPL7 configures the gateway, none reaches it in practice:
+- **Last checked:** 2026-12-24 11:31 UTC. No release or advisory since v2.8.0 (2026-12-08), and the
+  `2.7.x` branch has not moved since 2026-09-26. `main` has 50 commits after v2.8.0, none released.
+  None of them changes how an upload replaces an existing file. Three change files the patch
+  touches, so a rebase onto the next release has to settle those:
+  [19889a91d4](https://github.com/drakkan/sftpgo/commit/19889a91d4) (2026-12-11, control characters
+  refused in new file names) a line in each of `ftpd/handler.go`, `sftpd/handler.go` and
+  `sftpd/scp.go`, [a16096d357](https://github.com/drakkan/sftpgo/commit/a16096d357) (2026-12-15, the
+  listing limit for wildcard listings) `ftpd/handler.go`, and
+  [93965494cc](https://github.com/drakkan/sftpgo/commit/93965494cc) (2026-12-22, an upload fails
+  when closing its file fails) a test file. Still on 2.7.6: the move to 2.8.0 stays proposed, not
+  done. At the check of 2026-12-08 19:13 UTC: **v2.8.0 came out on 2026-12-08**, a security release:
+  four medium advisories, all for 2.7.6 and earlier, fixed only in 2.8.0 (the `2.7.x` branch has not
+  moved since 2026-09-26). By how WPL7 configures the gateway, none reaches it in practice:
   GHSA-c7j5-h2cq-669m (cross-account renames) needs virtual folders, which its logins have none of;
-  GHSA-45rg-f8hj-c522 (a link that gets around per-path permissions) finds none to get around:
-  every login has full access to `/`, and its file server holds that one site's files
-  (`ftpConfig.ts`). `symlink_mode: 0` only stops links being made through SFTPGo; links the site's
-  own PHP plants are still followed, by 2.8.0 too. GHSA-wf98-wwjr-v6ff is Windows and macOS storage
-  only; GHSA-584q-9x7r-xpwp (an SSH connection
-  with no session outlives a revocation) would, but every login change rotates the site's key and
-  makes its file server again, so a late session is refused - read from `ftp.ts`, not tested.
-  2.8.0 carries upstream's overwrite fix (ff463115), which still leaves out the old file's mode and
-  an upload without truncation (a resume, `APPE`, OpenSSH's SFTP `scp`); our patch no longer
-  applies to it (`ftpd/handler.go`, `sftpd/handler.go`, `sftpd/scp.go`, `sftpd/sftpd_test.go`).
-  2.8.0 needs Go 1.27 (the image builds on `golang:1.26-trixie`; `golang:1.27-trixie` exists), and
-  changes three settings WPL7 sets: `idle_timeout` must be above 0 (15), `max_per_host_connections`
-  now counts SSH channels (20), symlinks can no longer be made (already off). Its dump format is
-  still 17, as the panel's `DUMP_VERSION`. Still on 2.7.6: the move is proposed, not done.
+  GHSA-45rg-f8hj-c522 (a link that gets around per-path permissions) finds none to get around: every
+  login has full access to `/`, and its file server holds that one site's files (`ftpConfig.ts`).
+  `symlink_mode: 0` only stops links being made through SFTPGo; links the site's own PHP plants are
+  still followed, by 2.8.0 too. GHSA-wf98-wwjr-v6ff is Windows and macOS storage only;
+  GHSA-584q-9x7r-xpwp (an SSH connection with no session outlives a revocation) would, but every
+  login change rotates the site's key and makes its file server again, so a late session is
+  refused - read from `ftp.ts`, not tested. 2.8.0 carries upstream's overwrite fix (ff463115), which
+  still leaves out the old file's mode and an upload without truncation (a resume, `APPE`, OpenSSH's
+  SFTP `scp`); our patch no longer applies to it (`ftpd/handler.go`, `sftpd/handler.go`,
+  `sftpd/scp.go`, `sftpd/sftpd_test.go`). 2.8.0 needs Go 1.27 (the image builds on
+  `golang:1.26-trixie`; `golang:1.27-trixie` exists), and changes three settings WPL7 sets:
+  `idle_timeout` must be above 0 (15), `max_per_host_connections` now counts SSH channels (20),
+  symlinks can no longer be made (already off). Its dump format is still 17, as the panel's
+  `DUMP_VERSION`.
 - **The problem:** SFTPGo is on the internet (FTP and SFTP). Upstream's `upload_mode: 1` renames
   an existing file to a temporary name before an overwrite, so the file is missing for the whole
   transfer - WordPress without its `wp-config.php` shows the installer - and is deleted if the
@@ -253,19 +275,27 @@ for a reason; remove one once there is nothing left to watch.
 ## PHP security releases and the site image's floor
 
 - **Priority:** High
-- **Last checked:** 2026-12-14 19:12 UTC. No PHP release and no php-src advisory since the last
-  check: 8.5.13, 8.4.28, 8.3.37 and 8.2.36 are still the newest, with 8.6.0. php.net's only news is
-  a conference (2026-12-08). The candidates are still 8.4.29RC1, 8.5.14RC1 and 8.6.1RC1
-  (2026-12-03), which the panel expects as releases on 2026-12-17; Docker's `-rc` tags have them.
-  Docker's bases, 0.5.0's `php<X.Y>-0.5.0`, and edge's `php<X.Y>-sha-f246bf5` and `php<X.Y>-edge`
-  all carry the floors, and the Dockerfile's floors match. The panel's parsers take every live
-  answer. The newest notice is still 2026-11-18's: its "between 14:00 and 14:30 UTC" is read as the
-  date alone, and the fixture has "at 14:00 UTC". `site-images-refresh.yml` is on, and its 15
-  scheduled runs since the last check passed. GitHub started them 3 to 18 hours apart (up to 27
-  before), the last at 13:54 UTC, so a release can reach the published images a day late. The
-  Monday rebuild of 2026-12-07 started 10.5 hours late, at 13:53 UTC, and pushed the four 0.5.0
-  images for Debian's nginx 1.26.3-3+deb13u12; edge's had not changed. 2026-12-14's had not started
-  at this check, 16 hours late. Run the workflow by hand at the next security release.
+- **Last checked:** 2026-12-21 19:27 UTC. **PHP 8.2.37, 8.3.38, 8.4.29, 8.5.14 and 8.6.1 came out
+  on 2026-12-17**, security releases, as php.net's notice of 2026-12-16 said. php-src published 15
+  advisories that day, each fixed in all five: five critical, three high, seven medium. The
+  critical ones need PHP inside Apache (two of them; the site image's Apache hands PHP to PHP-FPM),
+  the JIT (neither the image nor the panel turns it on), a legacy multibyte locale (GBK, Big5,
+  Shift_JIS) for PHP or `/bin/sh` (the image sets none), or a site that talks to MySQL in
+  `gb18030`. No mitigation is worth putting in the image. The one that would apply,
+  `post_max_size` well below `memory_limit` against GHSA-626f-5vcj-8h2p (high: an aborted request's
+  uploads stay in the temporary folder), would cap the max upload size; a new site's 65M against
+  256M is about the quarter it was shown with, and the releases fix it. Docker's bases, 0.6.0's
+  `php<X.Y>-0.6.0`, and edge's (9eef084) `php<X.Y>-sha-9eef084` and `php<X.Y>-edge` all carry the
+  releases. The panel's parsers take every live answer, and php.net lists no candidate. The
+  Dockerfile's floors are still 8.2.36, 8.3.37, 8.4.28 and 8.5.13: raising them is proposed, not
+  done. The scheduled run at 14:35 UTC still saw the old bases. The next, at 19:18, rebuilt all
+  eight images and pushed them by 19:22, under five and a half hours after the release; no run was
+  started by hand. `site-images-refresh.yml` is on, and its 29 scheduled runs since the last check
+  passed. GitHub started them 2.5 to 15.6 hours apart, the last at 13:28 UTC. Both Monday rebuilds
+  ran late. 2026-12-14's, at 19:44 UTC, pushed 0.5.0's images for Debian's apache2 2.4.72-1~deb13u1
+  and three libraries; 2026-12-21's, at 10:56 UTC, pushed 0.6.0's for `passwd` and `login.defs`
+  1:4.17.5-0+deb13u1. Edge's had not changed. The newest notice, 2026-12-16's, again says "between
+  14:00 and 14:30 UTC", still read as its date alone. No install's sites looked at in this check.
 - **The problem:** a site's PHP is whatever its server's `wpl7-wordpress:php<X.Y>` image has, and
   that image is built on `wordpress:php<X.Y>-fpm`. Docker rebuilds that base a few hours after
   each PHP release: on 2026-10-21 the `php` images had the release after about two hours and the
@@ -713,17 +743,18 @@ for a reason; remove one once there is nothing left to watch.
 ## Traefik: a router on web beside the HTTPS redirect
 
 - **Priority:** High
-- **Last checked:** 2026-12-08 19:13 UTC. v3.7.21 and v3.8.1 (2026-12-07) say nothing about entry
-  point redirections, router priorities or the HTTP challenge; `traefik:v3.7` is 3.7.21. 3.7.21's
-  #14421 only touches routers that take TLS settings from their entry point, which WPL7 does not
-  set, and its CA file, curve and WASM changes are settings WPL7 does not use; 3.8.1's lego v5.8.2
-  was checked last time. Nothing has changed on `v3.7` since 2026-11-17 in the redirect provider,
-  ACME, the entry point options, the HTTP muxer or router building. The engine test, run as the
-  image moved: item 1 passes, 7 of 7, on Traefik 3.7.21 with Docker 28.1.1. With the flag, the
-  app's plain-http route answers and every other request on port 80 still redirects (308 for
-  non-GET), the ACME router stays on top, and Pebble issues over HTTP-01; without it, the redirect
-  wins. 3.7 lost active support on 2026-11-23, so a move to `traefik:v3.8` runs this test on 3.8
-  first.
+- **Last checked:** 2026-12-24 11:31 UTC. v3.7.23, v3.8.3 and v2.11.67 (2026-12-17) change nothing
+  on redirections, router priorities or HTTP-01. 3.7.23 and 3.8.3 move lego to v5.10.3
+  (traefik#14537), whose HTTP-01 server differs from v5.7.0's only in comments; Traefik answers the
+  challenge with its own handler, unchanged since 3.7.21. Since 2026-12-10 no commit touches
+  `pkg/middlewares/redirect` or the entry point options, `pkg/muxer` changes only an error text on
+  `v3.8`, and `pkg/provider/acme` only gains ML-DSA key types on `master`. The engine test, on
+  Traefik 3.7.23 with Docker 28.1.1: item 1 passes, 7 of 7, and Pebble issues over HTTP-01. 3.7.22
+  logs a warning, on every configuration update, for each TLS option and servers transport that
+  allows a key exchange that is not post-quantum, the `default` options and `default@internal`
+  transport included; the panel's reading of the log (`noteTraefikLog`) keeps only error lines that
+  name its own routers, so they reach no one. 3.7 lost active support on 2026-11-23, so a move to
+  `traefik:v3.8` runs this test on 3.8 first.
 - **The problem:** a container app may answer plain http (a payment provider's webhook, an old client).
   Traefik's entry point redirect is a router of its own; its default priority is the highest there is,
   so a router on `web` never answers. Set to 1, any router there wins over it.
@@ -742,13 +773,13 @@ for a reason; remove one once there is nothing left to watch.
 ## Docker: an image's labels on its container
 
 - **Priority:** High
-- **Last checked:** 2026-12-08 19:13 UTC. No Docker Engine release since 29.10.1 (2026-11-24) and
-  no moby advisory since that day; none of the 33 pull requests merged on moby since 2026-12-01 is
-  about labels. Traefik 3.7.21 (2026-12-07) leaves the Docker provider as it was on 2026-11-17:
-  `exposedByDefault` still defaults to true, and the default rule is still
-  `` Host(`{{ normalize .Name }}`) ``. The engine test, run as Traefik moved: items 3 and 7 pass, 8
-  of 8, on Docker 28.1.1 with Traefik 3.7.21 - an image's labels still land on a container made
-  without labels, and the panel's `traefik.enable=false` still wins.
+- **Last checked:** 2026-12-24 11:31 UTC. Docker Engine 29.10.2 (2026-12-10) is still the newest. It
+  has no line about labels. No moby advisory since 2026-11-24, and no pull request merged on moby
+  since 2026-12-16 names labels in its title. Traefik 3.7.23 leaves the Docker provider as it was:
+  no commit under `pkg/provider/docker` or `pkg/config/label`, only docker/cli moved to 29.10.2
+  (traefik#14514). The engine test, on Docker 28.1.1 with Traefik 3.7.23: items 3 and 7 pass (8 of
+  8): an image's labels still land on a container made without labels, and the panel's
+  `traefik.enable=false` still wins.
 - **The problem:** a container app's image is the user's, built elsewhere. Its labels would claim
   domains in Traefik and pass for a site's container in the panel's sweeps.
 - **What we do about it:** an image with a `traefik.*` or `wpl7.*` label is refused after its pull or
@@ -767,12 +798,16 @@ for a reason; remove one once there is nothing left to watch.
 ## Docker: the names in an image archive
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-14 20:51 UTC. `docker save` writes `manifest.json` (`RepoTags`), `index.json`
-  (`io.containerd.image.name`) and, on the classic store, `repositories`. A load of an archive that
-  carries a name the server has gives the name away. When the places disagree, the classic store goes
-  by `manifest.json` and containerd's by `index.json`. Renamed in all three places, only the new name
-  lands. The classic store refuses an archive whose entries carry extended attributes. Measured on
-  Docker 28.1.1 (containerd) and 27.5.1 (both stores).
+- **Last checked:** 2026-12-14 21:56 UTC. Docker Engine 29.10.2 (2026-12-10) is the newest, after
+  29.10.0 (2026-11-16) and 29.10.1 (2026-11-24). None of their notes mentions `docker load`, `docker
+  save`, the archive's files or `io.containerd.image.name`; API 1.57 only reorders `/images/load`'s
+  parameters. Not measured at this check: no Docker on the machine. Measured on 2026-11-14 20:51
+  UTC: `docker save` writes `manifest.json` (`RepoTags`), `index.json` (`io.containerd.image.name`)
+  and, on the classic store, `repositories`. A load of an archive that carries a name the server has
+  gives the name away. When the places disagree, the classic store goes by `manifest.json` and
+  containerd's by `index.json`. Renamed in all three places, only the new name lands. The classic
+  store refuses an archive whose entries carry extended attributes. Measured on Docker 28.1.1
+  (containerd) and 27.5.1 (both stores).
 - **The problem:** an uploaded archive could plant a name the server uses: a site image, or a name it
   takes later.
 - **What we do about it:** `panel/src/services/imageArchive.ts` reads every entry, refuses more than one
@@ -786,12 +821,16 @@ for a reason; remove one once there is nothing left to watch.
 ## Docker: the registry's distribution answer and pulls with a login
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-14 20:51 UTC. With a login (`registry:2`, bcrypt), the Engine API's
-  distribution endpoint gives a tag's digest without a pull, locally and over the SSH agent, on both
-  stores. A pull by digest leaves a local tag where it was. Before a pull, the answer lists a list's
-  platforms (with `unknown/unknown` attestation entries); for a single image it gives the platform on
-  the classic store and nothing on containerd's. A list without the server's platform fails the pull.
-  Docker 28.1.1 and 27.5.1.
+- **Last checked:** 2026-12-14 21:56 UTC. Up to Docker 29.10.2 (2026-12-10),
+  `/distribution/{name}/json` and its schemas are the same in API 1.57 as in 1.56. 29.10.0 adds an
+  HTTP code to the errors a pull's stream carries (moby#54133: an answer of 200, then `errorDetail`
+  with `code`, such as 429 from the containerd store), and maps 412 and 429; a missing image still
+  maps to 404. Not measured at this check: no Docker on the machine. Measured on 2026-11-14 20:51
+  UTC: with a login (`registry:2`, bcrypt), the Engine API's distribution endpoint gives a tag's
+  digest without a pull, locally and over the SSH agent, on both stores. A pull by digest leaves a
+  local tag where it was. Before a pull, the answer lists a list's platforms (with `unknown/unknown`
+  attestation entries); for a single image it gives the platform on the classic store and nothing on
+  containerd's. A list without the server's platform fails the pull. Docker 28.1.1 and 27.5.1.
 - **The problem:** app-updates asks the registry every interval instead of pulling, and the platform
   check rests on what the answer says. The PHP releases schedule asks it too, and tells a tag the
   registry does not have (a branch its release does not publish) from a registry it cannot reach or
@@ -826,9 +865,15 @@ for a reason; remove one once there is nothing left to watch.
 ## Traefik's image: busybox wget, tar and unzip
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-14 20:51 UTC. In `traefik:v3.7` (3.7.19), busybox `wget -S` prints each
-  answer's status line, a stopped app fails in about 200 ms ("bad address"), and `tar -xzf`, `tar -tzf`,
-  `unzip -l` and `unzip -q -o` work as a uid with no capability, no network and a read-only root.
+- **Last checked:** 2026-12-24 11:31 UTC. `traefik:v3.7` is 3.7.23 (2026-12-17), on Alpine 3.25.1
+  with busybox 1.38.0 (3.7.19 had Alpine 3.24.4 and busybox 1.37.0): `wget`, `tar` and `unzip` are
+  still its applets. BusyBox 1.38's tar strips unsafe parts of a hard link's target, and Alpine
+  turns its path traversal protection on for cpio, ar and rpm too. That only makes the unpacker
+  stricter: it refuses a `..` name before it unpacks, and has only the archive and a fresh folder
+  mounted. Items 8 and 11 of the engine test pass on 3.7.23, 9 of 9: busybox `wget` reaches an app
+  from inside Traefik and from a short-lived container of its image with no capability and a
+  read-only root, a stopped container is a quick failure, not a hang, and busybox `tar` and `unzip`
+  list and unpack an archive and refuse one with a link in it.
 - **The problem:** the way in to a container app (its health check and uptime check) and the mount
   unpacker run in a short-lived container of the image the server's Traefik runs, because every server
   has it.
@@ -988,14 +1033,13 @@ for a reason; remove one once there is nothing left to watch.
 ## Traefik: the Cloudflare token from a file
 
 - **Priority:** Medium
-- **Last checked:** 2026-12-08 19:26 UTC. `traefik:v3.7` now pulls v3.7.21 (2026-12-07), which
-  imports lego v5.7.0 (#14343, from v3.7.20); v3.8.1 has lego v5.8.2. `platform/env/env.go` is the
-  same file in v5.6.0, v5.7.0 and v5.8.2: `GetOrFile` returns `CF_DNS_API_TOKEN` when it has a value
-  and only otherwise reads the file `CF_DNS_API_TOKEN_FILE` names, trailing newline trimmed. The
-  Cloudflare provider's `NewDNSProvider` is unchanged; lego #3344 only makes a TTL below the
-  minimum warn and use the minimum. Traefik's `pkg/provider/acme/provider.go` is the same from
-  v3.7.17 to v3.7.21, and in v3.8.1 `getClient` still keeps `p.client` and is called only to get or
-  renew a certificate.
+- **Last checked:** 2026-12-24 11:31 UTC. Traefik v3.7.23 and v3.8.3 (2026-12-17) import lego
+  v5.10.3; v3.7.21 had v5.7.0. `platform/env/env.go` is the same file in v5.6.0, v5.7.0, v5.8.2 and
+  v5.10.3: `GetOrFile` returns `CF_DNS_API_TOKEN` when it has a value and only otherwise reads the
+  file `CF_DNS_API_TOKEN_FILE` names, trailing newline trimmed. The Cloudflare provider's file, with
+  `NewDNSProvider`, is the same in v5.7.0 and v5.10.3. Traefik's `pkg/provider/acme/provider.go` is
+  the same from v3.7.17 to v3.7.23, and in v3.8.1 and v3.8.3 `getClient` still keeps `p.client` and
+  is called only to get or renew a certificate.
 - **The problem:** Settings → DNS keeps the Cloudflare token in the panel, and every server's
   Traefik reads it from `${SRV_ROOT}/traefik/dns/cloudflare-api-token` through
   `CF_DNS_API_TOKEN_FILE` (`deploy/docker-compose.yml`). Two upstream behaviours carry that. The
@@ -1062,23 +1106,33 @@ for a reason; remove one once there is nothing left to watch.
     `google-site-verification: <token>`. `insert` needs the token in place first.
   - [Limits](https://developers.google.com/webmaster-tools/limits): 1,200 Search Analytics queries
     a minute per site and per user.
-- **What we rely on:** `panel/src/services/searchConsole.ts` fetches a linked site's days with
+  - Added 2026-12-21, for the Marketing module's Google view: Search Analytics takes
+    `scope: 'generativeAi'` for AI Overviews and AI Mode, with data from 2026-05-18, and `type`
+    `image`, `video`, `news`, `discover` and `googleNews`.
+    [URL Inspection](https://developers.google.com/webmaster-tools/v1/urlInspection.index/inspect)
+    inspects only the indexed version of a page. Its `verdict` is `PASS`, `NEUTRAL`, `FAIL` or
+    `PARTIAL`, and `coverageState` is free text. Limits: 2,000 inspections a day and 600 a minute
+    per property.
+- **What we rely on:** `panel/src/modules/marketing/google/searchConsole.ts` fetches a linked site's days with
   `dimensions: ['date']` and `dataState: 'all'`, and reads the first incomplete day in either
   spelling. It fetches again from 3 days before that day or the last fetch's day, whichever is
   earlier, and keeps the days before that whatever Google answers later. It replaces no stored day
   older than 15 months, which Google may no longer have. Top searches and pages come live, 10 rows each.
   `propertyKind` and `matchRank` read `sc-domain:` and URL-prefix names, and skip any other kind.
   Add asks `getToken`, places the record or file, calls `insert` again while Google answers 400,
-  then `sites.add`. `test/googleFake.ts` answers as Google does, and every test runs against it.
+  then `sites.add`. The same daily fetch asks for each search type and the AI scope apart.
+  `google/inspect.ts` inspects up to the `inspectPerDay` setting a day, 200 by default and 2,000 at
+  most, and stops for the day on a quota answer. `test/googleFake.ts` answers as Google does, and
+  every test runs against it.
 - **The problem:** a renamed field or a changed default shows as a site's "The last fetch failed"
   note, or as numbers that stop at a date. If `dataState=all` stopped returning the
   first incomplete day in either spelling, provisional days would no longer be fetched again. A new kind of website
   property would not be offered for linking.
 - **Check:** the [Search Central blog](https://developers.google.com/search/blog) since the last
   check, for the Search Console API, and the reference pages above. With a connected account, a
-  linked site's Search Console tab shows whether a real fetch works.
-- **When it changes:** change `searchConsole.ts` and `test/googleFake.ts` together, then
-  `docs/site/src/content/docs/integrations/search-console.mdx`.
+  linked site's **Marketing → Google** view shows whether a real fetch works.
+- **When it changes:** change `searchConsole.ts`, `inspection.ts` and `test/googleFake.ts` together,
+  then `docs/site/src/content/docs/integrations/search-console.mdx` and `marketing/google.mdx`.
 
 ## Google sign-in: Personal mode, scopes and tokens
 
@@ -1098,8 +1152,9 @@ for a reason; remove one once there is nothing left to watch.
     Redirect URIs must be HTTPS, localhost aside, and not an IP address. Revoking a token "removes
     all OAuth 2.0 scopes previously granted to a project", ending every token of that grant.
   - Neither `webmasters` nor `siteverification.verify_only` is on Google's restricted list.
-- **What we rely on:** **Settings → Search Console** says to make a Personal mode client of the type
-  Web application (`SearchConsoleTab.tsx`, and the docs page's steps). `SearchConsoleService` asks
+- **What we rely on:** **Settings → Marketing** says to make a Personal mode client of the type
+  Web application (`panel/web/src/modules/marketing/settings/GoogleSettings.tsx`, and the docs
+  page's steps). `SearchConsoleService` asks
   for `openid email webmasters siteverification.verify_only`, offline, with `prompt=consent`. It
   refuses a connection without `webmasters`, and turns Add off without `verify_only`. It reads the
   email and `sub` from the `id_token`, disconnects on `invalid_grant`, and shows
@@ -1110,7 +1165,7 @@ for a reason; remove one once there is nothing left to watch.
   Settings shows that as a problem, and the sites' tabs as "Not updating".
 - **Check:** the Personal mode page and the web server flow page, and the Google Developers Blog's
   Google Auth Platform posts since the last check.
-- **When it changes:** the hint in `SearchConsoleTab.tsx`, the steps in
+- **When it changes:** the hint in `GoogleSettings.tsx`, the steps in
   `docs/site/src/content/docs/integrations/search-console.mdx`, and `startConnect`,
   `finishConnect` or `refresh` in `searchConsole.ts`.
 
@@ -1293,13 +1348,14 @@ for a reason; remove one once there is nothing left to watch.
 ## The WordPress image's entrypoint, as an import and `wpl7-start` rely on it
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-24 06:45 UTC. `docker-entrypoint.sh` on docker-library/wordpress's default branch acts
-  only when its first argument starts with `apache2` or is `php-fpm`. It then copies WordPress into
-  `/var/www/html` only when neither `index.php` nor `wp-includes/version.php` is there, and writes
-  `wp-config.php` only when there is none (`! -s`), then chowns it to `www-data`. It writes it from
-  the first `wp-config-docker.php` it finds: the one in the site's folder, then its own in
-  `/usr/src/wordpress`. `wp-config-docker.php` reads the table prefix from `WORDPRESS_TABLE_PREFIX` and ends with
-  the `/* That's all, stop editing!` line.
+- **Last checked:** 2026-12-24 11:31 UTC. Neither file has changed on docker-library/wordpress's
+  default branch since the last check (2026-11-24). `docker-entrypoint.sh` acts only when its first
+  argument starts with `apache2` or is `php-fpm`. It then copies WordPress into `/var/www/html` only
+  when neither `index.php` nor `wp-includes/version.php` is there, and writes `wp-config.php` only
+  when there is none (`! -s`), then chowns it to `www-data`. It writes it from the first
+  `wp-config-docker.php` it finds: the one in the site's folder, then its own in
+  `/usr/src/wordpress`. `wp-config-docker.php` reads the table prefix from `WORDPRESS_TABLE_PREFIX`
+  and ends with the `/* That's all, stop editing!` line.
 - **The problem:** the site image is the fpm variant, whose services `wpl7-start` starts itself. So it
   runs the entrypoint once as `docker-entrypoint.sh php-fpm -t`: the first argument gets the seeding and
   `wp-config.php` done, and `-t` only tests PHP-FPM's configuration and returns. An import
@@ -1708,15 +1764,20 @@ for a reason; remove one once there is nothing left to watch.
 ## Adminer: the pinned build and its advisories
 
 - **Priority:** High
-- **Last checked:** 2026-12-08 19:13 UTC. **6.3.2 came out on 2026-12-04**, bug fixes only: for
-  MySQL, geometries are no longer stored as NULL (bug #1393) and a column's SRID shows and keeps;
-  Select, PostgreSQL, MongoDB and Editor fixes besides. No advisory since the two of 2026-11-20.
-  `adminer-6.3.2-mysql-en.php` hashes to
-  `38da38c5f5ecd44416c94a254f2120f89e97fec35510992fe69b13ee7e640ba9`, as GitHub's digest says. In
+- **Last checked:** 2026-12-24 11:31 UTC. **6.3.3 came out on 2026-12-18**, a security release. Its
+  advisory,
+  [GHSA-g5w4-6gc3-67v9](https://github.com/vrana/adminer/security/advisories/GHSA-g5w4-6gc3-67v9)
+  (medium), covers the pinned 6.3.1 too: a link on another website makes a signed-in browser run a
+  database function through `order[]` on the Select page. It does not reach WPL7. The front door
+  refuses a request another site started (`Sec-Fetch-Site` in `panel/src/adminer/frontDoor.ts`), and
+  its cookie is `SameSite=Strict`, where Adminer's own is `Lax`. Still pinned at 6.3.1-wpl7.1: the
+  move to 6.3.3 is proposed, not done. `adminer-6.3.3-mysql-en.php` hashes to
+  `3e25ecaf9acaa252760471893fa8dcfa0acf304b9d114d877c50f43a1554f5f5`, as GitHub's digest says. In
   that file the ten hooks `wpl7.php` uses are called as often as in 6.3.1, `connection()` is
-  unchanged but for one new caller, and `adminer_object(` is still called once. `php:8.4-cli-alpine`
-  is still PHP 8.4.28, the latest 8.4. Still pinned at 6.3.1-wpl7.1: the move is proposed, not done
-  (no security fix in it). Engine test not run at this check.
+  unchanged but for one new caller, and `adminer_object(` is still called once. The rest of 6.3.2
+  (2026-12-04) and 6.3.3 is bug fixes and labels for screen readers. `php:8.4-cli-alpine` is PHP
+  8.4.29 since 2026-12-17, a security release, which the move takes along. Engine test not run at
+  this check.
 - **Pinned at 6.3.1** on 2026-11-24. The MySQL English build's SHA-256 matches GitHub's own
   digest of the file. 6.3.1 fixes two advisories.
   [GHSA-5xfm-7vgj-3f39](https://github.com/vrana/adminer/security/advisories/GHSA-5xfm-7vgj-3f39)
@@ -2015,12 +2076,13 @@ for a reason; remove one once there is nothing left to watch.
 ## MariaDB: MySQL 8's collations
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-24 08:46 UTC. MariaDB 11.4.13 knows MySQL 8.0's 44 `utf8mb4_*0900_*`
-  collations: the root four, and twenty languages in `ai_ci` and `as_cs`. Their `WEIGHT_STRING` is the
-  same as that of the `utf8mb4_uca1400_[<language>_]nopad_*` collation they are mapped to, and like
-  MySQL's they pad no spaces. 11.4.4 has none of them, but every `uca1400` `nopad` collation, `ai`/`as`
-  and `ci`/`cs`, in the same twenty languages. MySQL 8.0.30's later languages (`ru`, `nb`, `ja`, …) are
-  in neither.
+- **Last checked:** 2026-12-24 11:31 UTC. MariaDB 11.4.14 (2026-12-16) knows the same 44 of MySQL
+  8.0's `utf8mb4_*0900_*` collations as 11.4.13: the root four, and twenty languages in `ai_ci` and
+  `as_cs`. Measured on it, for all 44: the `WEIGHT_STRING` of 24 strings is the same as under the
+  collation `replaceCollations` maps it to, and like MySQL's neither pads spaces. 11.4.4, not
+  measured again at this check, has none of them, but every `uca1400` `nopad` collation, `ai`/`as`
+  and `ci`/`cs`, in the same twenty languages. MySQL 8.0.30's later languages (`ru`, `nb`, `ja`, …)
+  are in neither.
 - **The problem:** a dump from MySQL 8 names these collations. A server before 11.4.5, which an install
   that never pulled its MariaDB again still runs, refuses the tables, and one mapped to a collation that
   compares less strictly (case-insensitive for `as_cs`, padded for any of them) makes two values one:
@@ -2232,9 +2294,20 @@ for a reason; remove one once there is nothing left to watch.
 ## rclone: what install.sh --restore reads from it
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-21 10:15 UTC. The pinned `rclone/rclone:1.71` is rclone v1.71.2.
-  `test/engine/snapshotRestore.test.ts` passes, 2 of 2, on a local folder remote in the clear and
-  through crypt.
+- **Last checked:** 2026-12-21 19:28 UTC. The pinned `rclone/rclone:1.71` is still v1.71.2: Docker
+  Hub gives it 1.71.2's digest (`sha256:3103526c…`), pushed 2025-10-20. `latest` and `1.76` are
+  v1.76.1 (2026-12-09). The changelog from v1.72.0 to v1.76.1 changes nothing that
+  `lsf -R --files-only --max-depth 2` prints for the snapshots' names, and no exit code. The docs
+  still list 3 as "Directory not found"; only master, unreleased, adds 11 for `--max-errors`. v1.72.0
+  gives `lsf` two more time formats, which the restore does not ask for. v1.75.1 keeps every
+  listing's names inside the listed folder (GHSA-3vxh-3pcx-9m8q); the backends that could list
+  names outside it are Dropbox, OneDrive and four more, which only a custom remote could be.
+  Crypt's changes are to hashes and to names that look versioned. GitHub lists 63 advisories
+  published since 1.71.2 (5 critical, 16 high, 32 medium, 10 low), fixed in 1.73.5 to 1.76.1, and no
+  1.71 release has followed. All five critical ones are in `rclone rcd` and `rclone serve`, which
+  WPL7 never runs: the panel calls `copy`, `check`, `cryptcheck`, `delete`, `purge`, `lsf`, `size`,
+  `hashsum` and `cat`. Which of the others reach those commands was not weighed here. Engine test
+  not run at this check (Docker not running).
 - **What we rely on:** `install.sh --restore` finds the panel's newest snapshot at a backup
   destination with the panel's own rclone image (`panel/src/cli/snapshotRestore.ts`). Three
   behaviours carry it:
@@ -2255,9 +2328,12 @@ for a reason; remove one once there is nothing left to watch.
 ## Docker Compose: a quoted value in deploy/.env
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-21 20:15 UTC. Docker Compose v5.8.0, the newest release (2026-11-17),
-  and v2.35.1: `test/engine/envFile.test.ts` passes, all 30 values reaching a container as given.
-  v5.8.0 was its release binary for macOS, checked against its `.sha256`.
+- **Last checked:** 2026-12-21 19:28 UTC. One release since v5.8.0: v5.8.1 (2026-11-27). Its notes
+  have nothing on `.env`, dotenv or interpolation, and it reads `.env` with the same compose-go,
+  v2.17.0. Its one change to how a project is resolved (docker/compose#14151) is to the project
+  name's precedence, and to load errors it swallowed when `COMPOSE_PROJECT_NAME` was set. Nothing in
+  WPL7 sets that, and `deploy/docker-compose.yml` names the project. Engine test not run at this
+  check (Docker not running).
 - **What we rely on:** every service in `deploy/docker-compose.yml` takes its settings from
   `deploy/.env` through Compose, which reads the file by rules of its own. A value written plain has
   `$` expanded and ` #…` cut off as a comment, and loses its quotes; one in double quotes reads
@@ -2277,3 +2353,221 @@ for a reason; remove one once there is nothing left to watch.
   whenever `provision/lib.sh` changes.
 - **When it changes:** adjust `wpl7_env_quote` and `wpl7_env_get` in `provision/lib.sh`, and the
   values in the engine test and in `test/unit/restoreScripts.test.ts`.
+
+## IndexNow: the endpoint, the key file and the engines that take part
+
+- **Priority:** Medium
+- **Last checked:** 2026-12-21, while the Marketing module was built, against the pages named in
+  `panel/src/modules/marketing/indexnow.ts`:
+  - [Documentation](https://www.indexnow.org/documentation): a POST of JSON
+    `{host, key, keyLocation, urlList}`, up to 10,000 URLs. The key is 8 to 128 letters, digits
+    and dashes. The key file `<key>.txt` holds it, at the host's root or at `keyLocation`. 200 and
+    202 take the URLs, 400, 403 and 422 refuse them, 429 is "Too Many Requests (potential Spam)".
+  - [FAQ](https://www.indexnow.org/faq): `https://api.indexnow.org/indexnow` reaches every engine.
+    Each subdomain is a host with its own key file. On a 429, wait for `Retry-After`.
+  - [searchengines.json](https://www.indexnow.org/searchengines.json): Bing, Yandex, Seznam, Naver,
+    Yep, the Internet Archive and Amazon.
+  - Probed: a key that breaks the rules gets 422 with `InvalidRequestParameters`.
+- **What we rely on:** `indexnow.ts` sends a site's added, changed and removed pages to the global
+  endpoint, one host per POST. Each site gets a key of 32 hex digits, and `siteFiles.ts` places
+  `<key>.txt` in its web root, never over an existing file. A failed send waits 1, 5, 30 and then
+  120 minutes before the next try, and a `Retry-After` holds the site at least that long.
+  `security/privacy` and `marketing/overview` in the docs name the engines.
+- **The problem:** a participant joining or leaving changes who gets a site's addresses, which the
+  docs list. A changed key rule or endpoint makes every send fail. That shows on the site's
+  Marketing tab, in **Sent**.
+- **Check:** the three pages above, and Bing's [IndexNow page](https://www.bing.com/indexnow/getstarted).
+  Compare searchengines.json with the docs' list.
+- **When it changes:** a participant: the docs pages. The request or the answers: `indexnow.ts`,
+  `test/unit/marketing/indexnow.test.ts` and `test/api/marketing.test.ts`.
+
+## Bing Webmaster Tools' JSON API
+
+- **Priority:** Medium
+- **Last checked:** 2026-12-21, while the Marketing module was built, against the pages named in
+  `panel/src/modules/marketing/bing/client.ts`:
+  - [Getting access](https://learn.microsoft.com/en-us/bingwebmaster/getting-access): one API key
+    per Bing user, good for all of the user's verified sites.
+  - [API protocols](https://learn.microsoft.com/en-us/bingwebmaster/api-protocols): SOAP and POX
+    were retired on 2026-08-31. JSON stays, at `https://ssl.bing.com/webmaster/api.svc/json/<Method>?apikey=<key>`.
+  - The [IWebmasterApi reference](https://learn.microsoft.com/en-us/dotnet/api/microsoft.bing.webmaster.api.interfaces.iwebmasterapi)
+    (updated 2023-11-14): the methods, answers wrapped in `{"d": …}`, `/Date(…)/` dates.
+    SubmitFeed adds a sitemap, SubmitUrlBatch takes 500 URLs at most and no more than
+    GetUrlSubmissionQuota allows.
+  - Probed: a wrong key gets 400 `ERROR!!! InvalidApiKey` from every method the module calls, an
+    unknown method a 404, a GET of a POST method a 405.
+  - Bing's AI Performance report has no API. It is on Bing's list of things to come.
+- **What we rely on:** `bing/client.ts` makes one request per call and never retries, because Bing
+  throttles a whole account. A throttled key or a used-up quota holds the site's sends for two
+  hours. SubmitUrlBatch is used only when IndexNow is off. `bing/view.ts` reads clicks, searches,
+  pages, links, sitemaps and crawl issues. `test/bingFake.ts` answers as Bing does.
+- **The problem:** Bing has retired protocols before. If JSON went the same way, or a method changed
+  its answer, the Bing view would show the error, and sends would fall back to nothing when
+  IndexNow is off.
+- **Check:** the API protocols page and the [Bing Webmaster blog](https://blogs.bing.com/webmaster/)
+  since the last check, for retirements, new methods and an AI Performance API.
+- **When it changes:** `bing/client.ts`, `bing/view.ts` and `test/bingFake.ts` together, then
+  `docs/site/src/content/docs/marketing/bing.mdx`. An AI Performance API: propose it to the user
+  as a feature.
+
+## Google's WebSub hub
+
+- **Priority:** Low
+- **Last checked:** 2026-12-21, while the Marketing module was built, against the pages named in
+  `panel/src/modules/marketing/websub.ts`:
+  - [Google's hub](https://pubsubhubbub.appspot.com/): a publish is a form POST of
+    `hub.mode=publish` and `hub.url`, which may be repeated. It answers 204 when it takes it.
+  - The hub only knows a feed that names it, with `<atom:link rel="hub" …/>` or a `Link` header.
+  - Probed: no `hub.url` gets 400, and one address the hub does not take fails the whole request.
+- **What we rely on:** `websub.ts` sends all of a WordPress site's feeds in one request, after a
+  send to IndexNow. The site drop-in's `site.feedHubs` filter adds the hub link to the feeds. The
+  answer is noted in **Sent**, and never fails anything.
+- **The problem:** Google has kept this hub running for years without changes. If it closed,
+  pings would fail quietly, and Google would read the feeds at its own pace again.
+- **Check:** the hub's page answers, and Google's
+  [sitemaps page](https://developers.google.com/search/docs/crawling-indexing/sitemaps/build-sitemap)
+  still names WebSub.
+- **When it changes:** a closed hub: turn the `webSub` setting's default off, or remove WebSub from
+  `websub.ts`, the drop-in's filter and the docs.
+
+## The AI answer APIs: models, web search and prices
+
+- **Priority:** Medium
+- **Last checked:** 2026-12-21, while the Marketing module was built, against the pages named in
+  each provider's file in `panel/src/modules/marketing/ai/`:
+  - OpenAI (`openai.ts`): the Responses API with the `web_search` tool. `gpt-6-luna` is the
+    cheapest model that searches.
+  - Anthropic (`anthropic.ts`): the Messages API with the web search server tool,
+    `anthropic-version: 2026-10-21`, and `claude-haiku-5-5`, which retires not before 2027-10-07.
+    Searches cost $10 per 1,000.
+  - Perplexity (`perplexity.ts`): the Sonar API ended on 2026-09-27. The Agent API at
+    `api.perplexity.ai/v1/agent`, with `"model": "perplexity/sonar"` and the `web_search` tool,
+    keeps the same model.
+- **What we rely on:** each file's request and answer shapes, its citation markers, and the price
+  constants (`OPENAI_PRICE`, `ANTHROPIC_PRICE`, `PERPLEXITY_PRICE`). The AI view shows those
+  prices as what an answer costs. Each prompt is asked once a week per provider with a key.
+- **The problem:** models retire, and prices and tool versions change. A retired model makes every
+  answer fail. A changed price makes the AI view's cost wrong.
+- **Check:** each provider's models, pricing and deprecation pages. Look for a cheaper model that
+  searches, and for the tool versions.
+- **When it changes:** the model and price constants, the parsers and their fixtures in
+  `test/unit/marketing/`, and `docs/site/src/content/docs/marketing/ai.mdx`.
+
+## Chrome UX Report and PageSpeed Insights
+
+- **Priority:** Low
+- **Last checked:** 2026-12-21, while the Marketing module was built, against the pages named in
+  `panel/src/modules/marketing/google/crux.ts` and `google/pagespeed.ts`:
+  - [CrUX API](https://developer.chrome.com/docs/crux/api): `records:queryRecord`, 150 queries a
+    minute per project, free. The [history API](https://developer.chrome.com/docs/crux/history-api)
+    keeps 40 weekly periods. An origin without data is a 404.
+  - PageSpeed Insights v5 (discovery revision 20261218): `runPagespeed` with `strategy` and
+    `category`, one of them the experimental `AGENTIC_BROWSING`, shown as a fraction of checks
+    passed. Without a key Google answered 429 with a daily quota of 0. Google plans to stop
+    including field data in PSI.
+  - The key goes in the `x-goog-api-key` header, not the URL.
+- **What we rely on:** `speed.ts` reads field data from CrUX once a day, and never from PSI. The
+  slow-site alert compares CrUX ratings. **Test at Google** runs PSI on demand, and counts the
+  agentic checks as Lighthouse does: a pass at 0.9, not-applicable ones left out.
+- **The problem:** the agentic category is experimental and may change or go. CrUX's thresholds
+  follow Google's Core Web Vitals, which change every few years.
+- **Check:** the CrUX API page's update date, the PSI discovery document's categories, and
+  [web.dev/articles/vitals](https://web.dev/articles/vitals) for the thresholds.
+- **When it changes:** `crux.ts` or `pagespeed.ts`, their tests, and
+  `docs/site/src/content/docs/marketing/speed.mdx`.
+
+## Google Web Risk: free tier and billing
+
+- **Priority:** Medium
+- **Last checked:** 2026-12-21, while the Marketing module was built, against the pages named in
+  `panel/src/modules/marketing/google/webRisk.ts`:
+  - [Pricing](https://cloud.google.com/web-risk/pricing): `uris.search` is free up to 100,000 calls
+    a month, then $0.50 per 1,000. Calling `threatLists.computeDiff` makes every `uris.search`
+    cost $50 per 1,000.
+  - Setting up starts with billing turned on for the project. Without it the call fails with
+    `BILLING_DISABLED`.
+  - The extended coverage list brings some false positives, and is not asked for.
+- **What we rely on:** the checks call `uris.search` once per set-up site every 12 hours, which
+  stays far inside the free tier. They never call `computeDiff`. Without billing the check says "Not checked
+  against Google's lists of unsafe sites" and raises no alert.
+- **The problem:** a cut in the free tier, or a price tied to other calls, would bill the user's
+  Google project. That project is the user's, so the bill would be theirs.
+- **Check:** the pricing page, and the
+  [Lookup API page](https://cloud.google.com/web-risk/docs/lookup-api).
+- **When it changes:** a new price: say so in the docs and in **Settings → Marketing → API keys**,
+  or make the check something a user turns on.
+
+## Google Search's status feed
+
+- **Priority:** Low
+- **Last checked:** 2026-12-21, against the live
+  [incidents.json](https://status.search.google.com/incidents.json), as
+  `panel/src/modules/marketing/google/statusFeed.ts` describes it: an array, newest first, with
+  `begin`, `end` (none while rolling out), `external_desc`, `service_name` and `service_key`.
+  Ranking's key is `rGHU1u87FJnkP6W2GwMi`. Some updates appear in the feed when announced, before
+  they roll out.
+- **What we rely on:** the marks on the Google view's chart. The Ranking service is found by its key
+  or its name.
+- **The problem:** the feed has no documentation. A renamed field means no marks for ranking updates,
+  and nothing else.
+- **Check:** fetch the feed, and compare its fields with `statusFeed.ts`.
+- **When it changes:** `statusFeed.ts` and its test.
+
+## Crawlers' robots.txt tokens and the AI training token
+
+- **Priority:** Medium
+- **Last checked:** 2026-12-21, while the Marketing module was built, against the pages named in
+  `panel/src/modules/marketing/robots.ts`: RFC 9309, Google's robots.txt page (updated
+  2026-12-04), Apple's "About Applebot" page (Applebot follows Googlebot's group when no group
+  names it), and draft-kelley-aipref-training-preference-signal-00 (2026-10-30), whose
+  `__usage_ai-training` token a `User-agent: *` group never matches. Anthropic honours the token
+  now, Bing from 2027-02-01 and Google in 2027, as announced on 2026-10-30.
+- **What we rely on:** `CRAWLERS` in `robots.ts`, the crawlers the checks and the **AI training**
+  card name, with their purposes. `AI_TRAINING_LINES` are the lines the card offers to copy. The
+  panel never writes them into a site's file.
+- **The problem:** a new search or AI crawler goes unchecked until listed. A renamed token makes
+  the copied lines miss it. When the aipref draft becomes a standard, or Google's support starts,
+  the named training crawlers may no longer be needed.
+- **Check:** each company's crawler page, and the draft's status at the IETF.
+- **When it changes:** `CRAWLERS` and `AI_TRAINING_LINES`, `test/unit/marketing/robots.test.ts`,
+  and `docs/site/src/content/docs/marketing/site.mdx`.
+
+## WordPress: Discourage search engines, robots.txt and the sitemap
+
+- **Priority:** Low
+- **Last checked:** 2026-12-24 11:31 UTC, on WordPress's trunk, and measured on WordPress 7.1.5 and
+  7.2 with the panel's own code. Since WordPress 5.3, `blog_public = 0` adds a `noindex` meta tag to
+  pages and leaves robots.txt alone. It turns the sitemaps off as well. `/wp-sitemap.xml` exists
+  since 5.5. The `robots_txt` filter gets the file's text and `$public`. [Restricted Site
+  Access](https://github.com/10up/restricted-site-access) 7.6.4 stores `2` for people who are signed
+  in only, and can answer for the option itself through `pre_option_blog_public`
+  (`RSA_FORCE_RESTRICTION`). The panel takes both for not open.
+- **What we rely on:** a WordPress site that goes live is set up for search engines on its own only
+  when `wp option get blog_public`, run with the site's plugins loaded, answers `1`
+  (`searchEnginesAllowed` in `panel/src/services/wp.ts`). Any other value leaves the site to a
+  person. The site drop-in notes changed pages only while the option is `1`, and the panel asks for
+  it again before it sends any. The `noindex` check reads the home page's meta tag, not robots.txt.
+  The site drop-in's `robots_txt` filter adds the panel's lines. When the text ends in a
+  `User-agent:` line with no rule, it adds `Disallow:` first, so the panel's lines never join that
+  group. When robots.txt names no sitemap, the sitemap reader tries `/wp-sitemap.xml` first.
+- **The problem:** if WordPress went back to a disallow-all robots.txt, or another plugin's filter
+  ran after the drop-in, the checks would explain a blocked site wrongly. The site itself would be
+  unaffected. If `1` came to mean something else than open, a staging site could be told to search
+  engines.
+- **Check:** `wp-includes/functions.php` (`do_robots`), `wp-includes/robots-template.php`
+  (`wp_robots_noindex`) and `wp-includes/sitemaps/class-wp-sitemaps.php` on trunk, and the values
+  `blog_public` takes in Restricted Site Access.
+- **When it changes:** `searchEnginesAllowed`, `checks.ts`, the drop-in in
+  `panel/src/services/siteHooks.ts`, and their tests.
+
+## Search engines' and AI assistants' referrers, as Visitors counts sources
+
+- **Priority:** Low
+- **Last checked:** 2026-12-21, when the list in `panel/shared/referrerSources.ts` was written.
+  ChatGPT adds `utm_source=chatgpt.com` to the links it gives, as OpenAI's publisher FAQ says.
+  The other assistants' hosts come from what sites see in their logs, not from the companies.
+- **What we rely on:** a visit's source is read from its referrer's host. AI hosts are checked
+  before search ones, because some live under a search engine's domain.
+- **The problem:** a new assistant, or one that moves its host, is counted as another site.
+- **Check:** each assistant's current host, and OpenAI's publisher FAQ.
+- **When it changes:** the host lists in `referrerSources.ts` and `test/unit/referrerSources.test.ts`.

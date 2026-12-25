@@ -1,0 +1,81 @@
+---
+title: Alerts and reports
+description: "The emails Marketing sends when a site drops out of search or slows down, and the monthly report."
+sidebar:
+  order: 8
+since: 0.7.0
+sources:
+  - panel/src/modules/marketing/alerts.ts
+  - panel/src/modules/marketing/report.ts
+  - panel/src/modules/marketing/settings.ts
+  - panel/web/src/modules/marketing/settings/MarketingSettings.tsx
+---
+
+import UiPath from '~/components/UiPath.astro';
+
+[Marketing](/docs/marketing/overview/) emails you when something keeps a site out of search, and once
+a month if you ask for it. Both go to **Send alerts to** in
+<UiPath href="/docs/panel/settings/#alerts">Settings → Monitoring</UiPath>. Their switches are in
+**Settings → Marketing**, under **Alerts and reports**.
+
+## Alerts
+
+With **Email alerts** on, each alert is sent once, and once more when it is over.
+
+| Alert | Sent when | Over when |
+|---|---|---|
+| Kept out of search results | A set-up site's robots.txt answers with an error or blocks a search engine, or its home page says noindex | Both answer, and let search engines in |
+| Listed as unsafe | Google lists the site as unsafe | Google does not list it any more |
+| Google clicks halved | Google's last 7 final days have under half the clicks of an average week in the 4 weeks before | They have three quarters of such a week |
+| Fewer pages in Google | The pages in Google's index fall a fifth below their highest of the 4 weeks before | They are within a tenth of that highest |
+| The sitemap lost pages | A sitemap read lists a fifth fewer pages than the read before | The next read does not |
+| Turned slow | Google's rating of the site's [Core Web Vitals](/docs/marketing/speed/#hear-when-the-site-turns-slow) turns Poor | Each measure is a tenth below where Poor starts |
+| A top page broke | One of a set-up site's [top pages](/docs/marketing/checks/#watch-the-top-pages) was fine, and now has a problem | Every page that broke is fine |
+
+| Alert | Only from |
+|---|---|
+| Google clicks halved | 100 clicks in the 4 weeks before |
+| Fewer pages in Google | 20 pages in Google |
+| The sitemap lost pages | 20 pages in the sitemap |
+
+When another top page breaks meanwhile, the alert is sent again, with every page that broke. The
+sitemap alert sends no email when it is over, as the pages may have gone on purpose. **Stop** and
+**Unlink** end a site's alerts without an email.
+
+A site that is down gets its own alert, and none about its checks or top pages meanwhile. A stopped
+site is not checked until it runs. The Google alerts need the site linked to Search Console.
+
+## Monthly report
+
+With **Monthly report** on, one email goes out on the 3rd of each month, in UTC. It covers the
+month before, whose Google numbers are final by then. Each site that is set up or linked to
+Search Console gets a few lines:
+
+- Google's clicks against the month before, its impressions and the average position
+- Bing's clicks and impressions
+- The pages in Google
+- How many AI answers cited the site
+- Its speed rating from Chrome's users
+- The problems its checks found, and the top pages with a problem
+
+The report is off by default.
+
+## Limits
+
+- Without an address in **Send alerts to**, nothing is emailed. The report goes once there is
+  one, in the same month.
+- While **Check sites for search engines** is paused on **Automations → Schedules**, the checks'
+  alerts and the report wait.
+- A site whose speed was Poor from its first reading never turned slow, so it raises no alert.
+- After a site is linked to the property of its new address, the alert about Google's clicks waits
+  for five weeks of numbers from it.
+- After a site moved to another domain, the alert about its pages in Google compares only the days
+  since.
+- Pages the panel has not asked Google about yet do not count as missing from Google.
+
+## Related
+
+- [Marketing](/docs/marketing/overview/)
+- [Checks and top pages](/docs/marketing/checks/)
+- [Settings](/docs/panel/settings/#alerts)
+- [Schedules](/docs/automations/schedules/)

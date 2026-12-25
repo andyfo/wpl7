@@ -6,23 +6,26 @@ sidebar:
   label: Search Console
 since: 0.7.0
 sources:
-  - panel/src/services/searchConsole.ts
-  - panel/src/routes/searchConsole.ts
-  - panel/src/jobs/handlers/searchConsole.ts
-  - panel/web/src/components/settings/SearchConsoleTab.tsx
-  - panel/web/src/components/searchConsole/SiteSearchConsoleTab.tsx
+  - panel/src/modules/marketing/google/searchConsole.ts
+  - panel/src/modules/marketing/google/routes.ts
+  - panel/src/modules/marketing/google/addJob.ts
+  - panel/src/modules/marketing/schema.ts
+  - panel/web/src/modules/marketing/settings/GoogleSettings.tsx
+  - panel/web/src/modules/marketing/google/SiteSearchConsole.tsx
 ---
 
 import Screenshot from '~/components/Screenshot.astro';
 
-A site's **Search Console** tab shows how it does in Google Search: clicks, impressions, CTR,
-average position, and its top searches and pages. The panel reads them from Google Search Console,
-through a Google account you connect once.
+The **Google** view of a site's **Marketing** tab shows how the site does in Google Search: clicks,
+impressions, CTR, average position, and its top searches and pages. The panel reads them from
+Google Search Console, through a Google account you connect once.
 
-<Screenshot name="site-search-console" alt="A site's Search Console tab: clicks, impressions, CTR and average position, clicks per day, and the top searches and pages" />
+<Screenshot name="site-search-console" alt="A site's Marketing → Google view: clicks, impressions, CTR and average position, clicks per day, and the top searches and pages" />
 
 ## Before you start
 
+- [Marketing](/docs/marketing/overview/) on, in **Settings → Marketing**. It is on unless you
+  switched it off.
 - The panel on its own domain, with HTTPS. Google sends you back to the panel after you sign in,
   and only to such an address.
 - The Google account that has your sites in Search Console, or should have them.
@@ -35,8 +38,8 @@ only the account that makes it can use it, and Google does not have to review it
 1. Sign in to Google Cloud with the account that has your sites.
 2. Open the [Personal mode onboarding page](https://console.cloud.google.com/auth/overview/personal),
    and pick or create a project.
-3. Choose **Web application** as the application type. Add the **Redirect URI** that
-   **Settings → Search Console** shows to its authorized redirect URIs.
+3. Choose **Web application** as the application type. Add the **Redirect URI** that the
+   **Google Search Console** card in **Settings → Marketing** shows to its authorized redirect URIs.
 4. Accept the terms, and choose **Continue**. Copy the client ID and the client secret. Google
    shows the secret only this once.
 5. In the [Google API Library](https://console.cloud.google.com/apis/library), turn on the
@@ -50,11 +53,12 @@ https://panel.example.com/api/search-console/callback
 
 ## Connect the Google account
 
-1. In **Settings → Search Console**, paste the client ID and the client secret, and choose **Save**.
+1. In **Settings → Marketing**, in the **Google Search Console** card, paste the client ID and the
+   client secret, and choose **Save**.
 2. Choose **Connect a Google account**, and sign in to Google.
 3. Allow both Search Console and verifying sites. Google sends you back to the panel.
 
-<Screenshot name="settings-search-console" alt="Settings → Search Console with a saved Google client and a connected Google account" />
+<Screenshot name="settings-search-console" alt="The Google Search Console card in Settings → Marketing, with a saved Google client and a connected Google account" />
 
 Without verifying sites, you can link sites but not add them. **Connect again** runs the sign-in
 once more, to allow what was left out. **Disconnect** ends the panel's access at Google. Linked
@@ -62,24 +66,26 @@ sites keep their numbers, which stop updating until you connect again.
 
 ## Link a site to a property you have
 
-Open the site's **Search Console** tab. It lists the properties of your account that cover the
-site, best first, each with **Link**. **Link another property** offers the rest.
+Open the site's **Marketing** tab, and choose **Google**. It lists the properties of your account
+that cover the site, best first, each with **Link**. **Link another property** offers the rest.
 
-<Screenshot name="site-search-console-link" alt="A site's Search Console tab with two properties that cover it, each with Link, and Add to Search Console below" />
+<Screenshot name="site-search-console-link" alt="A site's Marketing → Google view with two properties that cover it, each with Link, and Add to Search Console below" />
 
 A property that is **Not verified** gives no numbers, so add the site instead. A domain property of
 a parent domain, such as `sc-domain:example.com` for `shop.example.com`, covers other sites too.
-The site then counts only its own pages, and the tab names the addresses it counts. A domain
+The site then counts only its own pages, and the view names the addresses it counts. A domain
 property that covers none of the site's addresses, such as an old domain's, cannot be linked.
 
-When the site's addresses change and none of them is in its domain property any more, the tab says
-**Not updating**. The numbers it has stay. Unlink the site, and link a property that covers its new
-addresses.
+When a site moves to another domain, its property may not cover the new address. The view then says
+so, and lists the properties that do. **Link** one, or add the site again. The numbers so far stay,
+and the view names the day from which they come from the new property. A site that is
+[set up](/docs/marketing/site/#set-the-site-up) is added at its new address on its own, by a file.
 
 ## Add a site to Search Console
 
-**Add to Search Console** adds the site as a new property, verifies it, and links it. A hosted site
-must have [gone live](/docs/reference/glossary/#go-live) first. Choose one of two kinds:
+**Add to Search Console** adds the site as a new property, verifies it, and links it. A site hosted
+here needs a domain of its own, so one on its dev address has to
+[go live](/docs/reference/glossary/#go-live) first. Choose one of two kinds:
 
 | Kind | Property | Verified by |
 |---|---|---|
@@ -107,8 +113,8 @@ linked. Choose a period above the chart, from **7 days** to **All**.
 | Newest days | 2 to 3 days behind, and fetched again until Google calls them final |
 | Days | Google's days, in Pacific Time |
 
-**Top searches** and **Top pages** come from Google when you open the tab, so they go back 16
-months at most.
+**Top searches** and **Top pages** come from Google when you open the view, so they go back 16
+months at most. The cards below them are on [Searches and pages in Google](/docs/marketing/google/).
 
 **Sitemaps** lists the sitemaps Google has for the property, with their errors. **Submit sitemap**
 sends one. It comes filled in from the site's `robots.txt`, or with `/wp-sitemap.xml` on WordPress.
@@ -120,7 +126,8 @@ its DNS record or file.
 ## Limits
 
 - One Google account per panel. Only the account that made the client can connect it.
-- Google web search only. Discover, News, images and videos are not counted.
+- The main numbers are Google web search only. **More of Google** shows the AI answers, images,
+  videos, news and Discover apart.
 - Adding by DNS works with Cloudflare only. With another DNS host, add the domain in Search Console
   yourself, and link it.
 - A [container app](/docs/reference/glossary/#container-app) can be added by DNS only, as it has no
@@ -133,8 +140,10 @@ its DNS record or file.
 
 ## Related
 
+- [Searches and pages in Google](/docs/marketing/google/)
+- [Marketing](/docs/marketing/overview/)
 - [Visitor statistics](/docs/sites/visitors/)
 - [Cloudflare DNS](/docs/integrations/cloudflare/)
 - [Settings](/docs/panel/settings/)
 - [Schedules](/docs/automations/schedules/)
-- [Search Console API](/docs/integrations/api-reference/search-console/)
+- [Marketing API](/docs/integrations/api-reference/marketing/)

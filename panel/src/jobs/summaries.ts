@@ -1,4 +1,5 @@
 import { restRouteText, type JobType } from '../../shared/schemas.js';
+import { moduleJobSummary } from '../../shared/jobTypes.js';
 
 /**
  * One line about a particular job - "Update plugin akismet", "wp cache flush" - for the Jobs
@@ -187,8 +188,6 @@ export function summarizeJob(type: JobType | string, payload: unknown, names: Na
         return str(p.sourceHost) ? `From ${str(p.sourceHost)}` : null;
       case 'site.shell':
         return str(p.command) ? maskShell(str(p.command)!) : null;
-      case 'site.searchConsoleAdd':
-        return p.method === 'dns' ? 'Verified by a DNS record' : p.method === 'file' ? 'Verified by a file on the site' : null;
       case 'app.mountUpload':
         return str(p.mount) ? `Into ${str(p.mount)}` : null;
       case 'app.deploy': {
@@ -307,7 +306,9 @@ export function summarizeJob(type: JobType | string, payload: unknown, names: Na
                 ? 'After the import'
                 : null;
       default:
-        return null;
+        // A module's job type says its own (shared/jobTypes.ts). Not through src/modules: this file is
+        // part of what modules import (src/modules/api.ts), and must not load them in turn.
+        return moduleJobSummary(type, p);
     }
   })();
   return text ? clip(text) : null;

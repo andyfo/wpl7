@@ -1,0 +1,717 @@
+// @docs marketing/overview, marketing/sites
+import { and, count, desc, eq, gte, inArray, lt, lte, max, sql, sum } from 'drizzle-orm';
+import { conflict, isContainerApp, isExternal, jobs, ModuleOffError, siteScheme, sites, Turns, type CoreServices, type FetchFn, type Logger, type PageFetch, type SiteRow } from '../api.js';
+import type {
+  AiTraining,
+  MarketingCheckDto,
+  MarketingFleetRowDto,
+  MarketingSendDto,
+  SiteMarketingDto,
+} from '../../../shared/marketing/types.js';
+import { BingClient, BingError, sameSite } from './bing/client.js';
+import type { BingLive } from './bing/view.js';
+import { fileElsewhere, ownHostNeeded, ownHostOf } from './google/searchConsole.js';
+import { MAX_URLS as INDEXNOW_MAX_URLS, submitIndexNow } from './indexnow.js';
+import { AI_TRAINING_LINES } from './robots.js';
+import { MODULE_ID } from './runtime.js';
+import { mktPages, mktQueue, mktSends, mktSentPages, mktSites, siteSearchConsole, siteSearchDaily } from './schema.js';
+import type { MarketingSettingsStore } from './settings.js';
+import { placeKey } from './siteFiles.js';
+import { feedTopicsFor, publishWebSub } from './websub.js';
+
+export type MktSiteRow = typeof mktSites.$inferSelect;
+
+/** What a send did. */
+export interface Delivery {
+  /** The addresses done with: sent, or not the site's address to send. */
+  done: string[];
+  /** How many went. */
+  sent: number;
+  /** Whether all of the site's went. */
+  ok: boolean;
+}
+export type SendService = MarketingSendDto['service'];
+/** What a send is for: the site's changes, a person's Send home page now, or a set-up. */
+type SendFor = 'queue' | 'now' | 'setup';
+
+const MIN = 60_000;
+const DAY = 24 * 60 * MIN;
+/** Pages a site may have waiting; past it the oldest are dropped, for the engines to find in its sitemap. */
+const MAX_QUEUED = 10_000;
+/** Addresses in one statement, where they are named one by one. */
+const SQL_BATCH = 500;
+/** Sends kept for the Sent list. */
+const SENDS_KEEP_MS = 90 * DAY;
+/** How long a page that went out may take to come into its site's sitemap. */
+const UNLISTED_KEEP_MS = 30 * DAY;
+/** After a send that failed, wait this long before the next try: 1 min, 5 min, 30 min, 2 h. */
+const BACKOFF_MS = [MIN, 5 * MIN, 30 * MIN, 120 * MIN];
+/** Pages sent in one go: IndexNow takes 10,000; Bing's own API 500. */
+const BING_BATCH = 500;
+
+/** An address as `new URL()` writes it, which is how the pages of a sitemap are kept; as it is when it is none. */
+function asListed(url: string): string {
+  try {
+    return new URL(url).href;
+  } catch {
+    return url;
+  }
+}
+
+/** Lines in the Sent list's message column are kept this short. */
+const clip = (text: string, max = 300) => (text.length > max ? `${text.slice(0, max)}…` : text);
+
+/**
+ * Marketing's part of each site: whether it is set up, the pages waiting to be sent and where
+ * they went, its IndexNow key and its checks. Nothing is sent for a site that is not set up.
+ */
+export class MarketingService {
+  /** A robots.txt, or a page that was fine, that does not answer is asked again this much later (checks.ts, watch.ts). */
+  retryMs = 5_000;
+  /** Sites whose last send failed: when the next try may go. */
+  private readonly backoff = new Map<number, { failures: number; nextAt: number }>();
+  /** Sites to set up (again) once the job that changed them is over (startSetups). */
+  readonly setupDue = new Set<number>();
+  /**
+   * Sites whose sitemaps are to be read again soon, from when, and until when a read that fails is
+   * tried again: WordPress said more changed than it kept a list of (tasks.ts). `done`: the sitemaps
+   * whose pages were sent for it already.
+   */
+  readonly sitemapsDue = new Map<number, { from: number; until: number; done?: ReadonlySet<string> }>();
+  /** Sites whose top pages are to be fetched again soon: an update, going live or a domain change (watch.ts). */
+  readonly watchDue = new Set<number>();
+  /** What Bing said when a site's Bing view was last opened, and of which address (bing/view.ts). */
+  readonly bingLive = new Map<number, { at: number; url: string; value: BingLive }>();
+  /** Properties whose URL Inspection allowance is used up, each with the day it was (google/inspect.ts). */
+  readonly inspectSpent = new Map<string, string>();
+  /**
+   * Work on the files Marketing keeps in a site, one piece at a time for each site (siteFiles.ts). A
+   * switch-off takes its turn too, so a file whose write was under way is on the list by then.
+   */
+  readonly fileTurns = new Turns<number>();
+
+  constructor(
+    readonly core: CoreServices,
+    readonly settings: MarketingSettingsStore,
+    readonly fetch: FetchFn,
+    /** Pages the site's own address names: its robots.txt, sitemaps, home page, key file. */
+    readonly pageFetch: PageFetch,
+    readonly log: Logger,
+  ) {}
+
+  /**
+   * Whether Marketing is on now. While it is off every request is refused (ModuleContext.fetch), so
+   * what runs through many asks between them, and ends there rather than counting each as a failure.
+   */
+  get isOn(): boolean {
+    return this.core.modules.enabled(MODULE_ID);
+  }
+
+  /** Between a run's requests and keeping what they gave: refused by a switch-off, they say nothing of the site. */
+  assertOn(): void {
+    if (!this.isOn) throw new ModuleOffError('Marketing');
+  }
+
+  /** The data was deleted (ModuleRuntime.forget): nothing of it stays in memory. */
+  forget(): void {
+    this.backoff.clear();
+    this.setupDue.clear();
+    this.sitemapsDue.clear();
+    this.watchDue.clear();
+    this.bingLive.clear();
+    this.inspectSpent.clear();
+  }
+
+  // ------------------------------------------------------------ rows
+
+  row(siteId: number): MktSiteRow | undefined {
+    return this.core.db.select().from(mktSites).where(eq(mktSites.siteId, siteId)).get();
+  }
+
+  ensureRow(siteId: number): MktSiteRow {
+    this.core.db.insert(mktSites).values({ siteId }).onConflictDoNothing().run();
+    return this.row(siteId)!;
+  }
+
+  update(siteId: number, patch: Partial<Omit<MktSiteRow, 'siteId'>>): MktSiteRow {
+    this.ensureRow(siteId);
+    this.core.db.update(mktSites).set(patch).where(eq(mktSites.siteId, siteId)).run();
+    return this.row(siteId)!;
+  }
+
+  /**
+   * Refuse a second queued or running job of this type for the site. The jobs that touch nothing
+   * on a site (AI answers, a speed test) are queued without holding it, so its backups, updates and
+   * restores go on meanwhile; this keeps them to one at a time per site all the same.
+   */
+  refuseSecond(type: 'marketing.aiAnswers' | 'marketing.speedTest', site: SiteRow): void {
+    const active = this.core.db
+      .select({ id: jobs.id })
+      .from(jobs)
+      .where(and(eq(jobs.type, type), eq(jobs.siteSlug, site.slug), inArray(jobs.status, ['queued', 'running'])))
+      .get();
+    if (active) throw conflict(`One is queued or running already: job #${active.id}.`);
+  }
+
+  site(siteId: number): SiteRow | undefined {
+    return this.core.db.select().from(sites).where(eq(sites.id, siteId)).get();
+  }
+
+  // ------------------------------------------------------------ the site's address
+
+  /**
+   * Where visitors reach the site, without a trailing slash: its own primary domain, or for a site
+   * hosted elsewhere where WPL7 Connect found it. Null for a hosted site that has only its dev
+   * address: that is not one to tell search engines about.
+   */
+  origin(site: SiteRow): string | null {
+    if (isExternal(site)) {
+      const home = this.core.connections.findForSite(site.id)?.homeUrl;
+      if (!home) return null;
+      try {
+        return new URL(home).origin;
+      } catch {
+        return null;
+      }
+    }
+    const host = ownHostOf(site);
+    return host ? `${siteScheme(this.core.config.tlsMode)}://${host}` : null;
+  }
+
+  /** Why the site has no address search engines may know; null when it has one. */
+  noAddress(site: SiteRow): string | null {
+    if (this.origin(site)) return null;
+    return isExternal(site) ? 'WPL7 Connect has not said where the site is yet.' : ownHostNeeded(site);
+  }
+
+  /** The site's home page, ending in /, as `new URL()` writes it. A site hosted elsewhere may live in a folder. */
+  home(site: SiteRow): string | null {
+    const origin = this.origin(site);
+    if (!origin) return null;
+    if (!isExternal(site)) return `${origin}/`;
+    const { pathname } = new URL(this.core.connections.findForSite(site.id)!.homeUrl!);
+    return `${origin}${pathname.replace(/\/?$/, '/')}`;
+  }
+
+  /**
+   * Whether an address is one to send for the site: its home page, or a page under it. The site's
+   * IndexNow key file is there, and is good for nothing outside: one such address, on the host's root
+   * or on the site's other name (www or not), has IndexNow refuse all those sent with it.
+   */
+  sendable(site: SiteRow): (url: string) => boolean {
+    const home = this.home(site);
+    return (url) => {
+      try {
+        return home !== null && new URL(url).href.startsWith(home);
+      } catch {
+        return false;
+      }
+    };
+  }
+
+  /**
+   * Where a file has to be added by hand, for people; null where the panel can write it. A container app
+   * serves only what its image holds, and WPL7 Connect writes only in WordPress's folder, which may
+   * not be the site's home: there a file shows nobody that the home is the site's own.
+   */
+  byHand(site: SiteRow): string | null {
+    if (isContainerApp(site)) return "the app's root";
+    const home = this.home(site);
+    return isExternal(site) && home && fileElsewhere(this.core.connections, site, home) ? home : null;
+  }
+
+  /**
+   * The site as Bing Webmaster Tools lists it, and whether Bing verified it. Null when it was never
+   * there, and once it moved: what Bing said was of its old address, until it is set up at the new one.
+   */
+  atBing(site: SiteRow, row = this.row(site.id)): { url: string; verified: boolean } | null {
+    const home = this.home(site);
+    return row?.bingSite && home && sameSite(row.bingSite, home) ? { url: row.bingSite, verified: row.bingVerified } : null;
+  }
+
+  /** Why the site's own pages cannot be opened now; null when they can. */
+  cannotOpen(site: SiteRow): string | null {
+    return site.status === 'stopped' ? 'The site is stopped. Start it first.' : this.noAddress(site);
+  }
+
+  /** Whether the site can be set up, and why not. */
+  canSetUp(site: SiteRow): SiteMarketingDto['canSetUp'] {
+    if (site.status === 'deleting' || site.status === 'provisioning') return { ok: false, reason: 'The site is not ready.' };
+    if (isExternal(site) && site.status !== 'connected') return { ok: false, reason: 'The site is disconnected. Reconnect it first.' };
+    const blocked = this.cannotOpen(site);
+    if (blocked) return { ok: false, reason: blocked };
+    if (!isExternal(site) && this.core.config.tlsMode === 'none') return { ok: false, reason: 'The panel serves sites over plain http here.' };
+    return { ok: true };
+  }
+
+  /**
+   * Start the set-ups that wait (setupDue), all or one site's: one job per site at a time. A stopped
+   * site's waits until it runs: the set-up opens its pages and writes into it. A WordPress site that
+   * keeps search engines out, as a staging site does, is left to a person. One whose WordPress does
+   * not answer is asked again the next time.
+   */
+  async startSetups(only?: number): Promise<void> {
+    for (const siteId of [...this.setupDue]) {
+      if (only !== undefined && siteId !== only) continue;
+      const waiting = this.setupReady(siteId);
+      if (!waiting) continue;
+      const allowed = await this.letsEnginesIn(waiting);
+      // Asking took a moment: Stop, the switch, the setting or another job may have come first.
+      const site = this.isOn ? this.setupReady(siteId) : null;
+      if (!site || allowed === null) continue;
+      if (!allowed) {
+        this.setupDue.delete(siteId);
+        this.log.info(`Marketing: ${site.slug} was not set up on its own: its WordPress keeps search engines out`);
+        continue;
+      }
+      try {
+        this.core.worker.enqueue('marketing.setup', { siteId, by: null }, { id: site.id, slug: site.slug, serverId: site.serverId }, { lane: 'marketing', siteSlug: site.slug });
+        this.setupDue.delete(siteId);
+      } catch {
+        // Another job got there first: the next tick tries again.
+      }
+    }
+  }
+
+  /** The site, when its set-up waits and could start now. One that cannot be set up, or not on its own, waits no more. */
+  private setupReady(siteId: number): SiteRow | null {
+    if (!this.setupDue.has(siteId)) return null;
+    const site = this.site(siteId);
+    if (site?.status === 'stopped') return null;
+    if (!site || !this.canSetUp(site).ok || !this.setsUpAlone(siteId)) {
+      this.setupDue.delete(siteId);
+      return null;
+    }
+    return this.core.worker.activeSiteJob(siteId) ? null : site;
+  }
+
+  /** Whether the panel sets the site up on its own: one set up before, at its new address; any other only while Settings says so. */
+  setsUpAlone(siteId: number): boolean {
+    return !!this.row(siteId)?.setUpAt || this.settings.get().tellOnLive;
+  }
+
+  /**
+   * Whether a site lets search engines in, as far as the panel can tell: WordPress has a setting for it.
+   * A connected site's is not asked for: only WPL7 Connect's full report says it, and that counts the
+   * site's files as well. Null when a WordPress here does not answer.
+   */
+  async letsEnginesIn(site: SiteRow): Promise<boolean | null> {
+    if (isExternal(site) || site.app !== 'wordpress') return true;
+    try {
+      return await this.core.servers.handleFor(site.serverId).wp.searchEnginesAllowed(site.containerName);
+    } catch {
+      return null;
+    }
+  }
+
+  /** How a site's changed pages are found: WordPress says (services/siteHooks.ts), or its sitemaps are read. */
+  changesFrom(site: SiteRow): SiteMarketingDto['changesFrom'] {
+    return !isExternal(site) && site.app === 'wordpress' ? 'wordpress' : 'sitemaps';
+  }
+
+  aiTrainingOf(row: MktSiteRow | undefined): AiTraining {
+    return (row?.aiTraining as AiTraining | null) ?? this.settings.get().aiTraining;
+  }
+
+  /** The lines a site's robots.txt gets from Marketing (core filter `site.robotsRules`). */
+  robotsLines(siteId: number): string[] {
+    return this.aiTrainingOf(this.row(siteId)) === 'block' ? [...AI_TRAINING_LINES] : [];
+  }
+
+  // ------------------------------------------------------------ the queue
+
+  /** Pages to send for a set-up site that sends; returns how many were added. Only its own addresses. */
+  queue(site: SiteRow, urls: string[], kind: 'changed' | 'removed'): number {
+    if (urls.length === 0) return 0;
+    const row = this.row(site.id);
+    if (!row?.setUpAt || !row.notify) return 0;
+    // More than may wait: a sitemap lists its newest pages last.
+    const own = urls.map(asListed).filter(this.sendable(site)).slice(-MAX_QUEUED);
+    if (own.length === 0) return 0;
+    const now = Date.now();
+    const add = this.core.db
+      .insert(mktQueue)
+      .values({ siteId: site.id, url: sql.placeholder('url'), kind, queuedAt: now })
+      .onConflictDoUpdate({ target: [mktQueue.siteId, mktQueue.url], set: { kind, queuedAt: now } })
+      .prepare();
+    this.core.db.transaction(() => own.forEach((url) => add.run({ url })));
+    // Only the newest wait.
+    const waiting = this.queued(site.id);
+    if (waiting > MAX_QUEUED) {
+      this.core.db.run(
+        sql`DELETE FROM mkt_queue WHERE site_id = ${site.id} AND url IN (SELECT url FROM mkt_queue WHERE site_id = ${site.id} ORDER BY queued_at ASC LIMIT ${waiting - MAX_QUEUED})`,
+      );
+    }
+    return own.length;
+  }
+
+  queued(siteId: number): number {
+    return this.core.db.select({ n: count() }).from(mktQueue).where(eq(mktQueue.siteId, siteId)).get()?.n ?? 0;
+  }
+
+  /** More changed than WordPress kept a list of: the home page now, the rest from the sitemaps (tasks.ts). */
+  queueAll(site: SiteRow): void {
+    const home = this.home(site);
+    // Only for a site that sends: turned on later, it starts from what changes then.
+    if (home && this.queue(site, [home], 'changed') > 0) this.sitemapsDue.set(site.id, { from: 0, until: Date.now() + DAY });
+  }
+
+  /** What waits to be sent for a site is not to go any more: it was stopped, does not send, or keeps search engines out. */
+  dropWaiting(siteId: number): void {
+    this.core.db.delete(mktQueue).where(eq(mktQueue.siteId, siteId)).run();
+    this.sitemapsDue.delete(siteId);
+  }
+
+  /** Whether pages of the site may go out now. A run asks before each request: Stop, Send changed pages off and the switch end it there. */
+  private maySend(siteId: number, why: SendFor): boolean {
+    const row = this.row(siteId);
+    return this.isOn && !!row?.setUpAt && (why === 'now' || row.notify);
+  }
+
+  /**
+   * The site and its row, when what waits for it can go now. A site that is not to send any more has it
+   * dropped. A stopped one's waits until it runs: what the engines would find there is an error.
+   */
+  private sender(siteId: number): { site: SiteRow; row: MktSiteRow } | null {
+    const site = this.site(siteId);
+    const row = this.row(siteId);
+    if (!site || !row?.setUpAt || !row.notify || !this.origin(site)) {
+      this.dropWaiting(siteId);
+      return null;
+    }
+    return site.status === 'stopped' ? null : { site, row };
+  }
+
+  /** Whether there is a service to send the site's pages to (deliver). */
+  private somewhere(site: SiteRow, row: MktSiteRow): boolean {
+    return this.settings.get().indexNow || (this.settings.key('bing') !== '' && !!this.atBing(site, row)?.verified);
+  }
+
+  /**
+   * Send what is waiting, site by site (task marketing-notify, every minute): to IndexNow, which
+   * Bing and the other engines that take it share, or to Bing's own API when IndexNow is off. A
+   * site whose send failed waits a while; its pages stay queued. Its WordPress is asked first
+   * whether search engines may come: it may have closed to them while the pages waited.
+   */
+  async sendQueued(now = Date.now()): Promise<{ sites: number; urls: number; failed: number }> {
+    const due = this.core.db.select({ siteId: mktQueue.siteId }).from(mktQueue).groupBy(mktQueue.siteId).all();
+    let sitesSent = 0;
+    let urls = 0;
+    let failed = 0;
+    for (const { siteId } of due) {
+      // Switched off meanwhile: what waits goes when it is on again.
+      if (!this.isOn) break;
+      const wait = this.backoff.get(siteId);
+      if (wait && wait.nextAt > now) continue;
+      const waiting = this.sender(siteId);
+      if (!waiting || !this.somewhere(waiting.site, waiting.row)) continue;
+      const allowed = await this.letsEnginesIn(waiting.site);
+      if (!this.isOn) break;
+      if (allowed === false) {
+        this.dropWaiting(siteId);
+        continue;
+      }
+      // Asking took a moment: as the site is now.
+      const sender = this.sender(siteId);
+      if (!sender) continue;
+      const { site, row } = sender;
+      if (allowed === null) {
+        // A job that updates the site, or puts another copy in place, is no failure: a minute later again.
+        if (this.core.worker.activeSiteJob(siteId)) continue;
+        this.record(siteId, this.settings.get().indexNow ? 'indexnow' : 'bing', this.queued(siteId), false, null, 'Not sent yet: WordPress did not answer.', this.home(site));
+        failed++;
+        this.backOff(siteId, wait, now);
+        continue;
+      }
+      const picked = Date.now();
+      const batch = this.core.db
+        .select()
+        .from(mktQueue)
+        .where(eq(mktQueue.siteId, siteId))
+        .orderBy(mktQueue.queuedAt)
+        .limit(INDEXNOW_MAX_URLS)
+        .all();
+      const d = await this.deliver(site, row, batch.map((b) => b.url), 'queue');
+      if (d === null) continue;
+      for (let i = 0; i < d.done.length; i += SQL_BATCH) {
+        this.core.db
+          .delete(mktQueue)
+          .where(and(eq(mktQueue.siteId, siteId), inArray(mktQueue.url, d.done.slice(i, i + SQL_BATCH)), lte(mktQueue.queuedAt, picked)))
+          .run();
+      }
+      if (d.sent > 0) sitesSent++;
+      urls += d.sent;
+      if (d.ok) {
+        this.backoff.delete(siteId);
+      } else if (this.maySend(siteId, 'queue')) {
+        failed++;
+        this.backOff(siteId, wait, now);
+      }
+    }
+    return { sites: sitesSent, urls, failed };
+  }
+
+  /** A site's send failed: the next try waits, longer each time. `had` is what it waited for before this one. */
+  private backOff(siteId: number, had: { failures: number; nextAt: number } | undefined, now: number): void {
+    const failures = (had?.failures ?? 0) + 1;
+    const nextAt = now + BACKOFF_MS[Math.min(failures, BACKOFF_MS.length) - 1]!;
+    // A service that said how long to wait (holdOff) is waited for at least that long.
+    const asked = this.backoff.get(siteId);
+    this.backoff.set(siteId, { failures, nextAt: asked && asked !== had && asked.nextAt > nextAt ? asked.nextAt : nextAt });
+  }
+
+  /**
+   * Send `urls` of a site: IndexNow when it is on, else Bing's own API when there is a key and Bing
+   * verified the site. Null when there is nowhere to send (`nowhere` says why).
+   */
+  async deliver(site: SiteRow, row: MktSiteRow, all: string[], why: SendFor): Promise<Delivery | null> {
+    const settings = this.settings.get();
+    const home = this.home(site)!;
+    // The others are done with too: left out, rather than failing the rest.
+    const own = this.sendable(site);
+    const urls: string[] = [];
+    const others: string[] = [];
+    for (const url of all) (own(url) ? urls : others).push(url);
+    if (urls.length === 0) return { done: all, sent: 0, ok: true };
+    let key = settings.indexNow ? row.indexNowKey : null;
+    let noKey: string | null = null;
+    if (settings.indexNow && !key) {
+      // Set up while IndexNow was off, or its key file could not be written then.
+      try {
+        key = await placeKey(this, site, () => {
+          if (!this.maySend(site.id, why)) throw conflict('Sending was turned off.');
+        });
+      } catch (err) {
+        noKey = `The IndexNow key file could not be written: ${err instanceof Error ? err.message : String(err)}`;
+      }
+      if (!this.maySend(site.id, why)) return { done: others, sent: 0, ok: false };
+    }
+    if (key) {
+      const res = await submitIndexNow(this.fetch, {
+        host: new URL(home).hostname,
+        key,
+        keyLocation: `${home}${key}.txt`,
+        urls: urls.slice(0, INDEXNOW_MAX_URLS),
+      }).catch((err: unknown) => ({ ok: false, status: null, message: err instanceof Error ? err.message : String(err), retryAfterMs: null }));
+      this.record(site.id, 'indexnow', urls.length, res.ok, res.status, res.message, urls[0]!);
+      if (res.retryAfterMs) this.holdOff(site.id, res.retryAfterMs);
+      if (res.ok) this.markSent(site.id, urls);
+      if (res.ok && why !== 'setup') await this.pingFeeds(site, why);
+      return res.ok ? { done: all, sent: urls.length, ok: true } : { done: others, sent: 0, ok: false };
+    }
+    const bingKey = this.settings.key('bing');
+    const atBing = this.atBing(site, row);
+    if (bingKey && atBing?.verified) {
+      const bing = new BingClient(bingKey, this.fetch);
+      const sent: string[] = [];
+      /** `why`: what kept Bing from taking them all. */
+      const done = (why: string | null): Delivery => {
+        if (sent.length > 0) {
+          this.record(site.id, 'bing', sent.length, true, 200, why && `Bing took ${sent.length} of ${urls.length}: ${why}`, sent[0]!);
+          this.markSent(site.id, sent);
+        }
+        return { done: [...others, ...sent], sent: sent.length, ok: why === null };
+      };
+      try {
+        // Bing refuses a whole batch bigger than what the site's quota has left: as many as it takes,
+        // and the rest wait for the next day.
+        const quota = await bing.getUrlSubmissionQuota(atBing.url);
+        const left = Math.min(quota.daily, quota.monthly);
+        for (let at = 0; at < Math.min(urls.length, left); at += BING_BATCH) {
+          if (!this.maySend(site.id, why)) return done('sending was turned off.');
+          const part = urls.slice(at, Math.min(at + BING_BATCH, left));
+          await bing.submitUrlBatch(atBing.url, part);
+          sent.push(...part);
+        }
+        this.settings.setProblem('bing', null);
+        if (sent.length < urls.length) {
+          this.holdOff(site.id, BACKOFF_MS.at(-1)!);
+          if (sent.length === 0) this.record(site.id, 'bing', urls.length, false, null, "The site's quota at Bing is used up for today.", urls[0]!);
+          return done("the site's quota for today is used up.");
+        }
+        return done(null);
+      } catch (err) {
+        if (!this.isOn) return done('Marketing was switched off.');
+        const message = err instanceof Error ? err.message : String(err);
+        if (err instanceof BingError && err.keyRefused) this.settings.setProblem('bing', message);
+        // Bing slows the whole account down, for an hour or more; a used-up quota lasts the day.
+        if (err instanceof BingError && (err.reason === 'throttled' || err.reason === 'quota')) this.holdOff(site.id, BACKOFF_MS.at(-1)!);
+        this.record(site.id, 'bing', urls.length - sent.length, false, err instanceof BingError ? err.httpStatus || null : null, message, urls[sent.length]!);
+        return done(message);
+      }
+    }
+    if (noKey) {
+      this.record(site.id, 'indexnow', urls.length, false, null, noKey, urls[0]!);
+      return { done: others, sent: 0, ok: false };
+    }
+    return null;
+  }
+
+  /** Why there is nowhere to send a site's pages (deliver), for people. */
+  nowhere(): string {
+    return `Nowhere to send pages: IndexNow is off in Settings → Marketing, and ${this.settings.key('bing') ? 'Bing has not verified the site' : 'there is no Bing key'}.`;
+  }
+
+  /** Don't send the site's pages again for `ms`: the service asked to wait. */
+  private holdOff(siteId: number, ms: number): void {
+    const now = Date.now();
+    const had = this.backoff.get(siteId);
+    this.backoff.set(siteId, { failures: had?.failures ?? 0, nextAt: Math.max(had?.nextAt ?? 0, now + ms) });
+  }
+
+  /** Tell the feed hub (WebSub) that a WordPress site's feed changed. Its answer is noted, never a reason to fail. */
+  async pingFeeds(site: SiteRow, why: SendFor): Promise<void> {
+    if (!this.maySend(site.id, why) || !this.settings.get().webSub || site.app !== 'wordpress') return;
+    const topics = feedTopicsFor(this.home(site)!.replace(/\/$/, ''));
+    const answers = await publishWebSub(this.fetch, { topics }).catch(() => []);
+    if (answers.length === 0) return;
+    const ok = answers.every((a) => a.ok);
+    this.record(site.id, 'websub', answers.length, ok, answers.find((a) => !a.ok)?.status ?? answers[0]!.status, ok ? null : (answers.find((a) => !a.ok)?.message ?? null), answers[0]!.topic);
+  }
+
+  /**
+   * The pages went out: Google is asked about them a day later (inspect.ts). For one that no sitemap
+   * lists yet, the time waits until a read finds it (pages.ts).
+   */
+  markSent(siteId: number, urls: string[], at = Date.now()): void {
+    const { db } = this.core;
+    const waits = db
+      .insert(mktSentPages)
+      .values({ siteId, url: sql.placeholder('url'), sentAt: at })
+      .onConflictDoUpdate({ target: [mktSentPages.siteId, mktSentPages.url], set: { sentAt: at } })
+      .prepare();
+    const sent = urls.map(asListed);
+    for (let i = 0; i < sent.length; i += SQL_BATCH) {
+      const part = sent.slice(i, i + SQL_BATCH);
+      db.transaction(() => {
+        const listed = db
+          .update(mktPages)
+          .set({ sentAt: at })
+          .where(and(eq(mktPages.siteId, siteId), inArray(mktPages.url, part)))
+          .returning({ url: mktPages.url })
+          .all();
+        const found = new Set(listed.map((p) => p.url));
+        for (const url of part) if (!found.has(url)) waits.run({ url });
+      });
+    }
+  }
+
+  /** Note a send for the Sent list. One a switch-off refused was no send: not noted. */
+  record(siteId: number, service: SendService, urls: number, ok: boolean, status: number | null, message: string | null, sample: string | null): void {
+    if (!ok && !this.isOn) return;
+    this.core.db.insert(mktSends).values({ siteId, service, at: Date.now(), urls, ok, status, message: message ? clip(message) : null, sample }).run();
+  }
+
+  /** Sends older than SENDS_KEEP_MS go, and pages that went out and never came into a sitemap. */
+  prune(now = Date.now()): number {
+    this.core.db.delete(mktSentPages).where(lt(mktSentPages.sentAt, now - UNLISTED_KEEP_MS)).run();
+    return this.core.db.delete(mktSends).where(lt(mktSends.at, now - SENDS_KEEP_MS)).run().changes;
+  }
+
+  // ------------------------------------------------------------ answers
+
+  sends(siteId: number, limit = 20): MarketingSendDto[] {
+    return this.core.db
+      .select()
+      .from(mktSends)
+      .where(eq(mktSends.siteId, siteId))
+      .orderBy(desc(mktSends.at), desc(mktSends.id))
+      .limit(limit)
+      .all()
+      .map((r) => ({ id: r.id, service: r.service as SendService, at: r.at, urls: r.urls, ok: r.ok, status: r.status, message: r.message, sample: r.sample }));
+  }
+
+  checksOf(row: MktSiteRow | undefined): MarketingCheckDto[] {
+    if (!row?.checks) return [];
+    try {
+      const list = JSON.parse(row.checks) as unknown;
+      return Array.isArray(list) ? (list as MarketingCheckDto[]) : [];
+    } catch {
+      return [];
+    }
+  }
+
+  dto(site: SiteRow): SiteMarketingDto {
+    const row = this.row(site.id);
+    const job = this.core.worker.activeSiteJob(site.id);
+    const atBing = this.atBing(site, row);
+    return {
+      canSetUp: this.canSetUp(site),
+      home: this.home(site),
+      setUpAt: row?.setUpAt ?? null,
+      setUpBy: row?.setUpBy ?? null,
+      notify: row?.notify ?? true,
+      aiTraining: (row?.aiTraining as AiTraining | null) ?? null,
+      aiTrainingDefault: this.settings.get().aiTraining,
+      indexNowKey: row?.indexNowKey ?? null,
+      changesFrom: this.changesFrom(site),
+      sitemaps: row?.sitemaps ? (JSON.parse(row.sitemaps) as string[]) : [],
+      sitemapsReadAt: row?.sitemapsReadAt ?? null,
+      sitemapError: row?.sitemapError ?? null,
+      pages: this.core.db.select({ n: count() }).from(mktPages).where(eq(mktPages.siteId, site.id)).get()?.n ?? 0,
+      queued: this.queued(site.id),
+      bing: { site: atBing?.url ?? null, verified: atBing?.verified ?? false, keySet: this.settings.key('bing') !== '' },
+      checks: this.checksOf(row),
+      checkedAt: row?.checkedAt ?? null,
+      sends: this.sends(site.id),
+      setupJob: job?.type === 'marketing.setup' ? job.id : null,
+    };
+  }
+
+  /** Sites -> Marketing: every site, with what Marketing knows of it. */
+  fleet(): MarketingFleetRowDto[] {
+    const all = this.core.db.select().from(sites).all().filter((s) => s.status !== 'deleting');
+    const rows = new Map(this.core.db.select().from(mktSites).all().map((r) => [r.siteId, r]));
+    const lastSends = new Map(
+      this.core.db
+        .select({ siteId: mktSends.siteId, at: max(mktSends.at) })
+        .from(mktSends)
+        .groupBy(mktSends.siteId)
+        .all()
+        .map((r) => [r.siteId, r.at ?? null]),
+    );
+    const lastOk = new Map(
+      this.core.db
+        .select({ siteId: mktSends.siteId, at: mktSends.at, ok: mktSends.ok })
+        .from(mktSends)
+        .where(sql`${mktSends.id} IN (SELECT max(id) FROM mkt_sends GROUP BY site_id)`)
+        .all()
+        .map((r) => [r.siteId, r.ok]),
+    );
+    const since = new Date(Date.now() - 28 * DAY).toISOString().slice(0, 10);
+    const linked = new Set(this.core.db.select({ siteId: siteSearchConsole.siteId }).from(siteSearchConsole).all().map((r) => r.siteId));
+    const numbers = new Map(
+      this.core.db
+        .select({ siteId: siteSearchDaily.siteId, clicks: sum(siteSearchDaily.clicks), impressions: sum(siteSearchDaily.impressions) })
+        .from(siteSearchDaily)
+        .where(gte(siteSearchDaily.day, since))
+        .groupBy(siteSearchDaily.siteId)
+        .all()
+        .map((r) => [r.siteId, { clicks: Number(r.clicks ?? 0), impressions: Number(r.impressions ?? 0) }]),
+    );
+    /** Set up, not set up, only a dev address: the page says one of the three. */
+    const group = (r: MarketingFleetRowDto) => (r.isLive ? (r.setUpAt ? 0 : 1) : 2);
+    return all
+      .map((site) => {
+        const row = rows.get(site.id);
+        const checks = this.checksOf(row);
+        const n = numbers.get(site.id);
+        return {
+          slug: site.slug,
+          title: site.title,
+          url: this.home(site),
+          kind: (isExternal(site) ? 'external' : 'hosted') as MarketingFleetRowDto['kind'],
+          isLive: isExternal(site) || ownHostOf(site) !== null,
+          setUpAt: row?.setUpAt ?? null,
+          notify: row?.notify ?? true,
+          lastSentAt: lastSends.get(site.id) ?? null,
+          lastSendOk: lastOk.get(site.id) ?? null,
+          problems: checks.filter((c) => c.state === 'fail').length,
+          warnings: checks.filter((c) => c.state === 'warn').length,
+          clicks: linked.has(site.id) ? (n?.clicks ?? 0) : null,
+          impressions: linked.has(site.id) ? (n?.impressions ?? 0) : null,
+        };
+      })
+      .sort((a, b) => group(a) - group(b) || a.title.localeCompare(b.title));
+  }
+}

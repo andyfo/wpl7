@@ -12,7 +12,8 @@ import {
   useSiteTraffic,
   useTrafficExclusions,
 } from '../api/hooks';
-import type { BackupDto, SiteDetail as SiteDetailDto } from '../../../shared/types';
+import type { BackupDto, SiteDetail as SiteDetailDto, SiteTrafficDto } from '../../../shared/types';
+import { REFERRER_SOURCE_LABELS, REFERRER_SOURCES, referrerSource, type ReferrerSource } from '../../../shared/referrerSources';
 import { ApiError, api } from '../api/client';
 import {
   Button,
@@ -35,7 +36,7 @@ import {
 } from '../components/ui';
 import { BarChart } from '../components/BarChart';
 import { DontCountDialog, NotCountedCard, exclusionFor } from '../components/visitors/NotCounted';
-import { SiteSearchConsoleTab } from '../components/searchConsole/SiteSearchConsoleTab';
+import { MODULE_UI, withModuleTabs } from '../modules';
 import { CidrSet } from '../../../shared/cidr';
 import {
   BackupActions,
@@ -82,7 +83,6 @@ import { moveBody, moveFreeze, type MoveQuiesce } from './siteMove';
 const SITE_TABS = [
   { id: 'overview', label: 'Overview' },
   { id: 'visitors', label: 'Visitors' },
-  { id: 'search', label: 'Search Console' },
   { id: 'backups', label: 'Backups' },
   { id: 'wordpress', label: 'WordPress' },
   { id: 'files', label: 'Files' },
@@ -93,7 +93,7 @@ const SITE_TABS = [
 ];
 
 /** A site hosted elsewhere has no container, FTP logins or traffic log here: what WPL7 Connect reaches. */
-const EXTERNAL_TABS = SITE_TABS.filter((t) => ['overview', 'search', 'backups', 'wordpress', 'files', 'database', 'settings'].includes(t.id));
+const EXTERNAL_TABS = SITE_TABS.filter((t) => ['overview', 'backups', 'wordpress', 'files', 'database', 'settings'].includes(t.id));
 
 /** A PHP site has everything but WordPress. */
 const PHP_TABS = SITE_TABS.filter((t) => t.id !== 'wordpress');
@@ -102,7 +102,6 @@ const PHP_TABS = SITE_TABS.filter((t) => t.id !== 'wordpress');
 const CONTAINER_TABS = [
   { id: 'overview', label: 'Overview' },
   { id: 'visitors', label: 'Visitors' },
-  { id: 'search', label: 'Search Console' },
   { id: 'deploys', label: 'Deploys' },
   { id: 'logs', label: 'Logs' },
   { id: 'database', label: 'Database' },
@@ -110,12 +109,16 @@ const CONTAINER_TABS = [
   { id: 'settings', label: 'Settings' },
 ];
 
+const moduleTab = (id: string) => MODULE_UI.flatMap((ui) => ui.siteTabs ?? []).find((t) => t.id === id);
+
 export function SiteDetail() {
   const { slug = '' } = useParams();
   const site = useSite(slug);
+  const meta = useMeta();
   const creation = useSiteCreation(slug, site.data);
-  const tabs =
+  const coreTabs =
     site.data?.kind === 'external' ? EXTERNAL_TABS : site.data?.app === 'php' ? PHP_TABS : site.data?.app === 'container' ? CONTAINER_TABS : SITE_TABS;
+  const tabs = withModuleTabs(coreTabs, site.data, meta.data);
   const [tab, setTab] = useTabParam(tabs);
 
   // A create that failed removes the site it was making, unless its clean-up failed too. The site
@@ -172,7 +175,11 @@ export function SiteDetail() {
 
       {tab === 'overview' && (external ? <ExternalOverview slug={slug} /> : <OverviewTab slug={slug} />)}
       {tab === 'visitors' && <VisitorsTab slug={slug} />}
-      {tab === 'search' && <SiteSearchConsoleTab key={slug} slug={slug} />}
+      {(() => {
+        // A module's tab: present in `tabs` only while its module is on.
+        const ModuleTab = tabs.some((t) => t.id === tab) ? moduleTab(tab)?.Component : undefined;
+        return ModuleTab ? <ModuleTab key={slug} slug={slug} site={s} /> : null;
+      })()}
       {tab === 'security' && <SiteSecurityTab slug={slug} />}
       {tab === 'backups' && <BackupsTab slug={slug} />}
       {tab === 'wordpress' && <WordPressTab slug={slug} />}
@@ -679,7 +686,7 @@ function GoLiveModal({ slug, php, onClose }: { slug: string; php: boolean; onClo
             label={
               <span>
                 Allow search engines
-                <span className="block text-xs text-neutral-500">Unticks Discourage search engines in WordPress.</span>
+                <span className="block text-xs text-neutral-500">Unticks Discourage search engines in WordPress. Turn off for staging.</span>
               </span>
             }
           />
@@ -837,10 +844,18 @@ function VisitorsTab({ slug }: { slug: string }) {
           )}
         </Card>
         <Card title="Where visitors came from">
+          <SourceShares sources={t.sources} />
           {t.topReferrers.length === 0 ? (
             <EmptyState>No referrals recorded.</EmptyState>
           ) : (
-            <TrafficList rows={t.topReferrers.map((r) => ({ key: r.referrer, label: r.referrer, views: r.views }))} />
+            <TrafficList
+              rows={t.topReferrers.map((r) => ({
+                key: r.referrer,
+                label: r.referrer,
+                views: r.views,
+                note: SOURCE_NOTE[referrerSource(r.referrer)],
+              }))}
+            />
           )}
         </Card>
         <Card title="Countries">
@@ -874,13 +889,17 @@ function VisitorsTab({ slug }: { slug: string }) {
                   label: c.crawler,
                   views: c.requests,
                   hint: `last seen ${timeAgo(c.lastSeenAt)}`,
+                  note: crawlerTrouble(c),
+                  noteTone: 'warn',
                 }))}
               />
-              <p className="mt-2 text-xs text-neutral-400">Requests, not visitors.</p>
+              <p className="mt-2 text-xs text-neutral-400">Requests, not visitors. Not found: 404. Refused: 401, 403 or 429. Failed: 5xx.</p>
             </>
           )}
         </Card>
       </div>
+
+      <MissingPagesCard rows={t.missingPages} siteUrl={site.data?.url} />
 
       <Card title="Busiest addresses">
         {!t.ipsCollected ? (
@@ -976,11 +995,116 @@ function pageHref(siteUrl: string | undefined, path: string): string | undefined
   }
 }
 
+/** A referrer's kind, beside it in the list; other sites need no word. */
+const SOURCE_NOTE: Record<ReferrerSource, string | undefined> = {
+  search: 'search',
+  ai: 'AI',
+  social: 'social',
+  other: undefined,
+  direct: undefined,
+};
+
+/** Page views by the kind of site that sent them, as one bar with its parts. */
+function SourceShares({ sources }: { sources: Record<ReferrerSource, number> }) {
+  const total = REFERRER_SOURCES.reduce((a, k) => a + sources[k], 0);
+  if (total === 0) return null;
+  const tone: Record<ReferrerSource, string> = {
+    search: 'bg-sky-500',
+    ai: 'bg-violet-500',
+    social: 'bg-amber-500',
+    other: 'bg-emerald-500',
+    direct: 'bg-neutral-300',
+  };
+  const shown = REFERRER_SOURCES.filter((k) => sources[k] > 0);
+  return (
+    <div className="mb-4 space-y-2">
+      <div className="flex h-2 overflow-hidden rounded-full bg-neutral-100" aria-hidden>
+        {shown.map((k) => (
+          <span key={k} className={tone[k]} style={{ width: `${(sources[k] / total) * 100}%` }} />
+        ))}
+      </div>
+      <ul className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-neutral-600">
+        {shown.map((k) => (
+          <li key={k} className="flex items-center gap-1.5">
+            <span className={`inline-block h-2 w-2 rounded-full ${tone[k]}`} aria-hidden />
+            {REFERRER_SOURCE_LABELS[k]}
+            <span className="tabular-nums text-neutral-400">{Math.round((sources[k] / total) * 100)}%</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** What went wrong for a crawler, in a few words; nothing when nothing did. */
+function crawlerTrouble(c: { missing: number; refused: number; failed: number }): string | undefined {
+  const parts = [
+    c.missing > 0 && `${c.missing.toLocaleString()} not found`,
+    c.refused > 0 && `${c.refused.toLocaleString()} refused`,
+    c.failed > 0 && `${c.failed.toLocaleString()} failed`,
+  ].filter(Boolean);
+  return parts.length > 0 ? parts.join(' · ') : undefined;
+}
+
+/** Pages that answered 404: links to fix, or old addresses worth a redirect. */
+function MissingPagesCard({ rows, siteUrl }: { rows: SiteTrafficDto['missingPages']; siteUrl: string | undefined }) {
+  return (
+    <Card title="Missing pages">
+      {rows.length === 0 ? (
+        <EmptyState>No page answered "not found" in this period.</EmptyState>
+      ) : (
+        <>
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-xs uppercase tracking-wide text-neutral-400">
+                <th className="pb-2">Page</th>
+                <th className="pb-2 text-right">Asked</th>
+                <th className="pb-2 text-right">By crawlers</th>
+                <th className="pb-2">Linked from</th>
+                <th className="pb-2 text-right">Last asked</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => {
+                const href = pageHref(siteUrl, row.path);
+                return (
+                  <tr key={row.path} className="border-t border-neutral-100">
+                    <td className="max-w-0 py-2 pr-3">
+                      {href ? (
+                        <a href={href} target="_blank" rel="noreferrer" className="block truncate font-mono text-xs text-neutral-800 hover:underline" title={href}>
+                          {row.path}
+                        </a>
+                      ) : (
+                        <span className="block truncate font-mono text-xs" title={row.path}>
+                          {row.path}
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-2 pr-3 text-right tabular-nums">{row.requests.toLocaleString()}</td>
+                    <td className="py-2 pr-3 text-right tabular-nums text-neutral-500">
+                      {row.crawlerRequests > 0 ? row.crawlerRequests.toLocaleString() : '–'}
+                    </td>
+                    <td className="max-w-[12rem] truncate py-2 pr-3 text-neutral-600">{row.referrer ?? '–'}</td>
+                    <td className="py-2 text-right text-xs text-neutral-500">{timeAgo(row.lastSeenAt)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          <p className="mt-2 text-xs text-neutral-400">
+            Fix the link where it is, or add a redirect to the page that replaced it.
+          </p>
+        </>
+      )}
+    </Card>
+  );
+}
+
 /** Shared "label + count + share" list, with the bar carrying the proportion. */
 function TrafficList({
   rows,
 }: {
-  rows: { key: string; label: string; views: number; hint?: string; href?: string }[];
+  rows: { key: string; label: string; views: number; hint?: string; href?: string; note?: string; noteTone?: 'muted' | 'warn' }[];
 }) {
   const max = Math.max(...rows.map((r) => r.views), 1);
   return (
@@ -1004,8 +1128,9 @@ function TrafficList({
               <ExternalLinkIcon />
             </a>
           ) : (
-            <span className="relative truncate text-neutral-800" title={r.hint ?? r.label}>
-              {r.label}
+            <span className="relative flex min-w-0 items-baseline gap-2" title={r.hint ?? r.label}>
+              <span className="truncate text-neutral-800">{r.label}</span>
+              {r.note && <span className={`shrink-0 text-xs ${r.noteTone === 'warn' ? 'text-amber-700' : 'text-neutral-400'}`}>{r.note}</span>}
             </span>
           )}
           <span className="relative shrink-0 tabular-nums text-neutral-500">{r.views.toLocaleString()}</span>

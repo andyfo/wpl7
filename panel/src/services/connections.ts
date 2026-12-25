@@ -25,6 +25,7 @@ import { pluginFolderZip, pluginHeaderVersion } from '../lib/zipWriter.js';
 import { OutboundRefusedError, assertAllowedSource, type LookupFn } from '../lib/outboundGuard.js';
 import { probeExternal, type ExternalProbe } from '../lib/httpProbe.js';
 import type { JobWorker } from '../jobs/worker.js';
+import type { Hooks } from '../modules/hooks.js';
 import type { ServerRegistry } from '../servers/registry.js';
 import type { SettingsService } from './settings.js';
 import type { Logger } from './index.js';
@@ -89,9 +90,12 @@ export interface HeartbeatResult {
   failed: number;
 }
 
-/** What the alerts need to hear from the hourly check (services/alerts.ts). */
+/** Who hears what happens to a connected site. */
 export interface ConnectionEvents {
+  /** The alerts, of each hourly check (services/alerts.ts). */
   checked(site: SiteRow, conn: SiteConnectionRow): Promise<void>;
+  /** The modules, of a new address (src/modules/hooks.ts). */
+  hooks: Pick<Hooks, 'emit'>;
 }
 
 export class ConnectionsService {
@@ -602,7 +606,12 @@ export class ConnectionsService {
       if (Object.keys(patch).length > 0) this.mark(row.id, patch);
       if (Object.keys(sitePatch).length > 0) this.db.update(sites).set({ ...sitePatch, updatedAt: now }).where(eq(sites.id, site.id)).run();
     });
-    return this.db.select().from(sites).where(eq(sites.id, site.id)).get()!;
+    const updated = this.db.select().from(sites).where(eq(sites.id, site.id)).get()!;
+    if (body.useNewHome) {
+      const domainsOf = (s: SiteRow) => JSON.parse(s.domains) as string[];
+      this.events?.hooks.emit('site.domainsChanged', { siteId: site.id, slug: site.slug, before: domainsOf(site), after: domainsOf(updated) });
+    }
+    return updated;
   }
 
   /** The address the site says it has now, when it is not the bound one. */

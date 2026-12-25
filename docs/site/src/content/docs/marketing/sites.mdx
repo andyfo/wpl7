@@ -1,0 +1,43 @@
+---
+title: Marketing across sites
+description: "See every site's search engine setup, last send, checks and Google clicks on one page."
+sidebar:
+  order: 7
+since: 0.7.0
+sources:
+  - panel/web/src/modules/marketing/fleet/MarketingSites.tsx
+  - panel/src/modules/marketing/service.ts
+---
+
+import Screenshot from '~/components/Screenshot.astro';
+
+**Sites → Marketing** lists every site with what [Marketing](/docs/marketing/overview/) knows of it.
+Choose a site to open its [Marketing tab](/docs/marketing/site/).
+
+<Screenshot name="marketing-sites" alt="Sites → Marketing: each site's search engine setup, last send, checks, and Google clicks and impressions" />
+
+## Read the list
+
+| Column | Shows |
+|---|---|
+| **Site** | The site's title and address |
+| **Search engines** | **Set up**, **Set up, not sending**, **Not set up**, or **Not live** for a site with only its dev address |
+| **Last sent** | When the panel last sent the site's pages or sitemaps, and whether that failed |
+| **Checks** | How many problems and warnings its last [checks](/docs/marketing/checks/#read-the-checks) found, or **Fine** |
+| **Clicks** and **Shown** | Google's clicks and impressions over the last 28 days, for a site linked to Search Console |
+
+Set-up sites come first, then those not set up, then those not live, each group by title. A site being
+deleted is left out.
+
+## Limits
+
+- Only Google's numbers are in the list. Bing, AI answers and speed are on each site's tab.
+- Google's numbers are as fresh as the last fetch, which runs every 6 hours.
+- With Marketing off, the page says so, and links to **Settings → Marketing**.
+
+## Related
+
+- [Marketing](/docs/marketing/overview/)
+- [A site's Marketing tab](/docs/marketing/site/)
+- [Google Search Console](/docs/integrations/search-console/)
+- [The Sites list](/docs/sites/overview/)
