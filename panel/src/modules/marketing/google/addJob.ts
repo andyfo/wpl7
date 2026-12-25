@@ -2,7 +2,7 @@
 import { z } from 'zod';
 import { ConnectFiles, HostedFiles, isExternal, loadSite, type CoreServices, type FilesBackend, type JobContext, type SiteRow } from '../../api.js';
 import { checkpoint, marketingOf } from '../runtime.js';
-import { GoogleError, type VerifyTarget } from './searchConsole.js';
+import { GoogleError, type AccountInUse, type VerifyTarget } from './searchConsole.js';
 
 export const siteSearchConsoleAddPayload = z.object({
   siteId: z.number().int(),
@@ -33,28 +33,37 @@ export async function siteSearchConsoleAdd(ctx: JobContext<z.infer<typeof siteSe
   marketingOf(s).marketing.choose(site.id, { google: true });
 }
 
-/** The add itself, for this job and for Marketing's setup (setupJob.ts), which runs it in its own. */
-export async function addToSearchConsole(ctx: JobContext<unknown>, s: CoreServices, site: SiteRow, method: 'dns' | 'file', by: string | null): Promise<void> {
+/**
+ * The add itself, for this job and for Marketing's setup (setupJob.ts), which runs it in its own. All of it
+ * is for one account: another that signs in meanwhile gets nothing of it.
+ */
+export async function addToSearchConsole(
+  ctx: JobContext<unknown>,
+  s: CoreServices,
+  site: SiteRow,
+  method: 'dns' | 'file',
+  by: string | null,
+  account = marketingOf(s).searchConsole.accountInUse(),
+): Promise<void> {
   const { searchConsole: sc, marketing: m } = marketingOf(s);
-  const account = sc.accountInUse();
-  /** Before each step that is for this account alone: its proof on the site or in DNS, and the property. */
+  /** Before each step: its proof on the site or in DNS, and the property. */
   const goOn = () => {
     checkpoint(ctx, m);
-    if (!account.stands()) throw new Error('The Google account was changed or disconnected meanwhile.');
+    account.assertStands();
   };
   const problem = (await sc.addOptions(site))[method].problem;
   if (problem) throw new Error(problem);
   const target = sc.addTarget(site, method);
 
   ctx.info(`Asking Google how to verify ${target.property}…`);
-  const token = await sc.verificationToken(target);
+  const token = await sc.verificationToken(target, account);
   if (method === 'dns') await placeRecord(ctx, s, target.identifier, token, goOn);
   else await placeFile(ctx, s, site, token, goOn);
 
-  await verify(ctx, s, target, goOn);
+  await verify(ctx, s, target, account, goOn);
   goOn();
   ctx.info('Adding it to Search Console…');
-  await sc.addProperty(target.property);
+  await sc.addProperty(target.property, account);
   goOn();
 
   const linked = sc.linkRow(site.id);
@@ -103,13 +112,13 @@ export async function filesOf(s: CoreServices, site: SiteRow): Promise<FilesBack
 }
 
 /** Ask Google to verify until it finds the token, or the attempts run out. */
-async function verify(ctx: JobContext<unknown>, s: CoreServices, target: VerifyTarget, goOn: () => void): Promise<void> {
+async function verify(ctx: JobContext<unknown>, s: CoreServices, target: VerifyTarget, account: AccountInUse, goOn: () => void): Promise<void> {
   const sc = marketingOf(s).searchConsole;
   const attempts = target.method === 'DNS_TXT' ? DNS_ATTEMPTS : FILE_ATTEMPTS;
   for (let attempt = 1; ; attempt++) {
     goOn();
     try {
-      await sc.verify(target);
+      await sc.verify(target, account);
       ctx.info('Google verified it.');
       return;
     } catch (err) {

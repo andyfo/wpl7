@@ -47,7 +47,7 @@ export class FakeInternet {
   crux: Record<'PHONE' | 'DESKTOP', unknown | null> = { PHONE: null, DESKTOP: null };
   bing = new FakeBing();
   google = new FakeGoogle();
-  /** What an AI service answers, by its address without the path. */
+  /** What another service answers, an AI one or PageSpeed say, by its address without the path. */
   ai = new Map<string, () => Response>();
   /** Awaited once a request is answered, before the answer gets back: how a test holds one up on the way. */
   hold: ((url: string) => Promise<void>) | null = null;

@@ -482,7 +482,7 @@ export interface SiteBingDto {
   keyProblem: string | null;
   /** Whether the site is to be in Bing Webmaster Tools: chosen in Set up. */
   used: boolean;
-  /** The site as Bing has it, once added; and whether Bing verified it. */
+  /** The site as Bing has it, once added; and whether the account of the Bing key has it verified. */
   site: string | null;
   verified: boolean;
   syncedAt: number | null;

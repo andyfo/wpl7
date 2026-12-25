@@ -1,5 +1,5 @@
 // @docs marketing/overview, marketing/sites
-import { and, count, desc, eq, gte, inArray, lt, lte, max, sql, sum } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, isNotNull, lt, lte, max, sql, sum } from 'drizzle-orm';
 import { conflict, isContainerApp, isExternal, jobs, ModuleOffError, siteScheme, sites, Turns, type CoreServices, type FetchFn, type Logger, type PageFetch, type SiteRow } from '../api.js';
 import type {
   AiTraining,
@@ -10,7 +10,7 @@ import type {
   SiteMarketingDto,
 } from '../../../shared/marketing/types.js';
 import type { MarketingSetupBody } from '../../../shared/marketing/schemas.js';
-import { BingClient, BingError, sameSite } from './bing/client.js';
+import { BingClient, BingError, sameSite, type BingSite } from './bing/client.js';
 import type { BingLive } from './bing/view.js';
 import { fileElsewhere, ownHostNeeded, ownHostOf } from './google/searchConsole.js';
 import { MAX_URLS as INDEXNOW_MAX_URLS, submitIndexNow } from './indexnow.js';
@@ -102,6 +102,9 @@ export class MarketingService {
   readonly watchDue = new Set<number>();
   /** What Bing said when a site's Bing view was last opened, and of which address (bing/view.ts). */
   readonly bingLive = new Map<number, { at: number; url: string; value: BingLive }>();
+  /** What Bing is asked of its account is numbered in the order it is asked, and what is kept of a site with it (keepBing). */
+  private bingAsked = 0;
+  private readonly bingKept = new Map<number, number>();
   /** Properties whose URL Inspection allowance is used up, each with the day it was (google/inspect.ts). */
   readonly inspectSpent = new Map<string, string>();
   /**
@@ -172,6 +175,7 @@ export class MarketingService {
     this.sitemapsDue.clear();
     this.watchDue.clear();
     this.bingLive.clear();
+    this.bingKept.clear();
     this.inspectSpent.clear();
   }
 
@@ -290,13 +294,68 @@ export class MarketingService {
   }
 
   /**
-   * The site as Bing Webmaster Tools lists it, and whether Bing verified it. Null when it was never
-   * there, when it is not to be, and once it moved: what Bing said was of its old address, until it is
-   * set up at the new one.
+   * The site as Bing Webmaster Tools lists it, and whether the account of the Bing key has it verified
+   * (recheckBing). Null when it was never there, when it is not to be, and once it moved: what Bing said was
+   * of its old address, until it is set up at the new one.
    */
   atBing(site: SiteRow, row = this.row(site.id)): { url: string; verified: boolean } | null {
     const home = this.home(site);
     return row?.bingSite && home && this.uses('bing', site, row) && sameSite(row.bingSite, home) ? { url: row.bingSite, verified: row.bingVerified } : null;
+  }
+
+  /**
+   * Keep how the account of the Bing key has the site, unless an answer that was asked for later is kept
+   * already. When that changes, whatever else Bing said of the site before is dropped.
+   */
+  keepBing(siteId: number, url: string, verified: boolean, asked = ++this.bingAsked): void {
+    if ((this.bingKept.get(siteId) ?? 0) > asked) return;
+    this.bingKept.set(siteId, asked);
+    const row = this.ensureRow(siteId);
+    if (row.bingSite === url && row.bingVerified === verified) return;
+    this.update(siteId, { bingSite: url, bingVerified: verified, bingSyncError: null });
+    this.bingLive.delete(siteId);
+  }
+
+  /**
+   * Ask Bing which sites the account of its key has verified, and keep it for each site that was put in Bing.
+   * What is kept of them was said to the key before, which may be another account's, or before Bing took one
+   * off. A site this account does not have keeps its address here: its own account's key, saved again, finds
+   * it. When Bing does not answer, nothing changes.
+   */
+  async recheckBing(): Promise<void> {
+    const key = this.keyInUse('bing');
+    const put = this.core.db.select({ siteId: mktSites.siteId }).from(mktSites).where(isNotNull(mktSites.bingSite)).all();
+    if (!key || put.length === 0) return;
+    const asked = ++this.bingAsked;
+    let listed: BingSite[];
+    try {
+      listed = await new BingClient(key.key, key.fetch).getUserSites();
+    } catch (err) {
+      if (err instanceof BingError && err.keyRefused) key.note(err.message);
+      return;
+    }
+    if (!this.isOn || !key.stands()) return;
+    for (const { siteId } of put) {
+      // None once the site is deleted.
+      const url = this.row(siteId)?.bingSite;
+      if (!url) continue;
+      const at = listed.find((x) => sameSite(x.url, url));
+      this.keepBing(siteId, at?.url ?? url, at?.verified ?? false, asked);
+    }
+  }
+
+  /** After a request Bing refused: a key it does not take shows in Settings, and a site it does not let the key use is asked about again. */
+  async heedBing(key: KeyInUse, err: unknown): Promise<void> {
+    if (!(err instanceof BingError)) return;
+    if (err.keyRefused) key.note(err.message);
+    if (err.reason === 'not-authorized' && key.stands()) await this.recheckBing();
+  }
+
+  /** Settings has another Bing key now, or none: what Bing said until then, it said to the one before. */
+  async bingKeyChanged(): Promise<void> {
+    this.bingLive.clear();
+    this.core.db.update(mktSites).set({ bingSyncError: null }).run();
+    await this.recheckBing();
   }
 
   /** Why the site's own pages are not opened now; null when they are. A site someone disconnected is left alone. */
@@ -442,16 +501,29 @@ export class MarketingService {
     this.sitemapsDue.delete(siteId);
   }
 
-  /** Whether pages of the site may go out now. A run asks before each request: Stop, Send changed pages off and the switch end it there. */
-  private maySend(siteId: number, why: SendFor): boolean {
+  /**
+   * Whether a set-up of the site is under way, or about to start. It sends all of the site's pages, those that
+   * wait among them. Sent beside it as well, they would go twice, and Bing counts each. What still waits after
+   * it goes with the next tick.
+   */
+  private settingUp(siteId: number): boolean {
+    return this.setupDue.has(siteId) || this.core.worker.activeSiteJob(siteId)?.type === 'marketing.setup';
+  }
+
+  /**
+   * Why no more pages of the site go out now, for people; null while they may. A run asks before each request:
+   * Stop, Send changed pages off and the switch end it there, and a set-up what the queue was sending.
+   */
+  private sendingEnded(siteId: number, why: SendFor): string | null {
     const row = this.row(siteId);
-    return this.isOn && !!row?.setUpAt && (why === 'now' || row.notify);
+    if (!this.isOn || !row?.setUpAt || !(why === 'now' || row.notify)) return 'sending was turned off.';
+    return why === 'queue' && this.settingUp(siteId) ? 'the setup sends the others.' : null;
   }
 
   /**
    * The site and its row, when what waits for it can go now. A site that is not to send any more has it
    * dropped. A stopped one's waits until it runs, as what the engines would find there is an error, and a
-   * disconnected one's until it is connected again.
+   * disconnected one's until it is connected again. While a site is set up, what waits goes with that.
    */
   private sender(siteId: number): { site: SiteRow; row: MktSiteRow } | null {
     const site = this.site(siteId);
@@ -460,7 +532,7 @@ export class MarketingService {
       this.dropWaiting(siteId);
       return null;
     }
-    return this.cannotOpen(site) === null ? { site, row } : null;
+    return this.cannotOpen(site) === null && !this.settingUp(siteId) ? { site, row } : null;
   }
 
   /** The way a site's pages go as Settings are now (deliver). */
@@ -525,8 +597,8 @@ export class MarketingService {
       urls += d.sent;
       if (d.ok) {
         this.backoff.delete(way);
-      } else if (this.way(siteId) === way && this.maySend(siteId, 'queue')) {
-        // Settings changed meanwhile are no failure: the rest goes where they say next.
+      } else if (this.way(siteId) === way && this.sendingEnded(siteId, 'queue') === null) {
+        // Settings changed meanwhile, or a set-up that began, are no failure: the rest goes where they say next, or with it.
         failed++;
         this.backOff(way, wait, now);
       }
@@ -573,12 +645,12 @@ export class MarketingService {
       // Set up while IndexNow was off, or its key file could not be written then.
       try {
         key = await placeKey(this, site, () => {
-          if (!this.maySend(site.id, why) || !indexNow()) throw conflict('Sending was turned off.');
+          if (this.sendingEnded(site.id, why) || !indexNow()) throw conflict('Sending was turned off.');
         });
       } catch (err) {
         noKey = `The IndexNow key file could not be written: ${err instanceof Error ? err.message : String(err)}`;
       }
-      if (!this.maySend(site.id, why)) return { done: others, sent: 0, ok: false };
+      if (this.sendingEnded(site.id, why)) return { done: others, sent: 0, ok: false };
       if (!indexNow()) key = noKey = null;
     }
     if (key) {
@@ -608,9 +680,10 @@ export class MarketingService {
         }
         return { done: [...others, ...sent], sent: sent.length, ok: why === null, ...(why ? { why } : {}) };
       };
-      /** What a person ended while Bing was asked: sending, or the use of this key. Null while neither is. */
+      /** What ended while Bing was asked: sending, or the use of this key. Null while neither did. */
       const ended = (): Delivery | Promise<Delivery | null> | null => {
-        if (!this.maySend(site.id, why)) return done('sending was turned off.');
+        const over = this.sendingEnded(site.id, why);
+        if (over) return done(over);
         if (bingKey.stands()) return null;
         // With nothing sent yet, from the start again as Settings are now.
         if (sent.length === 0) return this.deliver(site, this.row(site.id) ?? row, all, why);
@@ -640,10 +713,10 @@ export class MarketingService {
         // Refused by a switch-off, or said of a key that is not used any more: not the site's to wait out.
         if (!this.isOn || !bingKey.stands()) return ended();
         const message = err instanceof Error ? err.message : String(err);
-        if (err instanceof BingError && err.keyRefused) bingKey.note(message);
         // Bing slows the whole account down, for an hour or more; a used-up quota lasts the day.
         if (err instanceof BingError && (err.reason === 'throttled' || err.reason === 'quota')) this.holdOff(way, BACKOFF_MS.at(-1)!);
         this.record(site.id, 'bing', urls.length - sent.length, false, err instanceof BingError ? err.httpStatus || null : null, message, urls[sent.length]!);
+        await this.heedBing(bingKey, err);
         return done(message);
       }
     }
@@ -668,7 +741,7 @@ export class MarketingService {
 
   /** Tell the feed hub (WebSub) that a WordPress site's feed changed. Its answer is noted, never a reason to fail. */
   async pingFeeds(site: SiteRow, why: SendFor): Promise<void> {
-    if (!this.maySend(site.id, why) || !this.settings.get().webSub || site.app !== 'wordpress') return;
+    if (this.sendingEnded(site.id, why) || !this.settings.get().webSub || site.app !== 'wordpress') return;
     const topics = feedTopicsFor(this.home(site)!.replace(/\/$/, ''));
     const answers = await publishWebSub(this.fetch, { topics }).catch(() => []);
     if (answers.length === 0) return;

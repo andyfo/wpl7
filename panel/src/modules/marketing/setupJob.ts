@@ -200,7 +200,9 @@ export async function setUpBing(ctx: JobContext<unknown>, s: CoreServices, m: Ma
         else ctx.warn(`The site already has a ${path}. Add <user>${code}</user> to it next to the one there, then set up again.`);
       }
     }
-    m.update(site.id, { bingSite: listed.url, bingVerified: verified });
+    // Said of the account of a key that is gone by now, it is not kept (said below).
+    if (!key.stands()) throw conflict('The Bing key was changed or removed.');
+    m.keepBing(site.id, listed.url, verified);
     key.note(null);
     if (!verified) {
       ctx.warn('Bing has not verified the site yet. Set up again later.');
@@ -254,7 +256,7 @@ async function setUpGoogle(ctx: JobContext<unknown>, s: CoreServices, site: Site
         return;
       }
       ctx.info('Google: adding the site to Search Console, verified by a file on the site…');
-      await addToSearchConsole(ctx, s, site, 'file', by);
+      await addToSearchConsole(ctx, s, site, 'file', by, account);
     } catch (err) {
       if (!over(err)) ctx.warn(`Google: ${errMsg(err)}${left}`);
       return;
@@ -263,7 +265,7 @@ async function setUpGoogle(ctx: JobContext<unknown>, s: CoreServices, site: Site
   for (const sitemap of sitemaps) {
     checkpoint(ctx, m);
     try {
-      await sc.submitSitemap(site, sitemap);
+      await sc.submitSitemap(site, sitemap, account);
       m.record(site.id, 'google-sitemap', 1, true, 200, null, sitemap);
     } catch (err) {
       if (over(err)) return;

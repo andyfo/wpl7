@@ -83,7 +83,7 @@ export const mktSites = sqliteTable('mkt_sites', {
   indexNowKey: text('index_now_key'),
   /** AI training for this site: 'allow', 'block', or NULL for what Settings says. */
   aiTraining: text('ai_training'),
-  /** The site's address in Bing Webmaster Tools once added, and whether Bing verified it. */
+  /** The site's address in Bing Webmaster Tools once added, and whether the account of the Bing key has it verified. */
   bingSite: text('bing_site'),
   bingVerified: integer('bing_verified', { mode: 'boolean' }).notNull().default(false),
   /** The sitemaps found (JSON string[]), when they were read, and what went wrong. */

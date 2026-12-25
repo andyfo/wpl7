@@ -123,6 +123,14 @@ export interface VerifyTarget {
   method: 'DNS_TXT' | 'FILE';
 }
 
+/** The Google account that was connected when some work began (SearchConsoleService.accountInUse). */
+export interface AccountInUse {
+  /** Whether it is the connected one still. Signed in again, it is. */
+  stands(): boolean;
+  /** Throws once it is not. */
+  assertStands(): void;
+}
+
 /** An answer of Google's other than success, in its own words. */
 export class GoogleError extends AppError {
   constructor(
@@ -632,12 +640,19 @@ export class SearchConsoleService {
   }
 
   /**
-   * For work that takes several calls: whether the account connected now still is, asked again later. What
-   * Google gives for one account, a proof that a site is its own above all, is no use to another.
+   * The account connected now, for work that takes several calls, or that changes something at Google. What
+   * Google gives for one account, a proof that a site is its own above all, is no use to another, and what is
+   * added goes into the account that is asked.
    */
-  accountInUse(): { stands: () => boolean } {
+  accountInUse(): AccountInUse {
     const account = this.account();
-    return { stands: () => account !== null && this.isConnectedAccount(account.email, account.sub ?? null) };
+    const stands = () => account !== null && this.isConnectedAccount(account.email, account.sub ?? null);
+    return {
+      stands,
+      assertStands: () => {
+        if (!stands()) throw conflict('The Google account was changed or disconnected meanwhile.');
+      },
+    };
   }
 
   private fail(problem: string): ConnectResult {
@@ -754,10 +769,15 @@ export class SearchConsoleService {
     }
   }
 
-  /** One call to a Google API with the account's access token: a new token once, if Google ended the old one early. */
-  private async call<T>(method: 'GET' | 'POST' | 'PUT', url: string, body?: unknown): Promise<T> {
+  /**
+   * One call to a Google API with the account's access token: a new token once, if Google ended the old one
+   * early. One that is for a certain account (`as`) goes to no other: getting access takes a moment, in which
+   * another may sign in.
+   */
+  private async call<T>(method: 'GET' | 'POST' | 'PUT', url: string, body?: unknown, as?: AccountInUse): Promise<T> {
     for (let attempt = 0; ; attempt++) {
       const token = await this.accessToken();
+      as?.assertStands();
       const res = await this.send(url, {
         method,
         headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
@@ -1402,7 +1422,7 @@ export class SearchConsoleService {
   }
 
   /** Submit a sitemap on one of the site's own hostnames, and under the property's address for a URL-prefix one. */
-  async submitSitemap(site: SiteRow, url: string): Promise<SiteSearchSitemapsDto> {
+  async submitSitemap(site: SiteRow, url: string, as = this.accountInUse()): Promise<SiteSearchSitemapsDto> {
     const row = this.requireLink(site);
     let parsed: URL;
     try {
@@ -1417,7 +1437,7 @@ export class SearchConsoleService {
           : `A sitemap has to be under ${row.property}, the linked property.`,
       );
     }
-    await this.call('PUT', `${GOOGLE.webmasters}/sites/${encodeURIComponent(row.property)}/sitemaps/${encodeURIComponent(parsed.href)}`);
+    await this.call('PUT', `${GOOGLE.webmasters}/sites/${encodeURIComponent(row.property)}/sitemaps/${encodeURIComponent(parsed.href)}`, undefined, as);
     return this.sitemaps(site);
   }
 
@@ -1480,28 +1500,25 @@ export class SearchConsoleService {
     return '';
   }
 
-  // ------------------------------------------------------------ adding a site (google/addJob.ts)
+  // ------------------------------------------------------------ adding a site (google/addJob.ts), to one account
 
   /** The token Google looks for: a TXT record's content (`google-site-verification=…`), or a file's name. */
-  async verificationToken(target: VerifyTarget): Promise<string> {
-    const answer = await this.call<{ token?: string }>('POST', `${GOOGLE.verification}/token`, {
-      site: { type: target.type, identifier: target.identifier },
-      verificationMethod: target.method,
-    });
+  async verificationToken(target: VerifyTarget, as: AccountInUse): Promise<string> {
+    const body = { site: { type: target.type, identifier: target.identifier }, verificationMethod: target.method };
+    const answer = await this.call<{ token?: string }>('POST', `${GOOGLE.verification}/token`, body, as);
     if (!answer.token) throw new GoogleError('Google: no verification token in the answer', 200, null);
     return answer.token;
   }
 
   /** Have Google look for the token now. Throws what Google said when it found none. */
-  async verify(target: VerifyTarget): Promise<void> {
-    await this.call('POST', `${GOOGLE.verification}/webResource?verificationMethod=${target.method}`, {
-      site: { type: target.type, identifier: target.identifier },
-    });
+  async verify(target: VerifyTarget, as: AccountInUse): Promise<void> {
+    const body = { site: { type: target.type, identifier: target.identifier } };
+    await this.call('POST', `${GOOGLE.verification}/webResource?verificationMethod=${target.method}`, body, as);
   }
 
   /** Put the property in the account's Search Console. Nothing changes when it is there already. */
-  async addProperty(property: string): Promise<void> {
-    await this.call('PUT', `${GOOGLE.webmasters}/sites/${encodeURIComponent(property)}`);
+  async addProperty(property: string, as: AccountInUse): Promise<void> {
+    await this.call('PUT', `${GOOGLE.webmasters}/sites/${encodeURIComponent(property)}`, undefined, as);
     this.propertiesCache = null;
   }
 }

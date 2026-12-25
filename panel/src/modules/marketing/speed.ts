@@ -12,7 +12,7 @@ import type { SiteSpeedDto, SpeedFieldDto, SpeedHistoryDto, SpeedLabDto, SpeedRa
 import { loadSite, type CoreServices, type JobContext, type SiteRow } from '../api.js';
 import { GoogleApiError, queryCrux, queryCruxHistory, rateOrigin, type CruxFormFactor, type CruxHistory, type CruxRecord } from './google/crux.js';
 import { runPageSpeed, type PageSpeedResult } from './google/pagespeed.js';
-import { marketingOf } from './runtime.js';
+import { checkpoint, marketingOf } from './runtime.js';
 import { mktSpeed } from './schema.js';
 import type { MarketingService } from './service.js';
 
@@ -146,7 +146,8 @@ export async function marketingSpeedTest(ctx: JobContext<z.infer<typeof marketin
   ctx.info(`Testing ${home} at Google, as a phone and as a desktop. This takes up to a minute and a half.`);
   const test = (strategy: 'mobile' | 'desktop') => runPageSpeed(google.fetch, google.key, { url: home, strategy, agentic: true });
   const [mobile, desktop] = await Promise.allSettled([test('mobile'), test('desktop')]);
-  if (mobile.status === 'rejected' && desktop.status === 'rejected') m.assertOn();
+  // Canceled, or switched off, while Google tested: the results from before stay, whatever came of these.
+  checkpoint(ctx, m);
   const value = (r: PromiseSettledResult<PageSpeedResult>) => (r.status === 'fulfilled' ? labDto(r.value) : null);
   const failed = [mobile, desktop].flatMap((r) => (r.status === 'rejected' ? [errMsg(r.reason)] : []));
   const problem = [mobile, desktop].map((r) => (r.status === 'rejected' ? keyProblemOf(r.reason) : null)).find(Boolean);

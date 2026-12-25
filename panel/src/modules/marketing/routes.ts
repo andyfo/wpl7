@@ -116,8 +116,7 @@ export function registerMarketingRoutes(app: FastifyInstance, core: CoreServices
 
   r.put('/api/marketing/keys/:name', { schema: { params: marketingKeyParams, body: marketingKeyBody } }, async (req) => {
     m.settings.setKey(req.params.name, req.body.key);
-    // What Bing said was said of the account the old key is for.
-    if (req.params.name === 'bing') m.bingLive.clear();
+    if (req.params.name === 'bing') await m.bingKeyChanged();
     audit(req, 'marketing', '', req.body.key ? 'key saved' : 'key removed', { key: req.params.name });
     return m.settings.dto();
   });

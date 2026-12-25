@@ -55,16 +55,15 @@ export function whileItGoesOn<A extends unknown[], T>(request: (...args: A) => P
 
 /**
  * A job's handler, which makes no further request once the job is canceled, as Stop does with a site's
- * set-up, and ends canceled then, whatever the refused request led to.
+ * set-up, and ends canceled then, whatever came of the request that was out or the one refused.
  */
 export function untilCanceled<T>(handler: (ctx: JobContext<T>, s: CoreServices) => Promise<void>): (ctx: JobContext<T>, s: CoreServices) => Promise<void> {
   return async (ctx, s) => {
     try {
       // A run of its own, whatever woke the worker.
       await run.run(() => !ctx.cancelRequested, () => handler(ctx, s));
-    } catch (err) {
+    } finally {
       ctx.checkCanceled();
-      throw err;
     }
   };
 }

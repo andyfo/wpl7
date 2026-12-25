@@ -10,7 +10,7 @@ import type { BacklinkDto, SiteBingDto } from '../../../../shared/marketing/type
 import type { SiteRow } from '../../api.js';
 import { mktBacklinks, mktBingDaily } from '../schema.js';
 import type { KeyInUse, MarketingService } from '../service.js';
-import { BingClient, BingError, CRAWL_ISSUE_WORDS } from './client.js';
+import { BingClient, CRAWL_ISSUE_WORDS } from './client.js';
 
 const DAY = 86_400_000;
 export const BING_SYNC_EVERY_MS = 6 * 3600_000;
@@ -31,11 +31,6 @@ function bingSiteOf(m: MarketingService, site: SiteRow): { client: BingClient; s
   const key = m.keyInUse('bing');
   const at = m.atBing(site);
   return key && at?.verified ? { client: new BingClient(key.key, key.fetch), site: at.url, key } : null;
-}
-
-/** Bing refused the key: Settings shows it on the key. */
-function noteKey(key: KeyInUse, err: unknown): void {
-  if (err instanceof BingError && err.keyRefused) key.note(err.message);
 }
 
 /** Fetch the site's daily numbers and crawl from Bing, and keep them. */
@@ -63,7 +58,7 @@ export async function syncBing(m: MarketingService, site: SiteRow): Promise<bool
     // Refused by a switch-off or Stop, or said of a key that is gone: nothing about the site.
     if (!m.isOn || !bing.key.stands()) throw err;
     m.update(site.id, { bingSyncError: errMsg(err) });
-    noteKey(bing.key, err);
+    await m.heedBing(bing.key, err);
     throw err;
   }
 }
@@ -115,7 +110,7 @@ export async function readBacklinks(m: MarketingService, site: SiteRow): Promise
     m.update(site.id, { linksReadAt: sweep });
     return read.reduce((n, r) => n + r.links.length, 0);
   } catch (err) {
-    noteKey(bing.key, err);
+    await m.heedBing(bing.key, err);
     throw err;
   }
 }
@@ -136,7 +131,7 @@ async function liveOf(m: MarketingService, site: SiteRow): Promise<BingLive> {
     wholeList((page) => bing.client.getLinkCounts(bing.site, page)),
   ]);
   const failed = [queries, sitemaps, issues, counts].find((r) => r.status === 'rejected');
-  if (failed) noteKey(bing.key, failed.reason);
+  if (failed) await m.heedBing(bing.key, failed.reason);
   // Bing gives a row per week a search had numbers in: one row per search, summed.
   const bySearch = new Map<string, { key: string; clicks: number; impressions: number; weighted: number; positioned: number }>();
   for (const r of queries.status === 'fulfilled' ? queries.value : []) {
@@ -173,6 +168,8 @@ async function liveOf(m: MarketingService, site: SiteRow): Promise<BingLive> {
 }
 
 export async function bingView(m: MarketingService, site: SiteRow): Promise<SiteBingDto> {
+  // First: what Bing answers now may say that the site is not verified any more.
+  const live = await liveOf(m, site);
   const row = m.row(site.id);
   const at = m.atBing(site, row);
   const db = m.core.db;
@@ -211,7 +208,7 @@ export async function bingView(m: MarketingService, site: SiteRow): Promise<Site
     syncError: row?.bingSyncError ?? null,
     totals: { clicks: recent.reduce((n, d) => n + (d.clicks ?? 0), 0), impressions: recent.reduce((n, d) => n + (d.impressions ?? 0), 0) },
     days: days.map((d) => ({ day: d.day, clicks: d.clicks, impressions: d.impressions, inIndex: d.inIndex, crawled: d.crawled, crawlErrors: d.crawlErrors, blocked: d.blocked })),
-    ...(await liveOf(m, site)),
+    ...live,
     links: { readAt, fresh, lost },
   };
 }

@@ -1268,10 +1268,10 @@ describe('Marketing: a question removed while the answers come in', () => {
 
 describe('Marketing: Bing', () => {
   /** A set-up site Bing verified. */
-  function atBing(t: Awaited<ReturnType<typeof panel>>, slug: string, inAccount = true) {
+  function atBing(t: Awaited<ReturnType<typeof panel>>, slug: string) {
     const site = addSite(t.world, slug, [`${slug}.example.com`]);
     const url = `https://${slug}.example.com/`;
-    if (inAccount) t.net.bing.addSite(url);
+    t.net.bing.addSite(url);
     t.m.update(site.id, { setUpAt: 1, bingSite: url, bingVerified: true });
     return { site, url };
   }
@@ -1317,8 +1317,11 @@ describe('Marketing: Bing', () => {
     const t = await panel();
     const { net, m, task } = t;
     m.settings.setKey('bing', FAKE_BING_KEY);
-    // Five Bing refuses, as sites taken out of its account.
-    for (let i = 0; i < 5; i++) atBing(t, `gone${i}`, false);
+    // Five Bing has trouble with.
+    for (let i = 0; i < 5; i++) {
+      atBing(t, `bad${i}`);
+      net.bing.failing.add(`https://bad${i}.example.com`);
+    }
     const { site, url } = atBing(t, 'last');
     net.bing.traffic.set(url.replace(/\/$/, ''), [{ day: '2026-12-01', clicks: 3, impressions: 30 }]);
     expect(await task('marketing-bing')).toMatchObject({ outcome: 'failed', error: expect.stringContaining('5 sites not fetched') });
@@ -1333,6 +1336,24 @@ describe('Marketing: Bing', () => {
     const asked = net.bing.calls.length;
     expect(await task('marketing-bing')).toEqual({ idle: true });
     expect(net.bing.calls).toHaveLength(asked);
+  });
+
+  it('learns from one refusal which sites are not in its Bing account any more, and asks about those no more', async () => {
+    const t = await panel();
+    const { net, m, task } = t;
+    m.settings.setKey('bing', FAKE_BING_KEY);
+    const gone = [1, 2, 3].map((i) => atBing(t, `gone${i}`).site);
+    const { site } = atBing(t, 'here');
+    net.bing.sites.delete('https://gone1.example.com');
+    net.bing.sites.delete('https://gone2.example.com');
+    // There still, and Bing found its file no more.
+    net.bing.sites.get('https://gone3.example.com')!.verified = false;
+    const refused = "Bing does not let this API key use the site: it is not among the key's verified sites.";
+    expect(await task('marketing-bing')).toEqual({ outcome: 'failed', error: `1 site not fetched: ${refused}`, message: '1 site fetched' });
+    expect([...gone, site].map((s) => m.row(s.id)!.bingVerified)).toEqual([false, false, false, true]);
+    expect(net.to(`${BING_API}/GetUserSites`)).toHaveLength(1);
+    const check = (await runChecks(m, gone[1]!)).find((c) => c.id === 'bing');
+    expect(check).toMatchObject({ state: 'warn', title: 'Not verified in Bing Webmaster Tools' });
   });
 });
 

@@ -147,6 +147,8 @@ export class FakeBing {
    * an offset like the docs' samples (`-0700`: days at that zone's midnight, with the offset).
    */
   dateOffset: string | null = null;
+  /** Sites Bing has trouble with, by `norm(url)`: a call about one of them is an InternalError. */
+  failing = new Set<string>();
   /** Every call with the right key answered with this refusal (4 for ThrottleUser, say) until set back to null. */
   refusal: { code: number; message?: string } | null = null;
   now = () => Date.now();
@@ -210,6 +212,7 @@ export class FakeBing {
       return this.ok(site.verified);
     }
     if (!site.verified) return this.fail(14, 'ERROR!!! NotAuthorized');
+    if (this.failing.has(key)) return this.fail(1);
     const host = new URL(site.url).hostname;
     const onSite = (u: unknown) => typeof u === 'string' && /^https?:/.test(u) && new URL(u).hostname === host;
 
