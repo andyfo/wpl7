@@ -62,9 +62,18 @@ export const siteMarketingBody = z
     notify: z.boolean(),
     /** null: as Settings says. */
     aiTraining: aiTrainingSchema.nullable(),
+    /** Set it up when it goes live. A WordPress site hosted here; null: as Settings says. */
+    onLive: z.boolean().nullable(),
   })
   .partial()
   .strict();
+
+/**
+ * POST /api/sites/:slug/marketing/setup: whether the site goes into the panel's accounts at Google (Search
+ * Console) and Bing. Kept for the next time. Left out: as chosen before, else only a site hosted here does.
+ */
+export const marketingSetupBody = z.object({ google: z.boolean(), bing: z.boolean() }).partial().strict();
+export type MarketingSetupBody = z.infer<typeof marketingSetupBody>;
 
 /** POST /api/sites/:slug/marketing/submit: pages to send now; none = the home page. */
 export const marketingSubmitBody = z.object({ urls: z.array(z.string().url().max(2048)).max(100).optional() }).strict();

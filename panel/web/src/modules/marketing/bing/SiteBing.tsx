@@ -49,7 +49,9 @@ export function SiteBing({ slug }: { slug: string }) {
     return (
       <Card title="Bing">
         <p className="measure text-sm text-neutral-600">
-          {d.site ? 'Bing has not verified the site yet.' : 'The site is not in Bing Webmaster Tools yet.'} Set it up, or set it up again, on the Overview.
+          {!d.used
+            ? 'The site is not in Bing Webmaster Tools. To add it, set it up on the Overview with Bing ticked.'
+            : `${d.site ? 'Bing has not verified the site yet.' : 'The site is not in Bing Webmaster Tools yet.'} Set it up, or set it up again, on the Overview.`}
         </p>
         {d.keyProblem && <p className="mt-2 text-sm text-red-700">{d.keyProblem}</p>}
       </Card>

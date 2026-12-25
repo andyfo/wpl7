@@ -19,6 +19,8 @@ export interface ModuleUi {
   id: string;
   /** Tabs of a site's page, each after the core tab it names (after Overview on a kind of site without it). */
   siteTabs?: { id: string; label: string; kinds: readonly SiteKindOf[]; after: string; Component: ComponentType<{ slug: string; site: SiteDetail }> }[];
+  /** A part of the Go live dialog of a WordPress site: what the module does then, and the site's choice, which it saves itself. */
+  goLive?: ComponentType<{ slug: string; searchEngines: boolean }>;
   /** A tab of Settings, shown while the module is off too: it holds the module's on switch. */
   settingsTab?: { id: string; label: string; before: string; Component: ComponentType };
   /** Entries under a sidebar section (`parent` is the section's link). */

@@ -78,13 +78,13 @@ for a reason; remove one once there is nothing left to watch.
 | [WP-CLI 2.12 in the plugins' Docker tests](#wp-cli-212-in-the-plugins-docker-tests) | Low | 2026-12-03 17:25 UTC | 2.12.0 is the last 2.x; WP-CLI 3 needs PHP 7.2.24, and the oldest cases run 7.1 |
 | [GNU tar: its words for a file that changes while it is read](#gnu-tar-its-words-for-a-file-that-changes-while-it-is-read) | Low | 2026-11-25 10:47 UTC | 1.35 on Ubuntu 24.04 and 26.04: exit 1 and three messages for a file changed, removed or shorter while read; exit 2 for one it cannot read |
 | [The MariaDB image's bash and client, as the database browser and imports rely on them](#the-mariadb-images-bash-and-client-as-the-database-browser-and-imports-rely-on-them) | Medium | 2026-12-20 07:50 UTC | `mariadb:11.4` is now 11.4.14 (rebuilt 2026-12-16) on Ubuntu 24.04.5: bash 5.2.21 opens `/dev/tcp`, client 15.2 still refuses the four commands; the engine test passes, 19 of 19, on arm64 |
-| [Adminer: the pinned build and its advisories](#adminer-the-pinned-build-and-its-advisories) | High | 2026-12-24 11:31 UTC | Changed: 6.3.3 (2026-12-18) fixes a medium advisory the pinned 6.3.1 has too, which the front door keeps out; the move to 6.3.3 is proposed, with PHP 8.4.29 |
+| [Adminer: the pinned build and its advisories](#adminer-the-pinned-build-and-its-advisories) | High | 2026-12-08 19:13 UTC | 6.3.2 (2026-12-04) is out, bug fixes only, no new advisory; still pinned at 6.3.1-wpl7.1, move proposed; hooks unchanged in its file; base still PHP 8.4.28 |
 | [wordpress.org's directory, as the panel's closed flag reads it](#wordpressorgs-directory-as-the-panels-closed-flag-reads-it) | Medium | 2026-12-20 07:49 UTC | The feed no longer calls the five bbPress plugins closed (`closed: 0`) and still misses `captcha`; the directory answers as `wporgListing` reads them |
 | [Google's crawler address lists](#googles-crawler-address-lists) | Medium | 2026-12-03 16:52 UTC | Both answer: 589 prefixes, none wider than a /27 or a /64; Google's page names no new list |
 | [ssh2: how a channel closes, as the panel's SSH channels rely on it](#ssh2-how-a-channel-closes-as-the-panels-ssh-channels-rely-on-it) | Low | 2026-11-15 10:57 UTC | 1.17.0 is the latest; channels half-open by default, `destroy()` never marks one destroyed, `'close'` waits for `'end'` or an unreadable stream |
 | [ssh2: ed25519 keys from its own generator](#ssh2-ed25519-keys-from-its-own-generator) | Low | 2026-11-24 14:29 UTC | Open upstream since 2024, fix #1515 waiting for review; 1.17.0 cuts 1 key in 256 short; the panel does not use it |
-| [Duplicator's package format, as New site reads it](#duplicators-package-format-as-new-site-reads-it) | Medium | 2026-12-25 17:22 UTC | Lite 5.3.1 is the latest: its source keeps the format, and no package was built with it. Its installer also deletes the plugin's telemetry state, which the panel does not yet. Up to 5.2.0 the plugin's own records are as its installer leaves them |
-| [MariaDB: MySQL 8's collations](#mariadb-mysql-8s-collations) | Medium | 2026-12-24 11:31 UTC | 11.4.14 knows the same 44 `0900` names as 11.4.13, each with the weights of the collation it is mapped to |
+| [Duplicator's package format, as New site reads it](#duplicators-package-format-as-new-site-reads-it) | Medium | 2026-11-25 10:03 UTC | Lite 5.2.0 is the latest; the plugin's own records as its installer leaves them, the same from 5.0.0 to 5.2.0 and in 1.5.17; on real WordPress, the first login after a 5.2.0 and a 1.5.11 package ends on Duplicator's own message |
+| [MariaDB: MySQL 8's collations](#mariadb-mysql-8s-collations) | Medium | 2026-11-24 08:46 UTC | 11.4.13 has MySQL 8.0's 44 `0900` collations, with the weights of the `uca1400` `nopad` ones they are mapped to; 11.4.4 has only the latter |
 | [WordPress's incompatible SQL modes, as a package's triggers run in them](#wordpresss-incompatible-sql-modes-as-a-packages-triggers-run-in-them) | Low | 2026-11-24 10:31 UTC | 7.1.5 takes out six modes; trunk adds `NO_BACKSLASH_ESCAPES`, which the panel takes out already |
 | [MariaDB's keywords and functions, as a trigger's words are read](#mariadbs-keywords-and-functions-as-a-triggers-words-are-read) | Low | 2026-11-24 11:54 UTC | 11.4.13: 699 keywords, 268 functions, as `panel/src/lib/mariadbWords.ts` has them; spatial functions are not among them |
 | [MCP: no way to hand a tool a file](#mcp-no-way-to-hand-a-tool-a-file) | Low | 2026-11-25 18:17 UTC | `io.modelcontextprotocol/files` is a draft extension, last changed 2026-11-09, with no reference implementation and no app known to support it |
@@ -1765,20 +1765,15 @@ for a reason; remove one once there is nothing left to watch.
 ## Adminer: the pinned build and its advisories
 
 - **Priority:** High
-- **Last checked:** 2026-12-24 11:31 UTC. **6.3.3 came out on 2026-12-18**, a security release. Its
-  advisory,
-  [GHSA-g5w4-6gc3-67v9](https://github.com/vrana/adminer/security/advisories/GHSA-g5w4-6gc3-67v9)
-  (medium), covers the pinned 6.3.1 too: a link on another website makes a signed-in browser run a
-  database function through `order[]` on the Select page. It does not reach WPL7. The front door
-  refuses a request another site started (`Sec-Fetch-Site` in `panel/src/adminer/frontDoor.ts`), and
-  its cookie is `SameSite=Strict`, where Adminer's own is `Lax`. Still pinned at 6.3.1-wpl7.1: the
-  move to 6.3.3 is proposed, not done. `adminer-6.3.3-mysql-en.php` hashes to
-  `3e25ecaf9acaa252760471893fa8dcfa0acf304b9d114d877c50f43a1554f5f5`, as GitHub's digest says. In
+- **Last checked:** 2026-12-08 19:13 UTC. **6.3.2 came out on 2026-12-04**, bug fixes only: for
+  MySQL, geometries are no longer stored as NULL (bug #1393) and a column's SRID shows and keeps;
+  Select, PostgreSQL, MongoDB and Editor fixes besides. No advisory since the two of 2026-11-20.
+  `adminer-6.3.2-mysql-en.php` hashes to
+  `38da38c5f5ecd44416c94a254f2120f89e97fec35510992fe69b13ee7e640ba9`, as GitHub's digest says. In
   that file the ten hooks `wpl7.php` uses are called as often as in 6.3.1, `connection()` is
-  unchanged but for one new caller, and `adminer_object(` is still called once. The rest of 6.3.2
-  (2026-12-04) and 6.3.3 is bug fixes and labels for screen readers. `php:8.4-cli-alpine` is PHP
-  8.4.29 since 2026-12-17, a security release, which the move takes along. Engine test not run at
-  this check.
+  unchanged but for one new caller, and `adminer_object(` is still called once. `php:8.4-cli-alpine`
+  is still PHP 8.4.28, the latest 8.4. Still pinned at 6.3.1-wpl7.1: the move is proposed, not done
+  (no security fix in it). Engine test not run at this check.
 - **Pinned at 6.3.1** on 2026-11-24. The MySQL English build's SHA-256 matches GitHub's own
   digest of the file. 6.3.1 fixes two advisories.
   [GHSA-5xfm-7vgj-3f39](https://github.com/vrana/adminer/security/advisories/GHSA-5xfm-7vgj-3f39)
@@ -1970,22 +1965,9 @@ for a reason; remove one once there is nothing left to watch.
 ## Duplicator's package format, as New site reads it
 
 - **Priority:** Medium
-- **Last checked:** 2026-12-25 17:22 UTC. Duplicator Lite 5.3.1 is the latest (wordpress.org). Its source
-  against 5.2.0's, no package built with it:
-  - The same: the layout and names, the dump and mysqldump's flags, DupArchive (5.0.1), and how the
-    plugin reads its key and the migration data.
-  - archive.txt also has `sourceIdentifier`, `telemetryUrl` and `telemetryEnabled`, which the panel does
-    not read. mysqldump's warnings go into a file of their own, no longer into the dump.
-  - The plugin keeps its telemetry state in a row of `duplicator_entities` with the type
-    `Telemetry_Entity`, and its installer deletes that row (`DbCleanup::cleanupTelemetry`). Up to 5.2.0
-    it was the option `dupli_opt_telemetry_state`, which the installer left. The panel does not delete
-    the row yet, so a site made from a package keeps the old site's count of backups there. The plugin
-    sends it to its makers where usage tracking is on, and uses it for nothing else.
-  - `MigrateData` has two more fields, `sourceIdentifier` and `installStartedAt`, for the same
-    telemetry. Without them the plugin takes both for unknown.
-
-  On 2026-11-25 10:03 UTC: what the panel does in place of the installer's last steps, below, was read in
-  5.2.0's source and compared with the 1.5.17, 5.0.0, 5.0.6, 5.1.0 and 5.1.1 tags: the 5.x names are the
+- **Last checked:** 2026-11-25 10:03 UTC. Duplicator Lite 5.2.0 is still the latest (the plugin's
+  SVN tags). What the panel does in place of the installer's last steps, below, was read in 5.2.0's
+  source and compared with the 1.5.17, 5.0.0, 5.0.6, 5.1.0 and 5.1.1 tags: the 5.x names are the
   same from 5.0.0 on, 1.5.17 has the 1.x ones. A site made from the 5.2.0 `.zip` and the 1.5.11 `.zip`
   on WordPress's own image and MariaDB 11.4, with the job's steps, then signed in to with curl:
   the first login lands on Duplicator's **Tools** page ("This site has been successfully
@@ -2090,13 +2072,12 @@ for a reason; remove one once there is nothing left to watch.
 ## MariaDB: MySQL 8's collations
 
 - **Priority:** Medium
-- **Last checked:** 2026-12-24 11:31 UTC. MariaDB 11.4.14 (2026-12-16) knows the same 44 of MySQL
-  8.0's `utf8mb4_*0900_*` collations as 11.4.13: the root four, and twenty languages in `ai_ci` and
-  `as_cs`. Measured on it, for all 44: the `WEIGHT_STRING` of 24 strings is the same as under the
-  collation `replaceCollations` maps it to, and like MySQL's neither pads spaces. 11.4.4, not
-  measured again at this check, has none of them, but every `uca1400` `nopad` collation, `ai`/`as`
-  and `ci`/`cs`, in the same twenty languages. MySQL 8.0.30's later languages (`ru`, `nb`, `ja`, …)
-  are in neither.
+- **Last checked:** 2026-11-24 08:46 UTC. MariaDB 11.4.13 knows MySQL 8.0's 44 `utf8mb4_*0900_*`
+  collations: the root four, and twenty languages in `ai_ci` and `as_cs`. Their `WEIGHT_STRING` is the
+  same as that of the `utf8mb4_uca1400_[<language>_]nopad_*` collation they are mapped to, and like
+  MySQL's they pad no spaces. 11.4.4 has none of them, but every `uca1400` `nopad` collation, `ai`/`as`
+  and `ci`/`cs`, in the same twenty languages. MySQL 8.0.30's later languages (`ru`, `nb`, `ja`, …) are
+  in neither.
 - **The problem:** a dump from MySQL 8 names these collations. A server before 11.4.5, which an install
   that never pulled its MariaDB again still runs, refuses the tables, and one mapped to a collation that
   compares less strictly (case-insensitive for `as_cs`, padded for any of them) makes two values one:
@@ -2560,10 +2541,12 @@ for a reason; remove one once there is nothing left to watch.
   when `wp option get blog_public`, run with the site's plugins loaded, answers `1`
   (`searchEnginesAllowed` in `panel/src/services/wp.ts`). Any other value leaves the site to a
   person. The site drop-in notes changed pages only while the option is `1`, and the panel asks for
-  it again before it sends any. The `noindex` check reads the home page's meta tag, not robots.txt.
-  The site drop-in's `robots_txt` filter adds the panel's lines. When the text ends in a
-  `User-agent:` line with no rule, it adds `Disallow:` first, so the panel's lines never join that
-  group. When robots.txt names no sitemap, the sitemap reader tries `/wp-sitemap.xml` first.
+  it again before it sends any. A site hosted elsewhere answers through WPL7 Connect's `ping`
+  (`blog_public`, since 1.1.1), which says 1 for `1` and 0 for anything else. The `noindex` check
+  reads the home page's meta tag, not robots.txt. The site drop-in's `robots_txt` filter adds the
+  panel's lines. When the text ends in a `User-agent:` line with no rule, it adds `Disallow:` first,
+  so the panel's lines never join that group. When robots.txt names no sitemap, the sitemap reader
+  tries `/wp-sitemap.xml` first.
 - **The problem:** if WordPress went back to a disallow-all robots.txt, or another plugin's filter
   ran after the drop-in, the checks would explain a blocked site wrongly. The site itself would be
   unaffected. If `1` came to mean something else than open, a staging site could be told to search

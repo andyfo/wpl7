@@ -73,8 +73,8 @@ server's address.
 | Your DNS resolver | Mail checks, going live, moving a site | The names and addresses being checked | Only when you use them |
 | The nameservers of each domain a mail check looks up | Mail checks: the Setup guide, DKIM & DMARC, and the Mail page's reverse DNS | The names being checked | Only when you use them |
 | The old site of an import | While an import pulls it, and once to tell its plugin to stop when you disconnect or delete the import | Signed requests for the list of its files, their contents and its tables' rows | **Disconnect** on the site page, or **Delete import** |
-| Google: sign-in, Search Console and Site Verification | <Since v="0.7.0" /> With a Google account connected: every 6 hours for each linked site, when a site's **Marketing → Google** view opens, and when you link or add a site or submit a sitemap | The client ID and secret, and the account's tokens. Each linked property, with dates, and the site's own addresses when the property covers other sites too. For **Add to Search Console**, the domain or address to verify. | **Disconnect** in **Settings → Marketing**. Pausing **Search Console** stops only the fetches every 6 hours. |
-| A [site hosted elsewhere](/docs/sites/external/) | Its address every minute, its plugin every hour, and for every scan, update, backup, command and login | A request for its home page. Signed requests to WPL7 Connect, with what each one asks for: updates, files and rows for a backup, a command's arguments. | **Disconnect** on the site's **Settings** tab |
+| Google: sign-in, Search Console and Site Verification | <Since v="0.7.0" /> With a Google account connected: every 6 hours for each linked site, when a site's **Marketing → Google** view opens, when you link or add a site or submit a sitemap, and at the setup of a site you ticked Google for | The client ID and secret, and the account's tokens. Each linked property, with dates, and the site's own addresses when the property covers other sites too. For **Add to Search Console**, the domain or address to verify. | **Disconnect** in **Settings → Marketing**. Pausing **Search Console** stops only the fetches every 6 hours. |
+| A [site hosted elsewhere](/docs/sites/external/) | Its address every minute, its plugin every hour, and for every scan, update, backup, command and login. <Since v="0.7.0" /> While Marketing sends its changed pages: every 6 hours, on **Check now** and before each send | A request for its home page. Signed requests to WPL7 Connect, with what each one asks for: updates, files and rows for a backup, a command's arguments, whether search engines are allowed. | **Disconnect** on the site's **Settings** tab |
 
 **Send feedback** on the About page sends nothing from the panel. A bug report or a feature request
 opens on GitHub in your browser, under your own account. A question or an idea opens the
@@ -85,15 +85,16 @@ on. Nothing is public until you post it.
 ## Marketing
 
 <Since v="0.7.0" /> [Marketing](/docs/marketing/overview/) sends nothing about a site until the
-site is set up, or you use one of its views. A WordPress site that allows search engines is
-[set up on its own](/docs/marketing/site/#which-sites-are-set-up-on-their-own) when it goes live.
+site is set up, or you use one of its views. A WordPress site hosted here that allows search engines
+is [set up on its own](/docs/marketing/site/#which-sites-are-set-up-on-their-own) when it goes live,
+unless you say no.
 Turning off **Use Marketing** in **Settings → Marketing** stops every request in this table.
 
 | Request | When | What it sends | Switch |
 |---|---|---|---|
 | IndexNow, `api.indexnow.org` | Every minute while a set-up site has changed pages, at setup, and on **Send home page now** | The changed pages' addresses, the site's host, its IndexNow key and the key file's address. IndexNow passes them on to Bing, Yandex, Seznam, Naver, Yep, the Internet Archive and Amazon. | **Send changed pages to IndexNow** in **Settings → Marketing**, or **Send changed pages** on a site |
 | Google's feed hub, `pubsubhubbub.appspot.com` | At setup, and with each send to IndexNow, for a WordPress site | The address of the site's feed | **Tell the feed hub when a WordPress feed changes** |
-| Bing Webmaster Tools, `ssl.bing.com` | With the Bing key: at setup, every 6 hours for each set-up site, and weekly for its links | The key, the site's address and its sitemaps. With IndexNow off, the changed pages' addresses. | Remove the **Bing Webmaster Tools** key |
+| Bing Webmaster Tools, `ssl.bing.com` | With the Bing key, for each site you ticked Bing for: at setup, every 6 hours, and weekly for its links | The key, the site's address and its sitemaps. With IndexNow off, the changed pages' addresses. | Remove the **Bing Webmaster Tools** key |
 | Google Search Console's URL Inspection | With a Google account, for each set-up site linked to Search Console, spread over the day | The address of each page asked about, up to **Pages checked in Google a day** for each site | **Pages checked in Google a day** at 0 |
 | Google's Chrome UX Report, `chromeuxreport.googleapis.com` | With the Google API key: daily for each set-up site, and on **Fetch now** | The key and the site's address | Remove the **Google API key** |
 | Google's PageSpeed Insights, `pagespeedonline.googleapis.com` | With the Google API key, on **Test now** | The key and the home page's address | Only when you use it |

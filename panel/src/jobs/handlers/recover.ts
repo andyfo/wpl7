@@ -308,7 +308,7 @@ async function recoverSites(
     ctx.clearCompensations(); // the target is authoritative now - never tear it down below
     committed = true;
     // A deleted site made again is a new one to the modules, live from the start when it was.
-    for (const st of staged) if (st.prepared) tellDomains(s.hooks, st.site, null, { live: st.site.isLive === 1, domains: st.domains });
+    for (const st of staged) if (st.prepared) tellDomains(s.hooks, st.site, null, { live: st.site.isLive === 1, domains: st.domains }, { restored: true });
     // Nothing is left that a cancel could stop: refused from now on, saying why.
     ctx.closeCancel(`${slugs.length === 1 ? `"${slugs[0]}" is` : 'The sites are'} on "${target.name}" now: the rest of the recovery finishes on its own.`);
 

@@ -53,9 +53,11 @@ describe('the hooks plugin: what the cron run prints', () => {
 describe('the hooks plugin: when a site has it', () => {
   const site = { id: 7, slug: 'shop', app: 'wordpress', kind: 'hosted', containerName: 'wp-shop' } as SiteRow;
 
-  function world() {
+  /** `noted`: the sites the module wants the changed pages of. */
+  function world(noted: number[] = [site.id]) {
     let on = true;
     const hooks = new Hooks(silent, (owner) => owner === 'core' || on);
+    hooks.addFilter('site.noteChanges', 'marketing', (yes, { siteId }) => yes || noted.includes(siteId));
     const writes: { name: string; content: string | null }[] = [];
     const fail = { next: false };
     const server = {
@@ -75,20 +77,24 @@ describe('the hooks plugin: when a site has it', () => {
       log: silent,
       clearCaches: async (s) => void cleared.push(s.id),
     });
-    return { hooks, server, writes, wrote, cleared, fail, siteHooks, off: () => (on = false) };
+    return { hooks, server, writes, wrote, cleared, fail, siteHooks, noted, off: () => (on = false) };
   }
 
   it('has none while nothing needs it, and calls the site once to make sure', async () => {
-    const w = world();
+    const w = world([8]);
+    // A module that listens is not one that asked for this site's pages.
+    w.hooks.on('site.contentChanged', 'marketing', () => undefined);
     expect(w.siteHooks.desired(site)).toBeNull();
     expect(await w.siteHooks.ensure(w.server as never, site)).toBe('removed');
     expect(await w.siteHooks.ensure(w.server as never, site)).toBe('absent');
     expect(w.writes).toEqual([{ name: HOOKS_MU_PLUGIN_FILE, content: null }]);
   });
 
-  it('gets it once a module listens for changed pages, and loses it when the module is off', async () => {
-    const w = world();
-    w.hooks.on('site.contentChanged', 'marketing', () => undefined);
+  it('gets it once a module wants its changed pages, and loses it when the module is off', async () => {
+    const w = world([]);
+    expect(await w.siteHooks.ensure(w.server as never, site)).toBe('removed');
+    w.writes.length = 0;
+    w.noted.push(site.id);
     expect(await w.siteHooks.ensure(w.server as never, site)).toBe('written');
     expect(w.writes[0]!.content).toContain('after_invoke:cron event run');
     expect(w.wrote).toEqual([HOOKS_MU_PLUGIN_PATH]);
@@ -104,7 +110,6 @@ describe('the hooks plugin: when a site has it', () => {
 
   it("empties the site's page cache when what its pages show changes", async () => {
     const w = world();
-    w.hooks.on('site.contentChanged', 'marketing', () => undefined);
     await w.siteHooks.ensure(w.server as never, site);
     let tags = [{ name: 'yandex-verification', content: 'abc' }];
     w.hooks.addFilter('site.headTags', 'marketing', (list) => [...list, ...tags]);
@@ -125,7 +130,6 @@ describe('the hooks plugin: when a site has it', () => {
     vi.useFakeTimers({ now: Date.UTC(2026, 11, 1), toFake: ['Date'] });
     try {
       const w = world();
-      w.hooks.on('site.contentChanged', 'marketing', () => undefined);
       w.fail.next = true;
       await expect(w.siteHooks.ensure(w.server as never, site)).rejects.toThrow('No such container');
       expect(await w.siteHooks.ensure(w.server as never, site)).toBe('waiting');
@@ -140,8 +144,8 @@ describe('the hooks plugin: when a site has it', () => {
     }
   });
 
-  it('carries robots lines a module adds, without the page notes nobody listens for', async () => {
-    const w = world();
+  it('carries robots lines a module adds, without the page notes nobody asked for', async () => {
+    const w = world([]);
     w.hooks.addFilter('site.robotsRules', 'marketing', (lines, { siteId }) => (siteId === 7 ? [...lines, 'User-agent: GPTBot', 'Disallow: /'] : lines));
     const php = w.siteHooks.desired(site)!;
     expect(php).toContain("'User-agent: GPTBot\nDisallow: /'");
@@ -151,14 +155,13 @@ describe('the hooks plugin: when a site has it', () => {
 
   it('never goes into a PHP site or one hosted elsewhere', () => {
     const w = world();
-    w.hooks.on('site.contentChanged', 'marketing', () => undefined);
+    expect(w.siteHooks.desired(site)).not.toBeNull();
     expect(w.siteHooks.desired({ ...site, app: 'php' })).toBeNull();
     expect(w.siteHooks.desired({ ...site, kind: 'external' })).toBeNull();
   });
 
   it('looks again after a job on the site: a restore may have brought another copy back', async () => {
     const w = world();
-    w.hooks.on('site.contentChanged', 'marketing', () => undefined);
     await w.siteHooks.ensure(w.server as never, site);
     await w.hooks.emitAndWait('job.finished', { id: 1, type: 'backup.restore', siteId: 7, status: 'succeeded' });
     expect(await w.siteHooks.ensure(w.server as never, site)).toBe('written');

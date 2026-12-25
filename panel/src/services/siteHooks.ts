@@ -9,9 +9,9 @@ import type { Logger } from './index.js';
 /**
  * The panel's hooks inside a WordPress site: a must-use plugin that notes the pages that change
  * while search engines are let in, for the panel to pick up, and adds the panel's lines to
- * robots.txt, meta tags to the pages' head and hub links to the feeds. It is there only while something needs it - a module listening
- * for `site.contentChanged`, or lines, tags or hubs for the site (the filters `site.robotsRules`,
- * `site.headTags`, `site.feedHubs`) - and taken away when nothing does.
+ * robots.txt, meta tags to the pages' head and hub links to the feeds. A site has it only while a
+ * module wants one of these for it (the filters `site.noteChanges`, `site.robotsRules`,
+ * `site.headTags` and `site.feedHubs`), and it is taken away when none does.
  *
  * The pages come back with the panel's own `wp cron event run`, every 5 minutes (Schedulers.wpCronTick):
  * the plugin prints them after that command, so picking them up costs no call of its own. The
@@ -253,7 +253,7 @@ export function parseContentEvent(stdout: string): ContentEvent | null {
 }
 
 export interface SiteHooksDeps {
-  hooks: Pick<Hooks, 'listening' | 'apply' | 'emit' | 'on'>;
+  hooks: Pick<Hooks, 'apply' | 'emit' | 'on'>;
   panelFiles?: Pick<PanelFiles, 'wrote'>;
   log: Logger;
   /** Empty a site's page cache: what its pages show changed (their tags, robots.txt, feeds). */
@@ -299,8 +299,8 @@ export class SiteHooks {
 
   private parts(site: Pick<SiteRow, 'id' | 'app' | 'kind'>): HooksParts | null {
     if (site.kind === 'external' || site.app !== 'wordpress') return null;
-    const content = this.s.hooks.listening('site.contentChanged');
     const ctx = { siteId: site.id };
+    const content = this.s.hooks.apply('site.noteChanges', false, ctx);
     const robots = this.s.hooks.apply('site.robotsRules', [], ctx).map(robotsLine).filter((l): l is string => !!l);
     const head = this.s.hooks.apply('site.headTags', [], ctx).map(headTag).filter((t): t is { name: string; content: string } => t !== null);
     const hubs = this.s.hooks.apply('site.feedHubs', [], ctx).map(hubUrl).filter((h): h is string => h !== null);

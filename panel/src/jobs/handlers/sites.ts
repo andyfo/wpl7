@@ -114,7 +114,7 @@ export async function siteCreate(ctx: JobContext<z.infer<typeof siteCreatePayloa
   const site = loadSite(s.db, ctx.payload.siteId);
   // A site made on its own domain is live from the start: the modules hear of it as of any going live.
   const searchEngines = site.app === 'wordpress' ? !ctx.payload.discourageSearchEngines : null;
-  const made = () => tellDomains(s.hooks, site, null, { live: site.isLive === 1, domains: siteDomains(site) }, searchEngines);
+  const made = () => tellDomains(s.hooks, site, null, { live: site.isLive === 1, domains: siteDomains(site) }, { searchEngines });
   // Its own image, folders and checks: none of the site image's steps (handlers/apps.ts).
   if (isContainerApp(site)) {
     await (await import('./apps.js')).createApp(ctx, s);
@@ -1494,7 +1494,7 @@ export async function siteUpdateDomains(
   // From here on it is so, also when a step below fails.
   const live = site.isLive === 1;
   const searchEngines = ctx.payload.goLive && !isPhpSite(site) ? ctx.payload.allowSearchEngines : null;
-  tellDomains(s.hooks, site, { live, domains: oldDomains }, { live: live || ctx.payload.goLive, domains: newList }, searchEngines);
+  tellDomains(s.hooks, site, { live, domains: oldDomains }, { live: live || ctx.payload.goLive, domains: newList }, { searchEngines });
   // The containers above were made while the row still had the old domains, so the default sender
   // they were given is the old one. Read for each message: a site that went live sends as its new
   // domain from here on.

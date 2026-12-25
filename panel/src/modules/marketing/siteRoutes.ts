@@ -67,6 +67,7 @@ export function registerSiteViewRoutes(app: FastifyInstance, core: CoreServices,
   r.post('/api/sites/:slug/marketing/bing/sync', { schema: { params: slugParams } }, async (req) => {
     const site = bySlug(req.params.slug);
     if (!m.settings.key('bing')) throw conflict('No Bing key is set. Add one in Settings → Marketing.');
+    if (!m.uses('bing', site)) throw conflict('The site is not in Bing Webmaster Tools. To add it, set it up on the Overview with Bing ticked.');
     if (!m.atBing(site)?.verified) throw conflict('Bing has not verified the site. Set it up again on the Overview.');
     m.bingLive.delete(site.id);
     await syncBing(m, site).catch(() => undefined);

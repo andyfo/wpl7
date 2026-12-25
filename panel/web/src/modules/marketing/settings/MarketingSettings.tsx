@@ -101,7 +101,7 @@ function DefaultsCard({ s }: { s: MarketingSettingsDto }) {
           label={
             <span>
               Set up WordPress sites when they go live
-              <span className="block text-xs text-neutral-500">Only if they allow search engines. Set up others on their Marketing tab.</span>
+              <span className="block text-xs text-neutral-500">Only if they allow search engines. You can choose for each in Go live. Set up others on their Marketing tab.</span>
             </span>
           }
         />
@@ -139,7 +139,7 @@ function DefaultsCard({ s }: { s: MarketingSettingsDto }) {
             disabled={update.isPending}
             label="AI training"
           />
-          <p className="text-xs text-neutral-500">For sites that do not choose their own. Refuse adds lines to robots.txt asking AI companies not to train on the site.</p>
+          <p className="text-xs text-neutral-500">For sites that do not choose their own, set up or not. Refuse adds lines to robots.txt asking AI companies not to train on the site.</p>
         </div>
         <ErrorNote error={update.error} />
       </div>

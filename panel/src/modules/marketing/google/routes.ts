@@ -65,6 +65,9 @@ export function registerSearchConsoleRoutes(app: FastifyInstance, core: CoreServ
   r.put('/api/sites/:slug/search-console', { schema: { params: slugParams, body: searchConsoleLinkBody } }, async (req) => {
     const site = bySlug(req.params.slug);
     const link = await sc.link(site, req.body.property, actorName(req));
+    // The end of an Unlink. Whether a set-up adds the site to Google stays as it was chosen.
+    const m = marketingOf(core).marketing;
+    if (m.row(site.id)?.googleUnlinked) m.update(site.id, { googleUnlinked: false });
     audit(req, 'searchConsole', site.slug, 'link', { property: link.property });
     return link;
   });
@@ -72,7 +75,10 @@ export function registerSearchConsoleRoutes(app: FastifyInstance, core: CoreServ
   r.delete('/api/sites/:slug/search-console', { schema: { params: slugParams } }, async (req, reply) => {
     const site = bySlug(req.params.slug);
     if (sc.unlink(site.id)) {
-      await endAlerts(marketingOf(core).marketing, site.id, PROPERTY_ALERTS);
+      const m = marketingOf(core).marketing;
+      // Or the next set-up, which a move starts on its own, would add it again.
+      m.update(site.id, { googleUnlinked: true });
+      await endAlerts(m, site.id, PROPERTY_ALERTS);
       audit(req, 'searchConsole', site.slug, 'unlink', {});
     }
     return reply.status(204).send();

@@ -29,6 +29,8 @@ const unquote = (s: string) => s.replace(/^"|"$/g, '');
 export async function siteSearchConsoleAdd(ctx: JobContext<z.infer<typeof siteSearchConsoleAddPayload>>, s: CoreServices): Promise<void> {
   const site = loadSite(s.db, ctx.payload.siteId, { kinds: 'any' });
   await addToSearchConsole(ctx, s, site, ctx.payload.method, ctx.payload.by ?? null);
+  // Whoever added it wants it there: a set-up keeps it so, also at a new address.
+  marketingOf(s).marketing.choose(site.id, { google: true });
 }
 
 /** The add itself, for this job and for Marketing's setup (setupJob.ts), which runs it in its own. */

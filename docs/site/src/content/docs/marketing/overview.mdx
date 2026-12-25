@@ -22,19 +22,39 @@ import UiPath from '~/components/UiPath.astro';
 
 Marketing tells search engines about your sites as their pages change. It also shows how Google,
 Bing and AI assistants see each site. It is a [module](/docs/reference/modules/), a part of the
-panel you can switch off without changing the rest. It is on from the start. It tells search
-engines nothing about a site until the site is set up. A WordPress site that allows search engines
-is set up when it goes live. For
-[other sites](/docs/marketing/site/#which-sites-are-set-up-on-their-own), you choose **Set up**.
+panel you can switch off without changing the rest. It is on from the start, and does nothing for a
+site until the site is set up.
 
 <Screenshot name="settings-marketing" alt="Settings → Marketing: the switch, the defaults for telling search engines, alerts and reports, and the API keys" />
+
+## Use it for the sites you choose
+
+Every site can do without Marketing. A site that is not set up gets no file, no request to it or
+about it, and no alert. There are two ways a site is set up:
+
+- You choose **Set up** on the site's [Marketing tab](/docs/marketing/site/#set-the-site-up).
+- A WordPress site hosted here goes live and allows search engines. You can say no for the site in
+  **Go live**, or for every site in **Settings → Marketing**.
+
+A [site hosted elsewhere](/docs/sites/external/) is never set up on its own. If you set one up, it
+goes into your Google and Bing accounts only if you tick them, because its owner may have it in
+accounts of their own.
+
+The **Google** and **AI** views also work without setup, for a site you link to Search Console or
+give questions for AI assistants. A linked site can get the
+[alert](/docs/marketing/alerts/#alerts) about lost clicks too.
+
+One default reaches further. **AI training** set to **Refuse** in **Settings → Marketing** goes into
+the robots.txt of every WordPress site hosted here, set up or not. A site can
+[choose its own](/docs/marketing/site/#refuse-ai-training).
 
 ## How it works
 
 Setting a site up runs one job. It puts an IndexNow key file in the site's web root, and reads
-the site's sitemaps. With a Bing key, it adds the site to Bing Webmaster Tools. With a Google
-account, it adds the site to Google Search Console. Both get the site's sitemaps. Then the job
-sends the site's pages to IndexNow, or to Bing when IndexNow is off.
+the site's sitemaps. It adds the site to Bing Webmaster Tools and Google Search Console, if you have
+an account there in **Settings → Marketing** and
+[chose it for the site](/docs/marketing/site/#choose-the-accounts). Both get the site's sitemaps.
+Then the job sends the site's pages to IndexNow, or to Bing when IndexNow is off.
 
 From then on, the panel sends the pages that change. On a WordPress site hosted here, WordPress
 says which pages it published, changed or deleted. On other sites, the panel compares the
@@ -88,7 +108,7 @@ IndexNow** off.
 | File | Put there |
 |---|---|
 | `<key>.txt`, the IndexNow key | At setup, or before the next pages are sent, with **Send changed pages to IndexNow** on |
-| `BingSiteAuth.xml` | At setup, with a Bing key, when Bing has not verified the site yet |
+| `BingSiteAuth.xml` | At setup, when the site goes into Bing and Bing has not verified it yet |
 | `google<code>.html` | When the site is added to Search Console by a file |
 | A proof you add | Under [Verify for other services](/docs/marketing/verify/) |
 

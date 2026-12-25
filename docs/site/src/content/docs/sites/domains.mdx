@@ -36,9 +36,11 @@ first one the site's address. Visitors keep reaching the site the whole time.
 3. Leave **Keep the dev hostname as a 301 redirect** on, so old links still arrive.
 4. Leave **Allow search engines** on, unless the site should stay out of search results for now.
    It unticks **Discourage search engines from indexing this site** in WordPress.
-5. Optional: switch on **Point them at this server through Cloudflare**. It appears when the
+5. Leave **Set up Marketing** on to [tell search engines](#tell-search-engines) about the site, or
+   turn it off. It appears while Marketing is on.
+6. Optional: switch on **Point them at this server through Cloudflare**. It appears when the
    panel has a Cloudflare token.
-6. Choose **Go live**. The dialog closes, and the
+7. Choose **Go live**. The dialog closes, and the
    [job console](/docs/automations/jobs/#watch-the-jobs-you-start) follows the job.
 
 ## Change the domains later
@@ -69,9 +71,10 @@ change it there too.
 
 ## Tell search engines
 
-<Since v="0.7.0" /> With [Marketing](/docs/marketing/overview/) on, a WordPress site that goes live is
-set up for search engines once its job ends. With **Allow search engines** off, it is not. A PHP site
-or a container app waits until you choose **Set up** on its **Marketing** tab. See
+<Since v="0.7.0" /> With **Set up Marketing** on in the **Go live** dialog, a WordPress site is set up
+for search engines once its job ends. The dialog names your accounts it goes into. With **Allow search
+engines** off, it is not set up. A PHP site or a container app waits until you choose **Set up** on its
+**Marketing** tab. See
 [which sites are set up on their own](/docs/marketing/site/#which-sites-are-set-up-on-their-own).
 
 A set-up site whose first domain changes is set up again after the change, so search engines, Bing and

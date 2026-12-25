@@ -292,6 +292,7 @@ final class WPL7_Connect_Server
             'loader' => WPL7_Connect_Loader::ensure(),
             'fs_method' => WPL7_Connect_Info::fs_method(),
             'file_mods' => WPL7_Connect_Info::file_mods(),
+            'blog_public' => WPL7_Connect_Info::blog_public(),
             'offer_seen' => WPL7_Connect_Selfupdate::seen(),
         ];
     }

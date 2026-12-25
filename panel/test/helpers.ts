@@ -2189,10 +2189,10 @@ export function runInSh(command: string): Promise<{ code: number; out: string }>
 /** `s` as one argument in `sh`: in single quotes, each ' in it closed, escaped and opened again. */
 export const shellArg = (s: string): string => `'${s.replaceAll("'", `'\\''`)}'`;
 
-/** What the modules hear of the sites' domains from here on: a site that goes live, one whose domains change. */
+/** What the modules hear of the sites' domains from here on: a site that goes live, a deleted one that is live again, one whose domains change. */
 export function domainsHeard(w: TestWorld): string[] {
   const heard: string[] = [];
-  w.core.hooks.on('site.wentLive', 'core', (e) => void heard.push(`${e.slug} live: ${e.domains.join(' ')}`));
+  w.core.hooks.on('site.wentLive', 'core', (e) => void heard.push(`${e.slug} live${e.restored ? ' again' : ''}: ${e.domains.join(' ')}`));
   w.core.hooks.on('site.domainsChanged', 'core', (e) => void heard.push(`${e.slug} moved: ${e.before.join(' ')} -> ${e.after.join(' ')}`));
   return heard;
 }

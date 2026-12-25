@@ -245,8 +245,8 @@ async function check(m: MarketingService, site: SiteRow): Promise<MarketingCheck
     }
   }
 
-  // Bing and Google.
-  if (m.settings.key('bing')) {
+  // Bing and Google, where the site is to be there. A property linked by hand is checked too.
+  if (m.settings.key('bing') && m.uses('bing', site, fresh)) {
     out.push(
       m.atBing(site, fresh)?.verified
         ? { id: 'bing', state: 'ok', title: 'In Bing Webmaster Tools', detail: null }
@@ -254,8 +254,8 @@ async function check(m: MarketingService, site: SiteRow): Promise<MarketingCheck
     );
   }
   const sc = marketingOf(m.core).searchConsole;
-  if (sc.connected()) {
-    const link = sc.linkRow(site.id);
+  const link = sc.linkRow(site.id);
+  if (sc.connected() && (link || m.uses('google', site, fresh))) {
     out.push(
       !link
         ? { id: 'google', state: 'info', title: 'Not in Google Search Console', detail: 'Add it on the Google tab.' }

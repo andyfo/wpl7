@@ -426,7 +426,7 @@ describe('Marketing: a site that goes live', () => {
   const setups = (w: Awaited<ReturnType<typeof panel>>['world']) => w.db.select().from(jobs).where(eq(jobs.type, 'marketing.setup')).all().map((j) => j.siteId);
 
   const live = (w: Awaited<ReturnType<typeof panel>>['world'], s: SiteRow) =>
-    w.core.hooks.emitAndWait('site.wentLive', { siteId: s.id, slug: s.slug, domains: JSON.parse(s.domains) as string[], searchEngines: null });
+    w.core.hooks.emitAndWait('site.wentLive', { siteId: s.id, slug: s.slug, domains: JSON.parse(s.domains) as string[], searchEngines: null, restored: false });
 
   it('is set up on its own when it is WordPress; a PHP site or a container app only by hand', async () => {
     const { world, m, call } = await panel();
@@ -505,6 +505,8 @@ describe('Marketing: a site that goes live', () => {
     };
     expect(await during(() => call('DELETE', '/api/sites/acme/marketing/setup'))).toEqual([]);
     expect([...m.setupDue]).toEqual([]);
+    // After Stop only a person sets it up. Here it is as before again.
+    m.update(site.id, { onLive: null });
     // Off: it waits, for when Marketing is on again.
     expect(await during(() => turn(false))).toEqual([]);
     await turn(true);
@@ -518,7 +520,7 @@ describe('Marketing: a site that goes live', () => {
     const [acme, shop] = [addSite(world, 'acme', ['example.com'], { status: 'stopped' }), addSite(world, 'shop', ['shop.example.com'], { status: 'stopped' })];
     for (const s of [acme, shop]) await live(world, s);
     expect([...m.setupDue]).toEqual([acme.id, shop.id]);
-    await world.core.hooks.emitAndWait('site.wentLive', { siteId: acme.id, slug: 'acme', domains: ['example.com'], searchEngines: false });
+    await world.core.hooks.emitAndWait('site.wentLive', { siteId: acme.id, slug: 'acme', domains: ['example.com'], searchEngines: false, restored: false });
     expect([...m.setupDue]).toEqual([shop.id]);
     await call('PUT', '/api/marketing/settings', { tellOnLive: false });
     world.db.update(sites).set({ status: 'running' }).run();
@@ -540,7 +542,7 @@ describe('Marketing: a set-up the panel started, by the time its job runs', () =
     const site = addSite(t.world, 'acme', ['example.com']);
     if (row.setUpAt) t.m.update(site.id, row);
     t.net.sitemap(`${B}sitemap.xml`, [B, `${B}a/`], { robots: true });
-    await t.world.core.hooks.emitAndWait('site.wentLive', { siteId: site.id, slug: 'acme', domains: ['example.com'], searchEngines: null });
+    await t.world.core.hooks.emitAndWait('site.wentLive', { siteId: site.id, slug: 'acme', domains: ['example.com'], searchEngines: null, restored: false });
     await t.m.startSetups();
     /** The job's turn. `during`: what happens while its first request to `at` is out. */
     const run = async (during?: { at: string; change: () => unknown }) => {
@@ -583,12 +585,15 @@ describe('Marketing: a set-up the panel started, by the time its job runs', () =
     expect(told()).toMatchObject({ indexNow: 1, google: true, hub: 1 });
   });
 
-  it('does nothing when Settings leaves setting sites up to people by then', async () => {
+  it.each([
+    ['for every site', '/api/marketing/settings', { tellOnLive: false }],
+    ['for this one', '/api/sites/acme/marketing', { onLive: false }],
+  ])('does nothing when it is left to people by then: %s', async (_where, url, body) => {
     const { m, call, site, run, told } = await setUp();
-    await call('PUT', '/api/marketing/settings', { tellOnLive: false });
+    expect((await call('PUT', url, body)).statusCode).toBe(200);
     const { log } = await run();
-    expect(log).toEqual(['Ended here: "Set up WordPress sites when they go live" is off by now, in Settings → Marketing.']);
-    expect([told(), m.row(site.id)]).toEqual([nobody, undefined]);
+    expect(log).toEqual(['Ended here: setting it up when it goes live was turned off meanwhile.']);
+    expect([told(), m.row(site.id)?.setUpAt ?? null]).toEqual([nobody, null]);
   });
 
   it.each([
@@ -940,7 +945,7 @@ describe('Marketing: a connected site whose WordPress is in a folder of its own'
     t.net.sitemap(`${HOME}sitemap.xml`, [HOME], { robots: true });
     t.m.settings.setKey('bing', FAKE_BING_KEY);
     const setUp = async () => {
-      const queued = await t.call('POST', '/api/sites/shop/marketing/setup');
+      const queued = await t.call('POST', '/api/sites/shop/marketing/setup', { bing: true });
       t.world.worker.start();
       const done = await finished(t.world, queued.json().job.id);
       await t.world.worker.stop();
@@ -1020,7 +1025,7 @@ describe('Marketing: which domain changes set a site up again', () => {
     for (const site of [wp, php, app]) m.update(site.id, { setUpAt: 1, setUpBy: 'admin', indexNowKey: KEY });
     // How the core tells it: the domains went one after the other, so the new one is the site's first.
     for (const site of [wp, php, app, never]) {
-      await world.core.hooks.emitAndWait('site.wentLive', { siteId: site.id, slug: site.slug, domains: JSON.parse(site.domains) as string[], searchEngines: null });
+      await world.core.hooks.emitAndWait('site.wentLive', { siteId: site.id, slug: site.slug, domains: JSON.parse(site.domains) as string[], searchEngines: null, restored: false });
     }
     await m.startSetups();
     expect(world.db.select().from(jobs).where(eq(jobs.type, 'marketing.setup')).all().map((j) => j.siteId)).toEqual([wp.id, php.id, app.id]);

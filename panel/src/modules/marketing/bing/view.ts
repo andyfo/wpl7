@@ -204,6 +204,7 @@ export async function bingView(m: MarketingService, site: SiteRow): Promise<Site
   return {
     keySet: m.settings.key('bing') !== '',
     keyProblem: m.settings.problem('bing'),
+    used: m.uses('bing', site, row),
     site: at?.url ?? null,
     verified: at?.verified ?? false,
     syncedAt: row?.bingSyncedAt ?? null,

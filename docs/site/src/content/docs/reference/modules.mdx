@@ -63,7 +63,7 @@ never waits for a listener, and a listener that fails is logged.
 
 | Event | Sent when | Carries |
 |---|---|---|
-| `site.wentLive` | A site got its first domains of its own: it went live, or was created or recovered on them | `siteId`, `slug`, `domains` with the primary first, `searchEngines` |
+| `site.wentLive` | A site got its first domains of its own: it went live, or was created or restored on them | `siteId`, `slug`, `domains` with the primary first, `searchEngines`, `restored` |
 | `site.domainsChanged` | A live site's own domains changed, or the panel took a connected site's new address. Not sent for a go-live. | `siteId`, `slug`, `before`, `after` |
 | `site.down` | The uptime check found the site down | `siteId`, `slug`, `since` |
 | `site.up` | The site answers again | `siteId`, `slug`, `downSince` |
@@ -76,9 +76,12 @@ domains yet, because their DNS can still point elsewhere.
 
 On `site.wentLive`, `searchEngines` is what was chosen for a WordPress site on going live or in **New
 site**: `true` when search engines may come, `false` when not. It is `null` when nobody was asked.
+`restored` is `true` for a deleted site made again from a backup. What a module kept of the site was
+deleted with it, and its domains may be served elsewhere by now.
 
-`site.contentChanged` carries only what changed while the site's WordPress let search engines in. Its
-`searchEngines` says whether WordPress lets them in now.
+`site.contentChanged` is sent only for the sites a module asks for, with the filter `site.noteChanges`.
+It carries only what changed while the site's WordPress let search engines in. Its `searchEngines`
+says whether WordPress lets them in now.
 
 A site hosted elsewhere sends only `site.domainsChanged`. `before` and `after` are then the same
 when only its folder changed, or `http` became `https`.
@@ -92,13 +95,14 @@ throws is skipped.
 
 | Filter | Value | Ends up in |
 |---|---|---|
+| `site.noteChanges` | `true` or `false`, which it starts as | Whether WordPress notes the site's changed pages, for `site.contentChanged` |
 | `site.robotsRules` | Lines | The robots.txt WordPress makes, after its own lines |
 | `site.headTags` | Meta tags, `{name, content}` | The head of every page |
 | `site.feedHubs` | WebSub hub addresses, https only | The RSS and Atom feeds, as `rel="hub"` links |
 
 Filters and `site.contentChanged` reach WordPress sites hosted here through a must-use plugin,
-`wp-content/mu-plugins/wpl7-hooks.php`. The panel writes it only while a module needs it, and
-removes it when none does. The **WordPress cron** task puts it right, every 5 minutes, and picks
+`wp-content/mu-plugins/wpl7-hooks.php`. The panel writes it to a site only while a module needs it
+there, and removes it when none does. The **WordPress cron** task puts it right, every 5 minutes, and picks
 up the changed pages after each run. Robots lines, tag names and contents, and hub addresses are
 cleaned and escaped first.
 
@@ -117,8 +121,9 @@ A module is a `PanelModule`: an `id`, a `name`, `defaultOn`, its job types, and 
 | `tables` and `settingsKeys` | Empties them when the module's data is deleted |
 | `forget` | Calls it after that, to drop what the module holds in memory |
 
-In the web app, a module's `ModuleUi` adds `siteTabs`, a `settingsTab`, sidebar entries in `nav`,
-and `pages` of its own. Each loads when first opened.
+In the web app, a module's `ModuleUi` adds `siteTabs`, a `settingsTab`, sidebar entries in `nav`, a
+`goLive` part of a WordPress site's **Go live** dialog, and `pages` of its own. Each loads when first
+opened.
 
 ## API
 

@@ -123,7 +123,7 @@ export type AiTraining = 'allow' | 'block';
 export interface MarketingSettingsDto {
   /**
    * Set a WordPress site that lets search engines in up when it goes live: tell them about it, and
-   * from then on about its changes. Every other site is set up by hand.
+   * from then on about its changes. A site can choose otherwise. Every other kind is set up by hand.
    */
   tellOnLive: boolean;
   /** Send changed pages to IndexNow (Bing, Yandex, Seznam, Naver and others share it). */
@@ -178,6 +178,10 @@ export interface SiteMarketingDto {
   home: string | null;
   setUpAt: number | null;
   setUpBy: string | null;
+  /** Whether going live will set it up; null where there is no question: it is live or set up already, or not a WordPress site hosted here. */
+  onLive: boolean | null;
+  /** Whether Set up puts the site into the panel's accounts at Google (Search Console) and Bing; null = the panel has none. */
+  accounts: { google: boolean | null; bing: boolean | null };
   notify: boolean;
   /** The site's own choice, or null for Settings'. */
   aiTraining: AiTraining | null;
@@ -196,6 +200,8 @@ export interface SiteMarketingDto {
   sends: MarketingSendDto[];
   /** The setup job running for the site, if one is. */
   setupJob: number | null;
+  /** The panel is about to set it up on its own, as it went live or moved, once its WordPress says that search engines may come. */
+  setupWaits: boolean;
 }
 
 /** Sites -> Marketing: one row per site. */
@@ -474,6 +480,8 @@ export interface BacklinkDto {
 export interface SiteBingDto {
   keySet: boolean;
   keyProblem: string | null;
+  /** Whether the site is to be in Bing Webmaster Tools: chosen in Set up. */
+  used: boolean;
   /** The site as Bing has it, once added; and whether Bing verified it. */
   site: string | null;
   verified: boolean;

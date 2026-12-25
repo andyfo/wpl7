@@ -5,14 +5,14 @@
  */
 import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
-import { siteConnections, type SiteRow } from '../../src/db/schema.js';
+import type { SiteRow } from '../../src/db/schema.js';
 import { BING_API } from '../../src/modules/marketing/bing/client.js';
 import { runChecks } from '../../src/modules/marketing/checks.js';
 import { INDEXNOW_ENDPOINT } from '../../src/modules/marketing/indexnow.js';
 import { readSitePages } from '../../src/modules/marketing/pages.js';
 import { mktPages, mktQueue } from '../../src/modules/marketing/schema.js';
 import { FAKE_BING_KEY } from '../bingFake.js';
-import { externalWorld, siteRow } from '../connectWorld.js';
+import { externalWorld, placeAt, siteRow } from '../connectWorld.js';
 import { addSite, finished, KEY, marketingPanel } from '../marketingWorld.js';
 
 type Panel = Awaited<ReturnType<typeof marketingPanel>>;
@@ -628,8 +628,9 @@ describe('Marketing: something that does not answer when the sitemaps are read',
 
   it('a site in a folder, whose own sitemap fails, is not taken for the few of its pages the host lists', async () => {
     const t = await marketingPanel();
-    const { site: made } = await externalWorld({ world: t.world });
-    t.world.db.update(siteConnections).set({ homeUrl: 'https://example.org/blog' }).where(eq(siteConnections.siteId, made.id)).run();
+    const { site: made, fake } = await externalWorld({ world: t.world });
+    fake.currentHome = 'https://example.org/blog';
+    placeAt(t.world, made.id, fake.currentHome);
     const site = siteRow(t.world);
     const home = 'https://example.org/blog/';
     t.net.sitemap('https://example.org/sitemap.xml', ['https://example.org/', home], { robots: true });
@@ -665,8 +666,9 @@ describe('Marketing: a site in a folder', () => {
 
   async function inFolder() {
     const t = await marketingPanel();
-    const { site } = await externalWorld({ world: t.world });
-    t.world.db.update(siteConnections).set({ homeUrl: 'https://example.org/blog' }).where(eq(siteConnections.siteId, site.id)).run();
+    const { site, fake } = await externalWorld({ world: t.world });
+    fake.currentHome = 'https://example.org/blog';
+    placeAt(t.world, site.id, fake.currentHome);
     t.m.update(site.id, { setUpAt: 1, indexNowKey: KEY });
     return { ...t, t, site: siteRow(t.world) };
   }

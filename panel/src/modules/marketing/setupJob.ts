@@ -14,7 +14,7 @@ import { inWebRoot, placeKey } from './siteFiles.js';
 
 export const marketingSetupPayload = z.object({
   siteId: z.number().int(),
-  /** Who asked, or null when the panel started it: the site went live (Settings says so), or moved. */
+  /** Who asked, or null when the panel started it: the site went live, or moved. */
   by: z.string().nullable().optional(),
 });
 
@@ -23,14 +23,14 @@ const errMsg = (err: unknown) => (err instanceof Error ? err.message : String(er
 /**
  * Before each step that tells someone of the site: whether the set-up goes on. One a person asked for
  * does. One the panel started looks again, as it may have waited, and the steps take minutes: WordPress
- * may keep search engines out by now, or Settings leave setting sites up to people. One whose WordPress
+ * may keep search engines out by now, or setting the site up be left to people. One whose WordPress
  * does not say starts over once it does (MarketingService.startSetups).
  */
 async function goesOn(ctx: JobContext<z.infer<typeof marketingSetupPayload>>, m: MarketingService, site: SiteRow): Promise<boolean> {
   checkpoint(ctx, m);
   if (ctx.payload.by) return true;
   if (!m.setsUpAlone(site.id)) {
-    ctx.info('Ended here: "Set up WordPress sites when they go live" is off by now, in Settings → Marketing.');
+    ctx.info('Ended here: setting it up when it goes live was turned off meanwhile.');
     return false;
   }
   const allowed = await m.letsEnginesIn(site);
@@ -45,9 +45,10 @@ async function goesOn(ctx: JobContext<z.infer<typeof marketingSetupPayload>>, m:
 
 /**
  * Set a site up: put its IndexNow key file in place, read its sitemaps, add it to Bing (with a
- * Bing key) and Google (with a connected account), and tell the search engines about its pages.
- * From then on its changes are sent as they happen. A step that fails is said and skipped: the
- * others still help. One canceled, or cut off by switching Marketing off, ends before its next step.
+ * Bing key) and Google (with a connected account) where it is to be there (MarketingService.uses),
+ * and tell the search engines about its pages. From then on its changes are sent as they happen. A
+ * step that fails is said and skipped: the others still help. One canceled, or cut off by switching
+ * Marketing off, ends before its next step.
  */
 export async function marketingSetup(ctx: JobContext<z.infer<typeof marketingSetupPayload>>, s: CoreServices): Promise<void> {
   const m = marketingOf(s).marketing;
@@ -55,7 +56,6 @@ export async function marketingSetup(ctx: JobContext<z.infer<typeof marketingSet
   const can = m.canSetUp(site);
   if (!can.ok) throw new Error(can.reason);
   if (!(await goesOn(ctx, m, site))) return;
-  m.ensureRow(site.id);
 
   // 1. IndexNow's key file: it shows IndexNow the site is ours.
   if (m.settings.get().indexNow) {
@@ -99,10 +99,11 @@ export async function marketingSetup(ctx: JobContext<z.infer<typeof marketingSet
   // 5. Tell the engines about its pages: the home page first, then what the sitemaps list. A first
   // set-up turns sending on. A later one keeps the site's choice, and one the panel started (a new
   // domain) keeps who set the site up and when. Both as they are now: the steps before take minutes.
-  let row = m.ensureRow(site.id);
-  const first = row.setUpAt === null;
+  const first = m.ensureRow(site.id).setUpAt === null;
   const by = ctx.payload.by ?? null;
-  if (first || by) row = m.update(site.id, { setUpAt: Date.now(), setUpBy: by, ...(first ? { notify: true } : {}) });
+  if (first || by) m.update(site.id, { setUpAt: Date.now(), setUpBy: by, ...(first ? { notify: true } : {}) });
+  await noteChanges(ctx, s, m, site);
+  const row = m.ensureRow(site.id);
   if (!row.notify) {
     ctx.info('Send changed pages is off for this site, so no pages were sent.');
   } else {
@@ -117,7 +118,7 @@ export async function marketingSetup(ctx: JobContext<z.infer<typeof marketingSet
     const pages = [home, ...listed.map((p) => p.url)];
     const sent = await m.deliver(site, row, pages, 'setup');
     if (sent) m.dequeue(site.id, sent.done, picked);
-    if (sent === null) ctx.info(m.nowhere());
+    if (sent === null) ctx.info(m.nowhere(site));
     else if (sent.ok) ctx.info(`Told the search engines about ${pages.length === 1 ? 'the home page' : `${pages.length.toLocaleString('en-US')} pages`}.`);
     else if (sent.sent > 0) ctx.info(`Bing took ${sent.sent.toLocaleString('en-US')} of ${pages.length.toLocaleString('en-US')} pages: ${sent.why} It finds the others in the sitemap.`);
     else ctx.warn('Sending the pages failed: see Sent on the Marketing tab. Changes are sent as they happen all the same.');
@@ -134,10 +135,25 @@ export async function marketingSetup(ctx: JobContext<z.infer<typeof marketingSet
   ctx.info(fails.length === 0 ? 'Set up.' : 'Set up, with problems to look at on the Marketing tab.');
 }
 
+/**
+ * Have WordPress note its changed pages from here on, before the pages to send are picked: one that
+ * changes in between is sent as well. The cron sweep puts it right otherwise, within 5 minutes.
+ */
+async function noteChanges(ctx: JobContext<unknown>, s: CoreServices, m: MarketingService, site: SiteRow): Promise<void> {
+  if (m.changesFrom(site) !== 'wordpress') return;
+  try {
+    await s.siteHooks.ensure(s.servers.handleFor(site.serverId), site);
+  } catch (err) {
+    ctx.warn(`WordPress does not say yet which pages change: ${errMsg(err)}. The panel tries again within the hour.`);
+  }
+  checkpoint(ctx, m);
+}
+
 /** Add the site to Bing Webmaster Tools, verify it with Bing's file, and submit its sitemaps. */
 export async function setUpBing(ctx: JobContext<unknown>, s: CoreServices, m: MarketingService, site: SiteRow, sitemaps: string[]): Promise<void> {
   const key = m.keyInUse('bing');
   if (!key) return;
+  if (!m.uses('bing', site)) return ctx.info('Bing Webmaster Tools is off for this site.');
   const siteUrl = m.home(site)!;
   const bing = new BingClient(key.key, key.fetch);
   try {
@@ -218,6 +234,7 @@ export async function setUpBing(ctx: JobContext<unknown>, s: CoreServices, m: Ma
 async function setUpGoogle(ctx: JobContext<unknown>, s: CoreServices, site: SiteRow, sitemaps: string[], by: string | null): Promise<void> {
   const { searchConsole: sc, marketing: m } = marketingOf(s);
   if (!sc.connected()) return;
+  if (!m.uses('google', site)) return ctx.info('Google Search Console is off for this site.');
   const account = sc.accountInUse();
   /** After an error: whether the account is gone, which is no news of the site. Said once, for all that is left. */
   const over = (err: unknown): boolean => {

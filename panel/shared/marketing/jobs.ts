@@ -23,7 +23,7 @@ export const MARKETING_JOB_TYPE_INFO = {
   'marketing.setup': {
     label: 'Set up for search engines',
     description:
-      "Puts the site's IndexNow key file in place, reads its sitemaps, adds it to Bing and Google Search Console where the panel has their keys, and tells the search engines about its pages. From then on its changes are sent as they happen.",
+      "Puts the site's IndexNow key file in place, reads its sitemaps, adds it to Google Search Console and Bing if that is chosen for it, and tells the search engines about its pages. From then on its changes are sent as they happen.",
     category: 'sites',
   },
   'marketing.speedTest': {

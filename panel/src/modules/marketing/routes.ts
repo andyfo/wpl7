@@ -2,11 +2,12 @@
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from '@fastify/type-provider-zod';
 import { z } from 'zod';
-import { actorName, audit, conflict, jobToDto, siteBySlug, viewerOf, type CoreServices } from '../api.js';
+import { actorName, audit, conflict, isExternal, jobToDto, siteBySlug, viewerOf, type CoreServices } from '../api.js';
 import {
   marketingKeyBody,
   marketingKeyParams,
   marketingSettingsBody,
+  marketingSetupBody,
   marketingSubmitBody,
   siteMarketingBody,
 } from '../../../shared/marketing/schemas.js';
@@ -26,10 +27,8 @@ export function registerMarketingRoutes(app: FastifyInstance, core: CoreServices
 
   r.put('/api/sites/:slug/marketing', { schema: { params: slugParams, body: siteMarketingBody } }, async (req) => {
     const site = bySlug(req.params.slug);
-    const patch: Parameters<MarketingService['update']>[1] = {};
-    if (req.body.notify !== undefined) patch.notify = req.body.notify;
-    if (req.body.aiTraining !== undefined) patch.aiTraining = req.body.aiTraining;
-    m.update(site.id, patch);
+    if (typeof req.body.onLive === 'boolean' && (isExternal(site) || site.app !== 'wordpress')) throw conflict('Only a WordPress site hosted here is set up when it goes live.');
+    m.update(site.id, req.body);
     // Not sending any more: what waits is dropped, not sent later by surprise.
     if (req.body.notify === false) m.dropWaiting(site.id);
     // Its robots.txt lines and feed hub follow at the next cron run.
@@ -38,10 +37,11 @@ export function registerMarketingRoutes(app: FastifyInstance, core: CoreServices
     return m.dto(site);
   });
 
-  r.post('/api/sites/:slug/marketing/setup', { schema: { params: slugParams } }, async (req, reply) => {
+  r.post('/api/sites/:slug/marketing/setup', { schema: { params: slugParams, body: marketingSetupBody.nullish() } }, async (req, reply) => {
     const site = bySlug(req.params.slug);
     const can = m.canSetUp(site);
     if (!can.ok) throw conflict(can.reason);
+    const accounts = req.body ?? {};
     const job = core.worker.enqueue(
       'marketing.setup',
       { siteId: site.id, by: actorName(req) },
@@ -49,23 +49,25 @@ export function registerMarketingRoutes(app: FastifyInstance, core: CoreServices
       // Calls to the search engines and a file or two on the site: nothing that holds its server.
       { lane: 'marketing', siteSlug: site.slug },
     );
+    // Kept from here on: the job may wait, and what is chosen meanwhile, such as Unlink, comes after it.
+    m.choose(site.id, accounts);
     // One that waited to start on its own is this one.
     m.setupDue.delete(site.id);
-    audit(req, 'marketing', site.slug, 'set up', { job: job.id });
+    audit(req, 'marketing', site.slug, 'set up', { ...accounts, job: job.id });
     return reply.status(202).header('location', `/api/jobs/${job.id}`).send({ job: jobToDto(job, viewerOf(req)) });
   });
 
-  /** Stop telling search engines about the site. Its key file, Bing and Google entries stay. */
+  /** Stop telling search engines about the site. Its key file, Bing and Google entries stay. Only a person sets it up again. */
   r.delete('/api/sites/:slug/marketing/setup', { schema: { params: slugParams } }, async (req) => {
     const site = bySlug(req.params.slug);
     // A set-up that waits or runs would set it up again: it ends at its next step.
     m.setupDue.delete(site.id);
     const job = core.worker.activeSiteJob(site.id);
     if (job?.type === 'marketing.setup') core.worker.cancel(job.id);
-    m.update(site.id, { setUpAt: null, setUpBy: null });
+    m.update(site.id, { setUpAt: null, setUpBy: null, onLive: false });
     m.dropWaiting(site.id);
     await endAlerts(m, site.id, SET_UP_ALERTS);
-    // Its feeds stop naming the hub.
+    // Its WordPress stops noting changed pages, and its feeds stop naming the hub.
     core.siteHooks.forget(site.id);
     audit(req, 'marketing', site.slug, 'stop', {});
     return m.dto(site);
@@ -93,7 +95,7 @@ export function registerMarketingRoutes(app: FastifyInstance, core: CoreServices
     const foreign = urls.find((u) => !own(u));
     if (foreign) throw conflict(`${foreign} is not under ${home}.`);
     const sent = await m.deliver(site, row, urls, 'now');
-    if (sent === null) throw conflict(m.nowhere());
+    if (sent === null) throw conflict(m.nowhere(site));
     audit(req, 'marketing', site.slug, 'submit', { urls: urls.length, ok: sent.ok });
     return m.dto(site);
   });

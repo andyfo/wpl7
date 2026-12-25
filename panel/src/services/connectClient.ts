@@ -82,6 +82,8 @@ export interface ConnectPing extends PingAnswer {
   loader?: boolean;
   fs_method?: string;
   file_mods?: boolean;
+  /** 1 while WordPress lets search engines in, else 0. Not there before 1.1.1. */
+  blog_public?: number;
   offer_seen?: string | null;
 }
 

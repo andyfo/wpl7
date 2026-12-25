@@ -9,12 +9,13 @@ import type {
   MarketingSendDto,
   SiteMarketingDto,
 } from '../../../shared/marketing/types.js';
+import type { MarketingSetupBody } from '../../../shared/marketing/schemas.js';
 import { BingClient, BingError, sameSite } from './bing/client.js';
 import type { BingLive } from './bing/view.js';
 import { fileElsewhere, ownHostNeeded, ownHostOf } from './google/searchConsole.js';
 import { MAX_URLS as INDEXNOW_MAX_URLS, submitIndexNow } from './indexnow.js';
 import { AI_TRAINING_LINES } from './robots.js';
-import { MODULE_ID, RunOverError, runIsOver } from './runtime.js';
+import { marketingOf, MODULE_ID, RunOverError, runIsOver } from './runtime.js';
 import { mktPages, mktQueue, mktSends, mktSentPages, mktSites, siteSearchConsole, siteSearchDaily } from './schema.js';
 import type { MarketingSettingsStore } from './settings.js';
 import { placeKey } from './siteFiles.js';
@@ -186,7 +187,8 @@ export class MarketingService {
   }
 
   update(siteId: number, patch: Partial<Omit<MktSiteRow, 'siteId'>>): MktSiteRow {
-    this.ensureRow(siteId);
+    const row = this.ensureRow(siteId);
+    if (Object.values(patch).every((v) => v === undefined)) return row;
     this.core.db.update(mktSites).set(patch).where(eq(mktSites.siteId, siteId)).run();
     return this.row(siteId)!;
   }
@@ -273,23 +275,40 @@ export class MarketingService {
   }
 
   /**
+   * Whether the site goes into the panel's account at Google (Search Console) or Bing: what was chosen for
+   * it, else yes for a site hosted here and no for one hosted elsewhere. That one is often a customer's, who
+   * has it in accounts of their own. Unlink keeps it out of Google whatever was chosen.
+   */
+  uses(account: 'google' | 'bing', site: SiteRow, row = this.row(site.id)): boolean {
+    if (account === 'google' && row?.googleUnlinked) return false;
+    return (account === 'google' ? row?.useGoogle : row?.useBing) ?? !isExternal(site);
+  }
+
+  /** Keep what was ticked for a set-up; an account that was left out stays as chosen before. Google ticked anew is the last word on an Unlink too. */
+  choose(siteId: number, { google, bing }: MarketingSetupBody): void {
+    this.update(siteId, { useGoogle: google, useBing: bing, googleUnlinked: google === undefined ? undefined : false });
+  }
+
+  /**
    * The site as Bing Webmaster Tools lists it, and whether Bing verified it. Null when it was never
-   * there, and once it moved: what Bing said was of its old address, until it is set up at the new one.
+   * there, when it is not to be, and once it moved: what Bing said was of its old address, until it is
+   * set up at the new one.
    */
   atBing(site: SiteRow, row = this.row(site.id)): { url: string; verified: boolean } | null {
     const home = this.home(site);
-    return row?.bingSite && home && sameSite(row.bingSite, home) ? { url: row.bingSite, verified: row.bingVerified } : null;
+    return row?.bingSite && home && this.uses('bing', site, row) && sameSite(row.bingSite, home) ? { url: row.bingSite, verified: row.bingVerified } : null;
   }
 
-  /** Why the site's own pages cannot be opened now; null when they can. */
+  /** Why the site's own pages are not opened now; null when they are. A site someone disconnected is left alone. */
   cannotOpen(site: SiteRow): string | null {
-    return site.status === 'stopped' ? 'The site is stopped. Start it first.' : this.noAddress(site);
+    if (site.status === 'stopped') return 'The site is stopped. Start it first.';
+    if (site.status === 'disconnected') return 'The site is disconnected. Reconnect it first.';
+    return this.noAddress(site);
   }
 
   /** Whether the site can be set up, and why not. */
   canSetUp(site: SiteRow): SiteMarketingDto['canSetUp'] {
     if (site.status === 'deleting' || site.status === 'provisioning') return { ok: false, reason: 'The site is not ready.' };
-    if (isExternal(site) && site.status !== 'connected') return { ok: false, reason: 'The site is disconnected. Reconnect it first.' };
     const blocked = this.cannotOpen(site);
     if (blocked) return { ok: false, reason: blocked };
     if (!isExternal(site) && this.core.config.tlsMode === 'none') return { ok: false, reason: 'The panel serves sites over plain http here.' };
@@ -337,18 +356,27 @@ export class MarketingService {
     return this.core.worker.activeSiteJob(siteId) ? null : site;
   }
 
-  /** Whether the panel sets the site up on its own: one set up before, at its new address; any other only while Settings says so. */
+  /**
+   * Whether the panel sets the site up on its own: one set up before, at its new address; any other when it
+   * goes live, if that was chosen for it, or else in Settings.
+   */
   setsUpAlone(siteId: number): boolean {
-    return !!this.row(siteId)?.setUpAt || this.settings.get().tellOnLive;
+    const row = this.row(siteId);
+    return !!row?.setUpAt || (row?.onLive ?? this.settings.get().tellOnLive);
+  }
+
+  /** Whether going live will set the site up. Null where there is no question: it is live or set up already, or not a WordPress site hosted here. */
+  private onLive(site: SiteRow, row: MktSiteRow | undefined): boolean | null {
+    return !isExternal(site) && site.app === 'wordpress' && !row?.setUpAt && !this.origin(site) ? this.setsUpAlone(site.id) : null;
   }
 
   /**
-   * Whether a site lets search engines in, as far as the panel can tell: WordPress has a setting for it.
-   * A connected site's is not asked for: only WPL7 Connect's full report says it, and that counts the
-   * site's files as well. Null when a WordPress here does not answer.
+   * Whether a site lets search engines in, as far as the panel can tell: WordPress has a setting for it, asked
+   * for here or through WPL7 Connect. Null when WordPress does not answer.
    */
   async letsEnginesIn(site: SiteRow): Promise<boolean | null> {
-    if (isExternal(site) || site.app !== 'wordpress') return true;
+    if (isExternal(site)) return this.core.connections.searchEnginesAllowed(site);
+    if (site.app !== 'wordpress') return true;
     try {
       return await this.core.servers.handleFor(site.serverId).wp.searchEnginesAllowed(site.containerName);
     } catch {
@@ -422,7 +450,8 @@ export class MarketingService {
 
   /**
    * The site and its row, when what waits for it can go now. A site that is not to send any more has it
-   * dropped. A stopped one's waits until it runs: what the engines would find there is an error.
+   * dropped. A stopped one's waits until it runs, as what the engines would find there is an error, and a
+   * disconnected one's until it is connected again.
    */
   private sender(siteId: number): { site: SiteRow; row: MktSiteRow } | null {
     const site = this.site(siteId);
@@ -431,7 +460,7 @@ export class MarketingService {
       this.dropWaiting(siteId);
       return null;
     }
-    return site.status === 'stopped' ? null : { site, row };
+    return this.cannotOpen(site) === null ? { site, row } : null;
   }
 
   /** The way a site's pages go as Settings are now (deliver). */
@@ -626,8 +655,9 @@ export class MarketingService {
   }
 
   /** Why there is nowhere to send a site's pages (deliver), for people. */
-  nowhere(): string {
-    return `Nowhere to send pages: IndexNow is off in Settings → Marketing, and ${this.settings.key('bing') ? 'Bing has not verified the site' : 'there is no Bing key'}.`;
+  nowhere(site: SiteRow): string {
+    const bing = !this.settings.key('bing') ? 'there is no Bing key' : this.uses('bing', site) ? 'Bing has not verified the site' : 'the site is not in Bing';
+    return `Nowhere to send pages: IndexNow is off in Settings → Marketing, and ${bing}.`;
   }
 
   /** Don't send the site's pages this way again for `ms`: the service asked to wait. */
@@ -717,6 +747,11 @@ export class MarketingService {
       home: this.home(site),
       setUpAt: row?.setUpAt ?? null,
       setUpBy: row?.setUpBy ?? null,
+      onLive: this.onLive(site, row),
+      accounts: {
+        google: marketingOf(this.core).searchConsole.connected() ? this.uses('google', site, row) : null,
+        bing: this.settings.key('bing') ? this.uses('bing', site, row) : null,
+      },
       notify: row?.notify ?? true,
       aiTraining: (row?.aiTraining as AiTraining | null) ?? null,
       aiTrainingDefault: this.settings.get().aiTraining,
@@ -732,6 +767,7 @@ export class MarketingService {
       checkedAt: row?.checkedAt ?? null,
       sends: this.sends(site.id),
       setupJob: job?.type === 'marketing.setup' ? job.id : null,
+      setupWaits: this.setupDue.has(site.id),
     };
   }
 

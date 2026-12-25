@@ -670,6 +670,26 @@ export class ConnectionsService {
     });
   }
 
+  /**
+   * Whether the site's WordPress lets search engines in, asked now. Null when the site does not answer. A WPL7
+   * Connect before 1.1.1 does not say: that is taken as yes.
+   */
+  async searchEnginesAllowed(site: SiteRow): Promise<boolean | null> {
+    const row = this.findForSite(site.id);
+    if (!row?.privateKey || row.status !== 'active' || site.status !== 'connected') return null;
+    const client = this.clientFor(row, { attempts: 2, timeoutMs: 15_000 });
+    try {
+      const ping: ConnectPing = await client.ping();
+      this.remember(site, client);
+      return ping.blog_public === undefined || ping.blog_public === 1;
+    } catch (err) {
+      this.remember(site, client, { ok: false, error: errMsg(err) });
+      return null;
+    } finally {
+      client.close();
+    }
+  }
+
   /** The update offer a ping carries: the WPL7 Connect this panel ships, when the site runs a lower version. */
   offerFor(row: SiteConnectionRow): { version: string; package: string; expires: number } | null {
     const origin = this.origin();

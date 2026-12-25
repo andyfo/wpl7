@@ -1,4 +1,6 @@
 // @docs marketing/site
+import { useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router';
 import type { SiteDetail } from '../../../../../shared/types';
 import { Segmented } from '../../../components/ui';
@@ -17,8 +19,21 @@ const VIEWS = [
 ] as const;
 type View = (typeof VIEWS)[number]['id'];
 
+/** What Marketing can do for a site follows from the site: read again when it went live, moved, stopped or started meanwhile. */
+function useFollowSite(slug: string, site: SiteDetail) {
+  const qc = useQueryClient();
+  const state = [slug, site.status, site.isLive, ...site.domains].join(' ');
+  const seen = useRef(state);
+  useEffect(() => {
+    if (seen.current === state) return;
+    seen.current = state;
+    void qc.invalidateQueries({ queryKey: ['site-marketing', slug] });
+  }, [qc, slug, state]);
+}
+
 /** A site's Marketing tab: one view at a time, kept in the URL as `?tab=marketing&view=`. */
-export function SiteMarketingTab({ slug }: { slug: string; site: SiteDetail }) {
+export function SiteMarketingTab({ slug, site }: { slug: string; site: SiteDetail }) {
+  useFollowSite(slug, site);
   const [params, setParams] = useSearchParams();
   const view: View = VIEWS.find((v) => v.id === params.get('view'))?.id ?? VIEWS[0].id;
   const setView = (id: View) => setParams(id === VIEWS[0].id ? { tab: 'marketing' } : { tab: 'marketing', view: id });

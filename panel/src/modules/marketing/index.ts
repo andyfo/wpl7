@@ -60,12 +60,13 @@ export const marketing: PanelModule<MarketingRuntime> = {
 
     ctx.hooks.on('site.wentLive', MODULE_ID, (e) => {
       // Whoever made it live chose to keep them out for now, also when its WordPress lets them in, and
-      // when a set-up from before still waits.
-      if (e.searchEngines === false) return void m.setupDue.delete(e.siteId);
+      // when a set-up from before still waits. Of a deleted site that is back nobody knows what was
+      // chosen: that a person sets it up is the only safe answer.
+      if (e.searchEngines === false || e.restored) return void m.setupDue.delete(e.siteId);
       // On its own only WordPress, which says whether search engines may come (startSetups). A PHP site
       // or a container app is as often a private tool as a website, and does not say: a person sets it
       // up. A site set up before had no domain for a while: a new one is news, as below.
-      if (m.row(e.siteId)?.setUpAt || (settings.get().tellOnLive && m.site(e.siteId)?.app === 'wordpress')) m.setupDue.add(e.siteId);
+      if (m.row(e.siteId)?.setUpAt || (m.setsUpAlone(e.siteId) && m.site(e.siteId)?.app === 'wordpress')) m.setupDue.add(e.siteId);
     });
     ctx.hooks.on('site.domainsChanged', MODULE_ID, (e) => {
       // A site that is set up tells the engines about its new address, and Bing and Google learn it.
@@ -83,6 +84,12 @@ export const marketing: PanelModule<MarketingRuntime> = {
       m.queue(site, e.changed, 'changed');
       m.queue(site, e.removed, 'removed');
     });
+    /** Whether the site's changed pages are sent: nothing else needs WordPress to note them, or its feeds to name a hub. */
+    const sends = (siteId: number) => {
+      const row = m.row(siteId);
+      return !!row?.setUpAt && row.notify;
+    };
+    ctx.hooks.addFilter('site.noteChanges', MODULE_ID, (yes, { siteId }) => yes || sends(siteId));
     ctx.hooks.addFilter('site.robotsRules', MODULE_ID, (lines, { siteId }) => {
       const own = m.robotsLines(siteId);
       return own.length > 0 ? [...lines, ...own] : lines;
@@ -92,10 +99,7 @@ export const marketing: PanelModule<MarketingRuntime> = {
       return own.length > 0 ? [...tags, ...own] : tags;
     });
     // Feed readers subscribed at Google's hub hear of a new post at once; the pings go there (service.ts).
-    ctx.hooks.addFilter('site.feedHubs', MODULE_ID, (hubs, { siteId }) => {
-      const row = m.row(siteId);
-      return settings.get().webSub && row?.setUpAt && row.notify ? [...hubs, GOOGLE_HUB] : hubs;
-    });
+    ctx.hooks.addFilter('site.feedHubs', MODULE_ID, (hubs, { siteId }) => (settings.get().webSub && sends(siteId) ? [...hubs, GOOGLE_HUB] : hubs));
 
     listenForMarks(ctx.hooks, m);
     listenForWatch(ctx.hooks, m);

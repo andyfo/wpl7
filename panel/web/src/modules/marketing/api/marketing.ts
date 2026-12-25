@@ -9,14 +9,14 @@ import type {
 import { api } from '../../../api/client';
 
 /**
- * A site's Marketing tab, Overview. Polls while a set-up runs: the server may queue one (on going
- * live, on a domain change) that this browser did not start.
+ * A site's Marketing tab, Overview. Polls while a set-up runs or is about to: the server queues one (on
+ * going live, on a domain change) that this browser did not start.
  */
 export const useSiteMarketing = (slug: string) =>
   useQuery({
     queryKey: ['site-marketing', slug],
     queryFn: () => api<SiteMarketingDto>(`/api/sites/${slug}/marketing`),
-    refetchInterval: (q) => (q.state.data?.setupJob ? 3000 : false),
+    refetchInterval: ({ state: { data: d } }) => (d?.setupJob || (d?.setupWaits && d.canSetUp.ok) ? 3000 : false),
   });
 
 function useSiteChange<TVars>(slug: string, request: (vars: TVars) => Promise<SiteMarketingDto>) {
@@ -31,7 +31,7 @@ function useSiteChange<TVars>(slug: string, request: (vars: TVars) => Promise<Si
 }
 
 export const useUpdateSiteMarketing = (slug: string) =>
-  useSiteChange(slug, (body: { notify?: boolean; aiTraining?: AiTraining | null }) =>
+  useSiteChange(slug, (body: { notify?: boolean; aiTraining?: AiTraining | null; onLive?: boolean }) =>
     api<SiteMarketingDto>(`/api/sites/${slug}/marketing`, { method: 'PUT', body }),
   );
 

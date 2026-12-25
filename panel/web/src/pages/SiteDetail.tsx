@@ -36,7 +36,7 @@ import {
 } from '../components/ui';
 import { BarChart } from '../components/BarChart';
 import { DontCountDialog, NotCountedCard, exclusionFor } from '../components/visitors/NotCounted';
-import { MODULE_UI, withModuleTabs } from '../modules';
+import { MODULE_UI, moduleOn, withModuleTabs } from '../modules';
 import { CidrSet } from '../../../shared/cidr';
 import {
   BackupActions,
@@ -691,6 +691,8 @@ function GoLiveModal({ slug, php, onClose }: { slug: string; php: boolean; onClo
             }
           />
         )}
+        {!php &&
+          MODULE_UI.map((ui) => ui.goLive && moduleOn(meta.data, ui.id) && <ui.goLive key={ui.id} slug={slug} searchEngines={allowSearchEngines} />)}
         {meta.data?.dnsManaged && (
           <Toggle
             checked={manageDns}

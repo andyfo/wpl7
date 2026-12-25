@@ -30,14 +30,15 @@ const FIELD_LABEL: Record<keyof WatchSnapshotDto, string> = {
 
 const shown = (v: WatchSnapshotDto[keyof WatchSnapshotDto] | undefined) => (v === null || v === undefined || v === '' ? '–' : typeof v === 'boolean' ? (v ? 'yes' : 'no') : String(v));
 
-/** The pages that bring the site most visits: what they say to search engines, and what changed. */
-export function TopPagesCard({ slug }: { slug: string }) {
+/** The pages that bring the site most visits: what they say to search engines, and what changed. Of a site that is not set up only when they were opened before. */
+export function TopPagesCard({ slug, isSetUp }: { slug: string; isSetUp: boolean }) {
   const q = useWatch(slug);
   const check = useCheckWatch(slug);
   const [open, setOpen] = useState<string | null>(null);
   if (q.isError && !q.data) return <ErrorNote error={q.error} />;
   if (!q.data) return <Spinner />;
   const d = q.data;
+  if (!isSetUp && d.watchedAt === null) return null;
   return (
     <Card
       title="Top pages"
@@ -50,8 +51,9 @@ export function TopPagesCard({ slug }: { slug: string }) {
       <div className="space-y-3">
         {d.blocked && <p className="text-xs text-amber-700">Check now is off: {d.blocked}</p>}
         <p className="measure text-xs text-neutral-500">
-          The pages with the most clicks from Google, or else the most visits, opened daily and after updates. A page that stops answering, says noindex or
-          loses its title shows here, and is emailed.
+          {isSetUp
+            ? 'The pages with the most clicks from Google, or else the most visits, opened daily and after updates. A page that stops answering, says noindex or loses its title shows here, and is emailed.'
+            : 'The pages with the most clicks from Google, or else the most visits. Opened with Check now: the site is not set up.'}
         </p>
         {d.pages.length === 0 ? (
           <EmptyState>{d.watchedAt ? 'No pages with visits yet.' : 'Not checked yet.'}</EmptyState>
@@ -139,7 +141,7 @@ export function VerificationsCard({ slug }: { slug: string }) {
   const q = useVerifications(slug);
   const add = useAddVerification(slug);
   const remove = useRemoveVerification(slug);
-  const [method, setMethod] = useState<VerificationMethod>('meta');
+  const [picked, setPicked] = useState<VerificationMethod | null>(null);
   const [name, setName] = useState('');
   const [value, setValue] = useState('');
   const [label, setLabel] = useState('');
@@ -147,6 +149,8 @@ export function VerificationsCard({ slug }: { slug: string }) {
   if (q.isError && !q.data) return <ErrorNote error={q.error} />;
   if (!q.data) return <Spinner />;
   const d = q.data;
+  // The first way that works for this site, until another is picked.
+  const method = picked ?? METHODS.find((m) => !d.methods[m.id])?.id ?? 'meta';
   const why = d.methods[method];
   const help = METHOD_HELP[method];
   const ready = !why && value.trim() !== '' && (method === 'txt' || name.trim() !== '');
@@ -189,7 +193,7 @@ export function VerificationsCard({ slug }: { slug: string }) {
             );
           }}
         >
-          <Segmented small options={METHODS} value={method} onChange={setMethod} label="How" />
+          <Segmented small options={METHODS} value={method} onChange={setPicked} label="How" />
           {why ? (
             <p className="text-xs text-neutral-500">{why}</p>
           ) : (

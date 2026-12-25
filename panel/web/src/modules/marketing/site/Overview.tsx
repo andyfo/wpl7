@@ -6,6 +6,7 @@ import { Button, Card, ConfirmDialog, CopyField, EmptyState, ErrorNote, OutLink,
 import { timeAgo } from '../../../lib/format';
 import { useCheckMarketing, useSiteMarketing, useStopMarketing, useSubmitNow, useUpdateSiteMarketing } from '../api/marketing';
 import { BraveLine, TopPagesCard, VerificationsCard } from './OverviewMore';
+import { AccountTicks, accountsBody, hasAccounts, OnLiveToggle, SetUpAgainDialog } from './SetUp';
 
 const SERVICE_LABEL: Record<MarketingSendDto['service'], string> = {
   indexnow: 'IndexNow',
@@ -21,12 +22,15 @@ export function MarketingOverview({ slug }: { slug: string }) {
   if (q.isError && !q.data) return <ErrorNote error={q.error} />;
   if (!q.data) return <Spinner />;
   const d = q.data;
+  const isSetUp = d.setUpAt !== null;
+  // The panel adds the lines itself where WordPress is hosted here. Elsewhere the checks of a site that is set up give them.
+  const aiTraining = isSetUp || d.changesFrom === 'wordpress' || d.aiTraining !== null;
   return (
     <div className="space-y-6">
       <SetupCard slug={slug} d={d} />
-      {d.setUpAt !== null || d.checks.length > 0 ? <ChecksCard slug={slug} d={d} /> : null}
-      {d.home && <TopPagesCard slug={slug} />}
-      <AiTrainingCard slug={slug} d={d} />
+      {isSetUp || d.checks.length > 0 ? <ChecksCard slug={slug} d={d} /> : null}
+      {d.home && <TopPagesCard slug={slug} isSetUp={isSetUp} />}
+      {aiTraining && <AiTrainingCard slug={slug} d={d} />}
       {d.sends.length > 0 && <SentCard sends={d.sends} />}
       <VerificationsCard slug={slug} />
     </div>
@@ -39,25 +43,27 @@ function SetupCard({ slug, d }: { slug: string; d: SiteMarketingDto }) {
   const stop = useStopMarketing(slug);
   const submit = useSubmitNow(slug);
   const [confirmStop, setConfirmStop] = useState(false);
+  const [again, setAgain] = useState(false);
+  const [ticked, setTicked] = useState<Partial<SiteMarketingDto['accounts']>>({});
+  const accounts = { ...d.accounts, ...ticked };
   const busy = run.active || d.setupJob !== null;
-  const setUp = () => run.mutate({ path: `/api/sites/${slug}/marketing/setup`, action: 'setup' });
+  const setUp = (chosen: SiteMarketingDto['accounts']) => run.mutate({ path: `/api/sites/${slug}/marketing/setup`, body: accountsBody(chosen), action: 'setup' });
   const blocked = d.canSetUp.ok ? null : d.canSetUp.reason;
 
   if (d.setUpAt === null) {
     return (
       <Card title="Search engines">
         <div className="measure space-y-3 text-sm text-neutral-600">
-          <p>Not set up: search engines are not told about this site.</p>
-          <p>
-            Set up writes an IndexNow key file, reads the sitemaps, adds the site to Bing and Google where the panel has their keys,
-            and sends its pages. After that, changed pages are sent as they happen.
-          </p>
+          <p>{d.setupWaits && !blocked ? 'WPL7 is about to set it up, if its WordPress allows search engines.' : 'Not set up: search engines are not told about this site.'}</p>
+          <p>Set up writes an IndexNow key file to the site, reads its sitemaps and sends its pages. After that, changed pages are sent as they happen.</p>
+          {!blocked && <AccountTicks accounts={accounts} onChange={setTicked} />}
           <div className="flex items-center gap-3">
-            <Button onClick={setUp} busy={busy} disabled={!!blocked} title={blocked ?? undefined}>
+            <Button onClick={() => setUp(accounts)} busy={busy} disabled={!!blocked} title={blocked ?? undefined}>
               Set up
             </Button>
             {blocked && <span className="text-xs text-neutral-500">{blocked}</span>}
           </div>
+          <OnLiveToggle slug={slug} label="Set up when it goes live" hint="If it allows search engines then." />
           <ErrorNote error={run.error} />
         </div>
       </Card>
@@ -69,7 +75,14 @@ function SetupCard({ slug, d }: { slug: string; d: SiteMarketingDto }) {
       title="Search engines"
       action={
         <div className="flex gap-2">
-          <Button small variant="secondary" onClick={setUp} busy={busy} disabled={!!blocked} title={blocked ?? 'Write the key file, read the sitemaps and send the pages again'}>
+          <Button
+            small
+            variant="secondary"
+            onClick={() => (hasAccounts(d.accounts) ? setAgain(true) : setUp(d.accounts))}
+            busy={busy}
+            disabled={!!blocked}
+            title={blocked ?? 'Write the key file, read the sitemaps and send the pages again'}
+          >
             Set up again
           </Button>
           <Button small variant="ghost" onClick={() => setConfirmStop(true)}>
@@ -114,6 +127,16 @@ function SetupCard({ slug, d }: { slug: string; d: SiteMarketingDto }) {
         {d.home && <BraveLine home={d.home} />}
         <ErrorNote error={run.error ?? update.error ?? submit.error ?? stop.error} />
       </div>
+      {again && (
+        <SetUpAgainDialog
+          accounts={d.accounts}
+          onSetUp={(chosen) => {
+            setUp(chosen);
+            setAgain(false);
+          }}
+          onClose={() => setAgain(false)}
+        />
+      )}
       {confirmStop && (
         <ConfirmDialog
           title="Stop telling search engines?"

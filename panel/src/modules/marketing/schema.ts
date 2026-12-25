@@ -67,6 +67,16 @@ export const mktSites = sqliteTable('mkt_sites', {
     .references(() => sites.id, { onDelete: 'cascade' }),
   setUpAt: integer('set_up_at'),
   setUpBy: text('set_up_by'),
+  /** Whether going live sets it up; NULL = as Settings says. */
+  onLive: integer('on_live', { mode: 'boolean' }),
+  /**
+   * Whether it goes into the panel's accounts at Google (Search Console) and Bing. NULL = by where the
+   * site is: yes for one hosted here, no for one hosted elsewhere, which is often somebody else's to add.
+   */
+  useGoogle: integer('use_google', { mode: 'boolean' }),
+  useBing: integer('use_bing', { mode: 'boolean' }),
+  /** Unlinked from Google by a person: it stays out until it is linked or added there again. Then the choice above counts as before. */
+  googleUnlinked: integer('google_unlinked', { mode: 'boolean' }).notNull().default(false),
   /** Send its changed pages to IndexNow (and Bing, with a Bing key). */
   notify: integer('notify', { mode: 'boolean' }).notNull().default(true),
   /** Its IndexNow key: the file `<key>.txt` in its web root shows the site is its own. */

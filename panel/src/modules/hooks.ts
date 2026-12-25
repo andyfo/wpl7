@@ -13,8 +13,10 @@ export interface PanelEvents {
    * from the backup of a deleted site). It may not answer on them yet: their DNS can still point
    * elsewhere, and an app with mounts is made stopped. `searchEngines`: whether they may come, as
    * chosen for a WordPress site then; null when nobody was asked. Its WordPress can say otherwise.
+   * `restored`: a deleted site, made again. What a module kept of it was deleted with it, and its domains
+   * may be served elsewhere by now.
    */
-  'site.wentLive': { siteId: number; slug: string; domains: string[]; searchEngines: boolean | null };
+  'site.wentLive': { siteId: number; slug: string; domains: string[]; searchEngines: boolean | null; restored: boolean };
   /**
    * A live site's own domains changed, primary first in both lists. Not sent for a go-live. For a site
    * hosted elsewhere: it took the new address WPL7 Connect found, on the same host when only http,
@@ -28,8 +30,9 @@ export interface PanelEvents {
   'job.finished': { id: number; type: string; siteId: number | null; status: 'succeeded' | 'failed' | 'canceled' };
   /**
    * WordPress said pages changed: published, updated, unpublished or deleted (the hooks drop-in,
-   * services/siteHooks.ts). Only what changed while its WordPress let search engines in; `searchEngines`
-   * says whether it does now. `overflow`: more changed than the drop-in keeps; treat every page as changed.
+   * services/siteHooks.ts). Only of the sites a module asks for with the filter `site.noteChanges`, and
+   * only what changed while its WordPress let search engines in; `searchEngines` says whether it does
+   * now. `overflow`: more changed than the drop-in keeps; treat every page as changed.
    */
   'site.contentChanged': { siteId: number; slug: string; changed: string[]; removed: string[]; overflow: boolean; searchEngines: boolean };
 }
@@ -39,6 +42,8 @@ export interface PanelEvents {
  * changed or not; synchronous, so asking costs no waiting. A filter that throws is skipped.
  */
 export interface PanelFilters {
+  /** Whether the site's WordPress notes its pages that change, for `site.contentChanged`. No, unless a module says so. */
+  'site.noteChanges': { value: boolean; context: { siteId: number } };
   /** Lines the site's robots.txt gets after its own (services/siteHooks.ts writes them). */
   'site.robotsRules': { value: string[]; context: { siteId: number } };
   /** Meta tags every page of the site gets in its head, such as a service's proof that the site is yours. */
@@ -119,11 +124,6 @@ export class Hooks {
     );
   }
 
-  /** Whether anything on now listens to an event: what the core skips work on when nothing does. */
-  listening(event: EventName): boolean {
-    return (this.listeners.get(event) ?? []).some((l) => this.active(l.owner));
-  }
-
   addFilter<K extends FilterName>(name: K, owner: HookOwner, fn: Filter<K>): () => void {
     const list = this.filters.get(name) ?? [];
     const entry = { owner, fn: fn as unknown as Filter<FilterName> };
@@ -160,11 +160,11 @@ export function tellDomains(
   site: { id: number; slug: string; devHostname: string | null },
   before: { live: boolean; domains: string[] } | null,
   after: { live: boolean; domains: string[] },
-  searchEngines: PanelEvents['site.wentLive']['searchEngines'] = null,
+  { searchEngines = null, restored = false }: Partial<Pick<PanelEvents['site.wentLive'], 'searchEngines' | 'restored'>> = {},
 ): void {
   const own = (d: { live: boolean; domains: string[] } | null) => (d?.live ? d.domains.filter((host) => host !== site.devHostname) : []);
   const [was, is] = [own(before), own(after)];
   if (is.length === 0) return;
-  if (was.length === 0) hooks.emit('site.wentLive', { siteId: site.id, slug: site.slug, domains: is, searchEngines });
+  if (was.length === 0) hooks.emit('site.wentLive', { siteId: site.id, slug: site.slug, domains: is, searchEngines, restored });
   else if (was.join(' ') !== is.join(' ')) hooks.emit('site.domainsChanged', { siteId: site.id, slug: site.slug, before: was, after: is });
 }

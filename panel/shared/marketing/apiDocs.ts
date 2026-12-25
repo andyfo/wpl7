@@ -31,7 +31,7 @@ export const MARKETING_API_DOC_GROUPS: ApiDocGroup[] = [
       {
         method: 'DELETE',
         path: '/api/sites/:slug/search-console',
-        summary: 'Unlink the site and delete the Search Console numbers kept for it',
+        summary: 'Unlink the site, delete its Search Console numbers, and leave Google out of later set-ups',
         returns: '204',
         danger: true,
         level: 'manage',
@@ -78,15 +78,16 @@ export const MARKETING_API_DOC_GROUPS: ApiDocGroup[] = [
       {
         method: 'PUT',
         path: '/api/sites/:slug/marketing',
-        summary: "Change the site's own choices: send changed pages, AI training",
-        input: "{notify?: boolean, aiTraining?: 'allow'|'block'|null (null: as Settings says)}",
-        returns: 'SiteMarketingDto',
+        summary: "Change the site's own choices: send changed pages, AI training, set up when it goes live",
+        input: "{notify?: boolean, aiTraining?: 'allow'|'block'|null, onLive?: boolean|null (WordPress hosted here)}; null: as Settings says",
+        returns: 'SiteMarketingDto; 409 for `onLive` of another kind of site',
         level: 'manage',
       },
       {
         method: 'POST',
         path: '/api/sites/:slug/marketing/setup',
-        summary: 'Set the site up: IndexNow key file, sitemaps, Bing and Google, and its pages sent',
+        summary: 'Set the site up: IndexNow key file, sitemaps, its pages sent, and Bing and Google where chosen',
+        input: '{google?: boolean, bing?: boolean} - add it to the Search Console and Bing accounts in Settings; kept for the next time. Left out: as chosen before, else yes for a site hosted here and no for one hosted elsewhere',
         returns: '202 {job} (marketing.setup); 409 when the site cannot be set up (only its dev address, stopped, disconnected)',
         job: true,
         level: 'manage',
@@ -163,7 +164,7 @@ export const MARKETING_API_DOC_GROUPS: ApiDocGroup[] = [
         method: 'POST',
         path: '/api/sites/:slug/marketing/bing/sync',
         summary: "Fetch the site's numbers and links from Bing now",
-        returns: 'SiteBingDto; 409 without a Bing key, or when Bing has not verified the site',
+        returns: 'SiteBingDto; 409 without a Bing key, or when the site is not in Bing or not verified there',
         level: 'manage',
       },
       {

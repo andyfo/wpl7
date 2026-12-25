@@ -3,7 +3,7 @@ Tags: management, updates, backup
 Requires at least: 5.2
 Tested up to: 7.1
 Requires PHP: 7.0
-Stable tag: 1.1.0
+Stable tag: 1.1.1
 License: AGPL-3.0-only
 License URI: https://www.gnu.org/licenses/agpl-3.0.html
 
@@ -23,7 +23,7 @@ The page **Settings > WPL7 Connect** shows the connection and the panel's last r
 
 Only to the panel the plugin came from. The plugin calls the panel once, with the code that came with it: the site's report. After that it only answers requests that the panel signs with its key; the site keeps only the key's public half.
 
-* The report: WordPress and PHP versions, the addresses, the table prefix, the plugins, themes and administrators.
+* The report: WordPress and PHP versions, the addresses, the table prefix, the plugins, themes and administrators, and whether search engines are let in.
 * Plugins, themes and WordPress itself, with their updates.
 * For a backup: the files under the WordPress folder, except caches, other backups and logs, and the rows of the database tables.
 * For the panel's Files tab and database browser: the files and folders it opens, and what it asks of the database.

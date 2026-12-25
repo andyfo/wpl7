@@ -220,12 +220,14 @@ As the import's, plus:
   "loader": true,
   "fs_method": "direct",
   "file_mods": true,
+  "blog_public": 1,
   "offer_seen": "1.2.4"
 }
 ```
 
-`actions` lists every action of this section. `offer_seen` is the version of the update offer
-the plugin holds (section 12), or null.
+`actions` lists every action of this section. `blog_public` is the report's, from plugin version
+1.1.1: 1 while WordPress lets search engines in, else 0. `offer_seen` is the version of the update
+offer the plugin holds (section 12), or null.
 
 The body may be `{}` or `{ "offer": { "version": "1.2.4", "package": "<url>", "expires": 1759850400 } }`
 (section 12).

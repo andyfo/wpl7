@@ -1333,9 +1333,9 @@ describe('recovery', () => {
     const heard = domainsHeard(w);
     const done = await runJob(w, (await queueDeletedSiteRestore(w.core, backup.id, 1)).id);
     expect(done.error).toBeNull();
-    // A site of its own domains again, which the modules hear of as of any that goes live.
+    // On domains of its own again: the modules hear of it, and that it is a deleted site made again.
     await waitFor(() => heard.length > 0);
-    expect(heard).toEqual(['bakery live: bakery.example']);
+    expect(heard).toEqual(['bakery live again: bakery.example']);
     // It is live from its cutover on, whatever a step after that does.
     w.db.delete(sites).where(eq(sites.id, w.db.select().from(sites).where(eq(sites.slug, 'bakery')).get()!.id)).run();
     w.dbAdmin.databases.delete(site.dbName);
@@ -1351,7 +1351,7 @@ describe('recovery', () => {
     w.core.security.kick = kick;
     expect(failed.error).toBe('No space left on device');
     await waitFor(() => heard.length > 1);
-    expect(heard).toEqual(['bakery live: bakery.example', 'bakery live: bakery.example']);
+    expect(heard).toEqual(['bakery live again: bakery.example', 'bakery live again: bakery.example']);
     expect(dns.records.get('bakery.example')).toBe('192.0.2.80');
     expect(dns.calls.filter((c) => c.fqdn === 'bakery.example' && c.method !== 'findZone')).toEqual([]);
     expect(await logOf(w, done.id)).toContain('DNS records are left as they were. For the site to answer on these here, point them at 198.51.100.7: bakery.example');
