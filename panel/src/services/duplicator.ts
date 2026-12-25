@@ -587,11 +587,14 @@ function charsetSetting(contents: PackageContents): string {
  * What Duplicator's installer does to the Duplicator plugin's own records on the new site, done by
  * the panel instead (DbCleanup and duplicatorMigrationInfoSet in its dup-installer). The dump comes
  * from the middle of the package's build: without this the plugin finds that build still exporting
- * the database, the old site's other backups listed with no files, and settings it cannot decrypt.
+ * the database, the old site's other backups listed with no files, settings it cannot decrypt, and
+ * the old site's usage numbers, which it sends to its makers as the new site's where that is on.
  */
 export interface DuplicatorAfterInstall {
   /** The plugin's tables to empty, after the site's prefix: the old site's backups and their activity log. */
   tables: string[];
+  /** The types of record to delete from `duplicator_entities`, where the plugin keeps its settings too: its usage numbers. */
+  entities: string[];
   /** The plugin's options to delete. */
   options: string[];
   /** What the plugin reads at the first administrator login to finish the move, as its installer writes it. */
@@ -640,6 +643,8 @@ export function duplicatorAfterInstall(contents: PackageContents): DuplicatorAft
   return v5
     ? {
         tables: ['duplicator_backups', 'duplicator_activity_logs'],
+        // Since 5.3.0 (DbCleanup::cleanupTelemetry). A package from before has no such record.
+        entities: ['Telemetry_Entity'],
         options: [...new Set(['dupli_opt_plugin_data_stats', 'dupli_opt_unique_id', ...d.opts_delete])],
         // 5.x's MigrateData says dup-pro whichever plugin wrote it.
         firstLogin: { option: 'dupli_opt_first_login_after_install', dataOption: 'dupli_opt_migration_data', data: { plugin: 'dup-pro', ...common, extra: [] }, timeField: 'installTime' },
@@ -647,6 +652,7 @@ export function duplicatorAfterInstall(contents: PackageContents): DuplicatorAft
       }
     : {
         tables: ['duplicator_packages'],
+        entities: [],
         options: [...new Set(['duplicator_plugin_data_stats', ...d.opts_delete])],
         firstLogin: { option: 'duplicator_first_login_after_install', dataOption: 'duplicator_migration_data', data: { plugin: 'dup-lite', ...common }, timeField: 'time' },
         keyNames: [],
