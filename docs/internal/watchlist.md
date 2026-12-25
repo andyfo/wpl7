@@ -83,8 +83,8 @@ for a reason; remove one once there is nothing left to watch.
 | [Google's crawler address lists](#googles-crawler-address-lists) | Medium | 2026-12-03 16:52 UTC | Both answer: 589 prefixes, none wider than a /27 or a /64; Google's page names no new list |
 | [ssh2: how a channel closes, as the panel's SSH channels rely on it](#ssh2-how-a-channel-closes-as-the-panels-ssh-channels-rely-on-it) | Low | 2026-11-15 10:57 UTC | 1.17.0 is the latest; channels half-open by default, `destroy()` never marks one destroyed, `'close'` waits for `'end'` or an unreadable stream |
 | [ssh2: ed25519 keys from its own generator](#ssh2-ed25519-keys-from-its-own-generator) | Low | 2026-11-24 14:29 UTC | Open upstream since 2024, fix #1515 waiting for review; 1.17.0 cuts 1 key in 256 short; the panel does not use it |
-| [Duplicator's package format, as New site reads it](#duplicators-package-format-as-new-site-reads-it) | Medium | 2026-11-25 10:03 UTC | Lite 5.2.0 is the latest; the plugin's own records as its installer leaves them, the same from 5.0.0 to 5.2.0 and in 1.5.17; on real WordPress, the first login after a 5.2.0 and a 1.5.11 package ends on Duplicator's own message |
-| [MariaDB: MySQL 8's collations](#mariadb-mysql-8s-collations) | Medium | 2026-11-24 08:46 UTC | 11.4.13 has MySQL 8.0's 44 `0900` collations, with the weights of the `uca1400` `nopad` ones they are mapped to; 11.4.4 has only the latter |
+| [Duplicator's package format, as New site reads it](#duplicators-package-format-as-new-site-reads-it) | Medium | 2026-12-25 21:15 UTC | Lite 5.3.1 is the latest: its source keeps the format, and no package was built with it. The plugin's own records are left as its installer leaves them, from 5.3.0 without the old site's usage numbers |
+| [MariaDB: MySQL 8's collations](#mariadb-mysql-8s-collations) | Medium | 2026-12-24 11:31 UTC | 11.4.14 knows the same 44 `0900` names as 11.4.13, each with the weights of the collation it is mapped to |
 | [WordPress's incompatible SQL modes, as a package's triggers run in them](#wordpresss-incompatible-sql-modes-as-a-packages-triggers-run-in-them) | Low | 2026-11-24 10:31 UTC | 7.1.5 takes out six modes; trunk adds `NO_BACKSLASH_ESCAPES`, which the panel takes out already |
 | [MariaDB's keywords and functions, as a trigger's words are read](#mariadbs-keywords-and-functions-as-a-triggers-words-are-read) | Low | 2026-11-24 11:54 UTC | 11.4.13: 699 keywords, 268 functions, as `panel/src/lib/mariadbWords.ts` has them; spatial functions are not among them |
 | [MCP: no way to hand a tool a file](#mcp-no-way-to-hand-a-tool-a-file) | Low | 2026-11-25 18:17 UTC | `io.modelcontextprotocol/files` is a draft extension, last changed 2026-11-09, with no reference implementation and no app known to support it |
@@ -1908,9 +1908,22 @@ for a reason; remove one once there is nothing left to watch.
 ## Duplicator's package format, as New site reads it
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-25 10:03 UTC. Duplicator Lite 5.2.0 is still the latest (the plugin's
-  SVN tags). What the panel does in place of the installer's last steps, below, was read in 5.2.0's
-  source and compared with the 1.5.17, 5.0.0, 5.0.6, 5.1.0 and 5.1.1 tags: the 5.x names are the
+- **Last checked:** 2026-12-25 21:15 UTC. Duplicator Lite 5.3.1 (2026-12-22) is the latest
+  (wordpress.org). Its source against 5.2.0's, no package built with it:
+  - The same: the layout and names, the dump and mysqldump's flags, DupArchive (5.0.1), and how the
+    plugin reads its key and the migration data.
+  - archive.txt also has `sourceIdentifier`, `telemetryUrl` and `telemetryEnabled`, which the panel does
+    not read. mysqldump's warnings go into a file of their own, no longer into the dump.
+  - Since 5.3.0 the plugin keeps its usage numbers in a row of `duplicator_entities`, and its installer
+    deletes that row on a new site. The panel deletes it too: tried with 5.3.1's own tables on
+    WordPress 7.1.5 and MySQL 8.4, the row went and the table's others stayed. Up to 5.2.0 the numbers
+    were in the option `dupli_opt_telemetry_state`, which the installer left, and the panel leaves it
+    as well.
+  - `MigrateData` has two more fields, `sourceIdentifier` and `installStartedAt`, for the same usage
+    numbers. Without them the plugin takes both for unknown.
+
+  On 2026-11-25 10:03 UTC: what the panel does in place of the installer's last steps, below, was read in
+  5.2.0's source and compared with the 1.5.17, 5.0.0, 5.0.6, 5.1.0 and 5.1.1 tags: the 5.x names are the
   same from 5.0.0 on, 1.5.17 has the 1.x ones. A site made from the 5.2.0 `.zip` and the 1.5.11 `.zip`
   on WordPress's own image and MariaDB 11.4, with the job's steps, then signed in to with curl:
   the first login lands on Duplicator's **Tools** page ("This site has been successfully
@@ -1970,9 +1983,12 @@ for a reason; remove one once there is nothing left to watch.
     `dupli_opt_unique_id` deleted, and `dupli_opt_first_login_after_install` (`1`) and
     `dupli_opt_migration_data` (MigrateData's fields as JSON, `InstState::getMigrationData`) written
     last. At the first administrator login `MigrationMng.php` reads them, finishes the move and
-    says so. The settings are encrypted with `DUPLICATOR_AUTH_KEY`, or the older `DUP_SECURE_KEY`,
-    from wp-config.php (`CryptBlowfish.php`); the installer keeps the old wp-config.php and so the
-    key. The panel reads it from `source_site_wpconfig`, which archive.txt's `defines` leave out.
+    says so. From 5.3.0 the row of type `Telemetry_Entity` is deleted from `duplicator_entities` too
+    (`cleanupTelemetry`): the plugin's usage numbers, which it sends to its makers where usage tracking
+    is on. The table's other rows, its settings and storages among them, stay. The settings are
+    encrypted with `DUPLICATOR_AUTH_KEY`, or the older `DUP_SECURE_KEY`, from wp-config.php
+    (`CryptBlowfish.php`); the installer keeps the old wp-config.php and so the key. The panel reads it
+    from `source_site_wpconfig`, which archive.txt's `defines` leave out.
     Only a new install writes a key (`initSecureKey` in `UpgradeFunctions.php`): with none, the
     plugin uses the md5 of `AUTH_KEY`, `DB_HOST`, `DB_NAME` and `DB_USER` (`getLegacyKey`), as a site
     that has had it since 1.x does. Those four differ on a new site, so the panel works that key out
@@ -2008,19 +2024,21 @@ for a reason; remove one once there is nothing left to watch.
   its own in the dump: it wins over `packageDumpPreamble`'s. A new mysqldump character set flag, or
   one gone: `packageCharset`. Add the layout to `panel/test/duplicatorFixtures.ts` and run the
   unit and end-to-end tests. Until then the panel refuses such a package and says why. A renamed
-  table, option or key constant of the plugin's, or a field its first login reads: `duplicatorAfterInstall`.
+  table, option, record type or key constant of the plugin's, or a field its first login reads:
+  `duplicatorAfterInstall`.
   Then make a site from a package and log in to it: the first login should end on Duplicator's
   own message, with no notice of settings reset or a failed backup.
 
 ## MariaDB: MySQL 8's collations
 
 - **Priority:** Medium
-- **Last checked:** 2026-11-24 08:46 UTC. MariaDB 11.4.13 knows MySQL 8.0's 44 `utf8mb4_*0900_*`
-  collations: the root four, and twenty languages in `ai_ci` and `as_cs`. Their `WEIGHT_STRING` is the
-  same as that of the `utf8mb4_uca1400_[<language>_]nopad_*` collation they are mapped to, and like
-  MySQL's they pad no spaces. 11.4.4 has none of them, but every `uca1400` `nopad` collation, `ai`/`as`
-  and `ci`/`cs`, in the same twenty languages. MySQL 8.0.30's later languages (`ru`, `nb`, `ja`, …) are
-  in neither.
+- **Last checked:** 2026-12-24 11:31 UTC. MariaDB 11.4.14 (2026-12-16) knows the same 44 of MySQL
+  8.0's `utf8mb4_*0900_*` collations as 11.4.13: the root four, and twenty languages in `ai_ci` and
+  `as_cs`. Measured on it, for all 44: the `WEIGHT_STRING` of 24 strings is the same as under the
+  collation `replaceCollations` maps it to, and like MySQL's neither pads spaces. 11.4.4, not
+  measured again at this check, has none of them, but every `uca1400` `nopad` collation, `ai`/`as`
+  and `ci`/`cs`, in the same twenty languages. MySQL 8.0.30's later languages (`ru`, `nb`, `ja`, …)
+  are in neither.
 - **The problem:** a dump from MySQL 8 names these collations. A server before 11.4.5, which an install
   that never pulled its MariaDB again still runs, refuses the tables, and one mapped to a collation that
   compares less strictly (case-insensitive for `as_cs`, padded for any of them) makes two values one:
