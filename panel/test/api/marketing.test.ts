@@ -1357,6 +1357,81 @@ describe('Marketing: Bing', () => {
   });
 });
 
+describe('Marketing: a site Bing has not verified', () => {
+  const HOUR = 3600_000;
+  /** Two set-up sites Bing verified, and the time as the test has it. */
+  async function two() {
+    const t = await panel();
+    const key = async (value: string) => expect((await t.call('PUT', '/api/marketing/keys/bing', { key: value })).statusCode).toBe(200);
+    await key(FAKE_BING_KEY);
+    const all = ['one', 'two'].map((slug) => {
+      const site = addSite(t.world, slug, [`${slug}.example.com`]);
+      t.net.bing.addSite(`https://${slug}.example.com/`);
+      t.m.update(site.id, { setUpAt: 1, bingSite: `https://${slug}.example.com/`, bingVerified: true });
+      return site;
+    });
+    const verified = () => all.map((s) => t.m.row(s.id)!.bingVerified);
+    /** How often Bing was asked which sites it has verified. */
+    const asked = () => t.net.to(`${BING_API}/GetUserSites`).length;
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const later = (ms: number) => vi.setSystemTime(Date.now() + ms);
+    return { ...t, key, all, verified, asked, later };
+  }
+
+  it('is asked about again an hour later when Bing did not answer as its key was saved, not every ten minutes', async () => {
+    const { net, key, verified, asked, later, task } = await two();
+    const own = net.bing.sites;
+    const OTHER = 'F'.repeat(32);
+    // Another account's key by mistake, then their own again, which Bing has no time for.
+    Object.assign(net.bing, { apiKey: OTHER, sites: new Map() });
+    await key(OTHER);
+    expect(verified()).toEqual([false, false]);
+    Object.assign(net.bing, { apiKey: FAKE_BING_KEY, sites: own, refusal: { code: 4 } });
+    await key(FAKE_BING_KEY);
+    net.bing.refusal = null;
+    const before = asked();
+    later(50 * 60_000);
+    expect([await task('marketing-bing'), verified(), asked()]).toEqual([{ idle: true }, [false, false], before]);
+    later(11 * 60_000);
+    // One question for both, and their numbers right after.
+    expect([await task('marketing-bing'), verified(), asked()]).toEqual([{ message: '2 sites fetched' }, [true, true], before + 1]);
+  });
+
+  it('is asked about every six hours until it is verified at Bing, or at once with Run now, and only while it is to be there', async () => {
+    const { net, m, call, all, verified, asked, later, task } = await two();
+    const atBing = net.bing.sites.get('https://two.example.com')!;
+    await task('marketing-bing');
+    // Both are verified: there is nothing to ask.
+    expect(asked()).toBe(0);
+    // Bing finds the file of one no more, and says so when it is asked for its numbers.
+    atBing.verified = false;
+    later(6.1 * HOUR);
+    await task('marketing-bing');
+    expect([verified(), asked()]).toEqual([[true, false], 1]);
+    later(5.9 * HOUR);
+    await task('marketing-bing');
+    expect(asked()).toBe(1);
+    later(0.2 * HOUR);
+    await task('marketing-bing');
+    expect([verified(), asked()]).toEqual([[true, false], 2]);
+    // Verified there by hand, it needs no set-up.
+    atBing.verified = true;
+    await task('marketing-bing', 'manual');
+    expect([verified(), asked()]).toEqual([[true, true], 3]);
+
+    // Not to be in Bing any more, or stopped, it is no reason to ask.
+    atBing.verified = false;
+    m.update(all[1]!.id, { bingVerified: false, useBing: false });
+    later(7 * HOUR);
+    await task('marketing-bing');
+    m.update(all[1]!.id, { useBing: null });
+    expect((await call('DELETE', '/api/sites/two/marketing/setup')).statusCode).toBe(200);
+    later(7 * HOUR);
+    await task('marketing-bing');
+    expect(asked()).toBe(3);
+  });
+});
+
 describe('Marketing: speed', () => {
   it("fetches Chrome's numbers, and emails when the site turns slow", async () => {
     const { world, net, m, call, mail } = await panel();

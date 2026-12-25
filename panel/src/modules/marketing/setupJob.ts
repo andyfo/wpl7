@@ -96,9 +96,10 @@ export async function marketingSetup(ctx: JobContext<z.infer<typeof marketingSet
   await setUpGoogle(ctx, s, site, read?.sitemaps ?? [], ctx.payload.by ?? null);
   if (!(await goesOn(ctx, m, site))) return;
 
-  // 5. Tell the engines about its pages: the home page first, then what the sitemaps list. A first
-  // set-up turns sending on. A later one keeps the site's choice, and one the panel started (a new
-  // domain) keeps who set the site up and when. Both as they are now: the steps before take minutes.
+  // 5. Tell the engines about its pages: the home page first, then those that changed or are gone and wait, then
+  // the others the sitemaps list, as Bing's quota may end before the last of them. A first set-up turns sending
+  // on. A later one keeps the site's choice, and one the panel started (a new domain) keeps who set the site up
+  // and when. Both as they are now: the steps before take minutes.
   const first = m.ensureRow(site.id).setUpAt === null;
   const by = ctx.payload.by ?? null;
   if (first || by) m.update(site.id, { setUpAt: Date.now(), setUpBy: by, ...(first ? { notify: true } : {}) });
@@ -115,7 +116,9 @@ export async function marketingSetup(ctx: JobContext<z.infer<typeof marketingSet
       .where(and(eq(mktPages.siteId, site.id), ne(mktPages.url, home)))
       .limit(INDEXNOW_MAX_URLS - 1)
       .all();
-    const pages = [home, ...listed.map((p) => p.url)];
+    // A page of the address the site moved from may still wait: it is not told of, nor counted below.
+    const all = [home, ...m.waiting(site.id), ...listed.map((p) => p.url)].filter(m.sendable(site));
+    const pages = [...new Set(all)].slice(0, INDEXNOW_MAX_URLS);
     const sent = await m.deliver(site, row, pages, 'setup');
     if (sent) m.dequeue(site.id, sent.done, picked);
     if (sent === null) ctx.info(m.nowhere(site));

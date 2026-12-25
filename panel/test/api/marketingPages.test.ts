@@ -89,12 +89,10 @@ describe('Marketing: a site whose sitemaps say what changed, set up again', () =
     return { ...t, site, waiting, sent, again };
   };
 
-  it('tells of all its pages, after which only the one that is gone waits', async () => {
-    const { m, waiting, sent, again } = await setUp();
+  it('tells of all its pages and the one that is gone, after which none waits', async () => {
+    const { waiting, sent, again } = await setUp();
     expect(await again()).toBe('succeeded');
-    expect([sent(), waiting()]).toEqual([[['', 'changed/', 'new/']], ['gone/ removed']]);
-    expect(await m.sendQueued()).toEqual({ sites: 1, urls: 1, failed: 0 });
-    expect([sent()[1], waiting()]).toEqual([['gone/'], []]);
+    expect([sent(), waiting()]).toEqual([[['', 'changed/', 'gone/', 'new/']], []]);
   });
 
   it('has what changed wait when the job is canceled before it gets to send', async () => {
@@ -116,7 +114,7 @@ describe('Marketing: a site whose sitemaps say what changed, set up again', () =
       await new Promise((resolve) => setTimeout(resolve, 5));
       m.queue(site, [`${B}new/`], 'changed');
     });
-    expect([sent().at(-1), waiting()]).toEqual([['', 'changed/', 'new/'], ['gone/ removed', 'new/ changed']]);
+    expect([sent().at(-1), waiting()]).toEqual([['', 'changed/', 'gone/', 'new/'], ['new/ changed']]);
   });
 });
 

@@ -768,6 +768,33 @@ describe('Marketing: Stop, or sending turned off, in the middle of its work', ()
       expect(left()).toBe(where === 'Bing' ? 1 : 4);
     });
 
+    it('has what changed go right after the home page, as Bing may take no more before the last one', async () => {
+      const { net, m, site, setUpAgain, taken } = await changed();
+      // One that no sitemap lists yet waits longest.
+      m.queue(site, [`${B}z/`], 'changed');
+      net.bing.quota.set('https://example.com', { daily: 3, monthly: 100 });
+      const { log } = await setUpAgain();
+      expect([taken(), m.queued(site.id)]).toEqual([[B, `${B}z/`, `${B}a/`], 0]);
+      expect(log).toContain("Bing took 3 of 4 pages: the site's quota for today is used up. It finds the others in the sitemap.");
+    });
+
+    it('neither sends nor counts a page of the address the site moved from, which the next tick drops', async () => {
+      const { world, m, site, setUpAgain, taken } = await changed();
+      world.db.insert(mktQueue).values({ siteId: site.id, url: 'https://old.example.com/a/', kind: 'changed', queuedAt: 1 }).run();
+      const { log } = await setUpAgain();
+      expect(taken()).toEqual([B, `${B}a/`, `${B}b/`]);
+      expect(log).toContain('Told the search engines about 3 pages.');
+      expect([await m.sendQueued(), m.queued(site.id)]).toEqual([none, 0]);
+    });
+
+    it('sends as many as go at once, and the others wait', async () => {
+      const { net, m, call, site, setUpAgain } = await changed();
+      await call('PUT', '/api/marketing/settings', { indexNow: true });
+      m.queue(site, Array.from({ length: 10_000 }, (_, i) => `${B}p${i}/`), 'changed');
+      await setUpAgain();
+      expect([net.sent().map((body) => body.urlList.length), m.queued(site.id)]).toEqual([[10_000], 1]);
+    });
+
     it('leaves what changes once it has picked its pages for the next tick', async () => {
       const { m, site, during, setUpAgain, taken } = await changed();
       await during(`${BING_API}/SubmitUrlBatch`, setUpAgain, async () => {

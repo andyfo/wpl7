@@ -11,7 +11,7 @@ import type {
 } from '../../../shared/marketing/types.js';
 import type { MarketingSetupBody } from '../../../shared/marketing/schemas.js';
 import { BingClient, BingError, sameSite, type BingSite } from './bing/client.js';
-import type { BingLive } from './bing/view.js';
+import { BING_SYNC_EVERY_MS, type BingLive } from './bing/view.js';
 import { fileElsewhere, ownHostNeeded, ownHostOf } from './google/searchConsole.js';
 import { MAX_URLS as INDEXNOW_MAX_URLS, submitIndexNow } from './indexnow.js';
 import { AI_TRAINING_LINES } from './robots.js';
@@ -105,6 +105,8 @@ export class MarketingService {
   /** What Bing is asked of its account is numbered in the order it is asked, and what is kept of a site with it (keepBing). */
   private bingAsked = 0;
   private readonly bingKept = new Map<number, number>();
+  /** From when on Bing is asked again about the sites it has not verified (task marketing-bing). */
+  bingRecheckAt = 0;
   /** Properties whose URL Inspection allowance is used up, each with the day it was (google/inspect.ts). */
   readonly inspectSpent = new Map<string, string>();
   /**
@@ -320,13 +322,16 @@ export class MarketingService {
    * Ask Bing which sites the account of its key has verified, and keep it for each site that was put in Bing.
    * What is kept of them was said to the key before, which may be another account's, or before Bing took one
    * off. A site this account does not have keeps its address here: its own account's key, saved again, finds
-   * it. When Bing does not answer, nothing changes.
+   * it. When Bing does not answer, nothing changes. A site it has not verified is asked about again later
+   * (bingRecheckAt): it may be verified at Bing by hand, or the last question had no answer.
    */
   async recheckBing(): Promise<void> {
     const key = this.keyInUse('bing');
     const put = this.core.db.select({ siteId: mktSites.siteId }).from(mktSites).where(isNotNull(mktSites.bingSite)).all();
     if (!key || put.length === 0) return;
     const asked = ++this.bingAsked;
+    // Sooner without an answer than after one.
+    this.bingRecheckAt = Date.now() + 60 * MIN;
     let listed: BingSite[];
     try {
       listed = await new BingClient(key.key, key.fetch).getUserSites();
@@ -335,6 +340,7 @@ export class MarketingService {
       return;
     }
     if (!this.isOn || !key.stands()) return;
+    this.bingRecheckAt = Date.now() + BING_SYNC_EVERY_MS;
     for (const { siteId } of put) {
       // None once the site is deleted.
       const url = this.row(siteId)?.bingSite;
@@ -484,6 +490,18 @@ export class MarketingService {
     return own.length;
   }
 
+  /** The pages that wait to be sent for a site, the longest-waiting first: as many as go at once. */
+  waiting(siteId: number): string[] {
+    return this.core.db
+      .select({ url: mktQueue.url })
+      .from(mktQueue)
+      .where(eq(mktQueue.siteId, siteId))
+      .orderBy(mktQueue.queuedAt)
+      .limit(INDEXNOW_MAX_URLS)
+      .all()
+      .map((r) => r.url);
+  }
+
   queued(siteId: number): number {
     return this.core.db.select({ n: count() }).from(mktQueue).where(eq(mktQueue.siteId, siteId)).get()?.n ?? 0;
   }
@@ -583,14 +601,7 @@ export class MarketingService {
         continue;
       }
       const picked = Date.now();
-      const batch = this.core.db
-        .select()
-        .from(mktQueue)
-        .where(eq(mktQueue.siteId, siteId))
-        .orderBy(mktQueue.queuedAt)
-        .limit(INDEXNOW_MAX_URLS)
-        .all();
-      const d = await this.deliver(site, row, batch.map((b) => b.url), 'queue');
+      const d = await this.deliver(site, row, this.waiting(siteId), 'queue');
       if (d === null) continue;
       this.dequeue(siteId, d.done, picked);
       if (d.sent > 0) sitesSent++;

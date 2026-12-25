@@ -215,6 +215,12 @@ export function marketingTasks(d: TaskDeps): ModuleTask[] {
       tick: async (how) => {
         if (!m.settings.key('bing')) return { idle: true };
         const now = Date.now();
+        // Those Bing has not verified, with one question for all of them: it may have by now.
+        const unverified = (row: MktSiteRow) => {
+          const site = m.site(row.siteId);
+          return !!site && m.atBing(site, row)?.verified === false;
+        };
+        if ((how === 'manual' || now >= m.bingRecheckAt) && [...inTurn()].some(unverified)) await m.recheckBing();
         let fetched = 0;
         let failed = 0;
         let why = '';
