@@ -78,7 +78,7 @@ for a reason; remove one once there is nothing left to watch.
 | [WP-CLI 2.12 in the plugins' Docker tests](#wp-cli-212-in-the-plugins-docker-tests) | Low | 2026-12-03 17:25 UTC | 2.12.0 is the last 2.x; WP-CLI 3 needs PHP 7.2.24, and the oldest cases run 7.1 |
 | [GNU tar: its words for a file that changes while it is read](#gnu-tar-its-words-for-a-file-that-changes-while-it-is-read) | Low | 2026-11-25 10:47 UTC | 1.35 on Ubuntu 24.04 and 26.04: exit 1 and three messages for a file changed, removed or shorter while read; exit 2 for one it cannot read |
 | [The MariaDB image's bash and client, as the database browser and imports rely on them](#the-mariadb-images-bash-and-client-as-the-database-browser-and-imports-rely-on-them) | Medium | 2026-12-20 07:50 UTC | `mariadb:11.4` is now 11.4.14 (rebuilt 2026-12-16) on Ubuntu 24.04.5: bash 5.2.21 opens `/dev/tcp`, client 15.2 still refuses the four commands; the engine test passes, 19 of 19, on arm64 |
-| [Adminer: the pinned build and its advisories](#adminer-the-pinned-build-and-its-advisories) | High | 2026-12-08 19:13 UTC | 6.3.2 (2026-12-04) is out, bug fixes only, no new advisory; still pinned at 6.3.1-wpl7.1, move proposed; hooks unchanged in its file; base still PHP 8.4.28 |
+| [Adminer: the pinned build and its advisories](#adminer-the-pinned-build-and-its-advisories) | High | 2026-12-25 21:25 UTC | 6.3.4 (2026-12-25) is the latest, and pinned: it fixes text in a table row run as SQL on import, tried on both versions; PHP 8.4.29 is the newest base |
 | [wordpress.org's directory, as the panel's closed flag reads it](#wordpressorgs-directory-as-the-panels-closed-flag-reads-it) | Medium | 2026-12-20 07:49 UTC | The feed no longer calls the five bbPress plugins closed (`closed: 0`) and still misses `captcha`; the directory answers as `wporgListing` reads them |
 | [Google's crawler address lists](#googles-crawler-address-lists) | Medium | 2026-12-03 16:52 UTC | Both answer: 589 prefixes, none wider than a /27 or a /64; Google's page names no new list |
 | [ssh2: how a channel closes, as the panel's SSH channels rely on it](#ssh2-how-a-channel-closes-as-the-panels-ssh-channels-rely-on-it) | Low | 2026-11-15 10:57 UTC | 1.17.0 is the latest; channels half-open by default, `destroy()` never marks one destroyed, `'close'` waits for `'end'` or an unreadable stream |
@@ -1708,31 +1708,32 @@ for a reason; remove one once there is nothing left to watch.
 ## Adminer: the pinned build and its advisories
 
 - **Priority:** High
-- **Last checked:** 2026-12-08 19:13 UTC. **6.3.2 came out on 2026-12-04**, bug fixes only: for
-  MySQL, geometries are no longer stored as NULL (bug #1393) and a column's SRID shows and keeps;
-  Select, PostgreSQL, MongoDB and Editor fixes besides. No advisory since the two of 2026-11-20.
-  `adminer-6.3.2-mysql-en.php` hashes to
-  `38da38c5f5ecd44416c94a254f2120f89e97fec35510992fe69b13ee7e640ba9`, as GitHub's digest says. In
-  that file the ten hooks `wpl7.php` uses are called as often as in 6.3.1, `connection()` is
-  unchanged but for one new caller, and `adminer_object(` is still called once. `php:8.4-cli-alpine`
-  is still PHP 8.4.28, the latest 8.4. Still pinned at 6.3.1-wpl7.1: the move is proposed, not done
-  (no security fix in it). Engine test not run at this check.
-- **Pinned at 6.3.1** on 2026-11-24. The MySQL English build's SHA-256 matches GitHub's own
-  digest of the file. 6.3.1 fixes two advisories.
-  [GHSA-5xfm-7vgj-3f39](https://github.com/vrana/adminer/security/advisories/GHSA-5xfm-7vgj-3f39)
-  (medium, a `file:` URI as a database name) is in the SQLite driver, which the MySQL-only build
-  leaves out.
-  [GHSA-qjv8-pw8g-jw65](https://github.com/vrana/adminer/security/advisories/GHSA-qjv8-pw8g-jw65)
-  (low) put keys of `where[]` from the URL into the Select page's search form unescaped. It names
-  only 6.3.0, but 6.2.0 had the same code: 6.3.1 keeps only the keys' digits. Without an advisory,
-  it also escapes a geometry column's name in conditions, edit and export (SQL injection), and a
-  FULLTEXT index's name in the search form (HTML injection). The 6.3.1 file still calls all ten
-  hooks `wpl7.php` uses, as often as 6.2.0, and `connection()` and `adminer_object()`. Since 6.3.0
-  the sign-in and Logout redirect with 303, not 302: `prepare()` in `panel/src/adminer/index.ts` now
-  takes either, 302 for an older Adminer in an image set with `WPL7_ADMINER_IMAGE`. The image,
-  `6.3.1-wpl7.1`, builds on `php:8.4-cli-alpine` at PHP 8.4.28, and the engine test passes on it (6
-  of 6). Its `php.ini` leaves `session.upload_progress.enabled` on, which the site image turns off:
-  Adminer's import shows its progress bar with it.
+- **Last checked:** 2026-12-25 21:25 UTC. 6.3.4 (2026-12-25) is the latest release, and pinned. No
+  advisory is newer than the two that came with it. `php:8.4-cli-alpine` is PHP 8.4.29 since
+  2026-12-17, a security release.
+- **Pinned at 6.3.4** on 2026-12-25, up from 6.3.1. The MySQL English build's SHA-256 matches GitHub's
+  own digest of the file. Three advisories were fixed in between:
+  - [GHSA-g58q-jvwr-x3pg](https://github.com/vrana/adminer/security/advisories/GHSA-g58q-jvwr-x3pg)
+    (high): importing a dump can run text from a table's row as SQL. A table called `x\`, exported and
+    imported unchanged, did it in 6.3.1 with WPL7's `router.php` and `wpl7.php`, and came back whole in
+    6.3.4. In WPL7 such SQL runs as the site's own database user, which reaches only that site's
+    databases.
+  - [GHSA-g5w4-6gc3-67v9](https://github.com/vrana/adminer/security/advisories/GHSA-g5w4-6gc3-67v9)
+    (medium): a link on another website makes a signed-in browser run a database function through
+    `order[]` on the Select page. It never reached WPL7. The front door refuses a request another site
+    started (`Sec-Fetch-Site` in `panel/src/adminer/frontDoor.ts`), and its cookie is
+    `SameSite=Strict`, where Adminer's own is `Lax`.
+  - [GHSA-ppcf-545x-q33p](https://github.com/vrana/adminer/security/advisories/GHSA-ppcf-545x-q33p)
+    (critical) is in the PostgreSQL driver, which the MySQL-only build leaves out.
+
+  Checked without Docker, on PHP 8.4's own server and MySQL 8.4, with the image's `router.php`,
+  `wpl7.php` and `php.ini`: the sign-in and its key, the site's databases and no others, a statement,
+  the panel's lock and gate, an export, an import and Logout work as on 6.3.1. The file calls the ten
+  hooks `wpl7.php` uses as often as 6.3.1's, and `adminer_object(` once. The engine test did not run.
+  Since 6.3.0 the sign-in and Logout redirect with 303, not 302: `prepare()` in
+  `panel/src/adminer/index.ts` takes either, 302 for an older Adminer in an image set with
+  `WPL7_ADMINER_IMAGE`. The image's `php.ini` leaves `session.upload_progress.enabled` on, which the
+  site image turns off: Adminer's import shows its progress bar with it.
 - **The problem:** "Open in Adminer" runs Adminer's MySQL-only English build on every server
   that uses it, pinned in `deploy/adminer-image/Dockerfile` by `ADMINER_VERSION` and
   `ADMINER_SHA256`. It sits behind the panel's front door, signs in as a site's own database

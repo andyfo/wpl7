@@ -16,8 +16,8 @@
 #   docker build -t "wpl7-adminer:$(cat deploy/adminer-image/VERSION)" deploy/adminer-image
 FROM php:8.4-cli-alpine
 
-ARG ADMINER_VERSION=6.3.1
-ARG ADMINER_SHA256=5b6b64ea923f731871bef02cb69143392d91262056c37124b45cb5101ba12fd4
+ARG ADMINER_VERSION=6.3.4
+ARG ADMINER_SHA256=0fd12b339bae50659dd4f98f2da8ebe79126d2e6684ff72a48a98f435d1b6cc7
 
 # tini and coreutils: see the ENTRYPOINT below.
 RUN apk add --no-cache coreutils tini \
