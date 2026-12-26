@@ -1,5 +1,5 @@
 import Fastify from 'fastify';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ModuleOffError, notFound } from '../../src/lib/errors.js';
 import { ModuleHost, type ModuleContext, type ModuleRuntime, type PanelModule } from '../../src/modules/host.js';
 
@@ -53,6 +53,23 @@ describe('a module that is switched off', () => {
     host.setEnabled('extra', true);
     await ctx.pageFetch('https://example.com/');
     expect(sent).toEqual(['https://api.example.com/1', 'https://example.com/']);
+  });
+
+  it('says since when it is on, as it heard nothing of what happened before', () => {
+    const { host } = hostWith();
+    const switched = (on: boolean, at: number) => {
+      vi.setSystemTime(at);
+      host.setEnabled('extra', on);
+      return host.onSince('extra');
+    };
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // On from the start: 0, also when it is switched to what it is.
+      expect([host.onSince('extra'), switched(true, 1000), switched(false, 2000)]).toEqual([0, 0, 0]);
+      expect([switched(true, 3000), switched(true, 4000), switched(false, 5000), switched(true, 6000)]).toEqual([3000, 3000, 3000, 6000]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('is waited for: its ticks, its requests, and what it does about the switch', async () => {

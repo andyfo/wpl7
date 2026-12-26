@@ -84,12 +84,11 @@ export const marketing: PanelModule<MarketingRuntime> = {
       m.queue(site, e.changed, 'changed');
       m.queue(site, e.removed, 'removed');
     });
-    /** Whether the site's changed pages are sent: nothing else needs WordPress to note them, or its feeds to name a hub. */
-    const sends = (siteId: number) => {
-      const row = m.row(siteId);
-      return !!row?.setUpAt && row.notify;
-    };
-    ctx.hooks.addFilter('site.noteChanges', MODULE_ID, (yes, { siteId }) => yes || sends(siteId));
+    // Nothing but sending them needs WordPress to note the changed pages, or its feeds to name a hub.
+    ctx.hooks.addFilter('site.noteChanges', MODULE_ID, (since, { siteId }) => {
+      const own = m.sendsSince(siteId);
+      return own === null ? since : Math.min(since ?? own, own);
+    });
     ctx.hooks.addFilter('site.robotsRules', MODULE_ID, (lines, { siteId }) => {
       const own = m.robotsLines(siteId);
       return own.length > 0 ? [...lines, ...own] : lines;
@@ -99,7 +98,7 @@ export const marketing: PanelModule<MarketingRuntime> = {
       return own.length > 0 ? [...tags, ...own] : tags;
     });
     // Feed readers subscribed at Google's hub hear of a new post at once; the pings go there (service.ts).
-    ctx.hooks.addFilter('site.feedHubs', MODULE_ID, (hubs, { siteId }) => (settings.get().webSub && sends(siteId) ? [...hubs, GOOGLE_HUB] : hubs));
+    ctx.hooks.addFilter('site.feedHubs', MODULE_ID, (hubs, { siteId }) => (settings.get().webSub && m.sendsSince(siteId) !== null ? [...hubs, GOOGLE_HUB] : hubs));
 
     listenForMarks(ctx.hooks, m);
     listenForWatch(ctx.hooks, m);

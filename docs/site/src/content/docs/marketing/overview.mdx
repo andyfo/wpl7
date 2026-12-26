@@ -129,10 +129,13 @@ queued jobs are canceled, and one that runs ends at its next request. The **Mark
 **Sites → Marketing** are hidden. Its robots.txt lines, meta tags and feed hub links leave the
 WordPress sites within about 5 minutes. TXT records it added stay in DNS.
 
-What it kept stays, so switching it on again carries on. **Delete Marketing data**, shown while it
-is off, deletes the Google account, the API keys, every site's numbers and checks, and the
-Marketing settings. It first waits for work that was still running. When that takes longer than half
-a minute, it deletes nothing, and says to try again.
+What it kept stays, so switching it on again carries on. Pages that already waited to be sent go
+then. Pages that changed while it was off are not sent. Neither is a change the panel had not found
+before, because it [reads sitemaps](/docs/marketing/site/#send-changed-pages) only every 6 hours.
+
+**Delete Marketing data**, shown while it is off, deletes the Google account, the API keys, every
+site's numbers and checks, and the Marketing settings. It first waits for work that was still
+running. When that takes longer than half a minute, it deletes nothing, and says to try again.
 
 ## Limits
 

@@ -1,11 +1,11 @@
 /**
  * The pages Marketing knows of each site, from its sitemaps, and which of them it sends: a first
- * read, a site set up again, one after WordPress lost count, a sitemap cut short, two reads at once,
- * one that does not answer, a site in a folder, and a very big one.
+ * read, a site set up again, one after WordPress lost count, one whose changes are sent again, a sitemap
+ * cut short, two reads at once, one that does not answer, a site in a folder, and a very big one.
  */
 import { eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
-import type { SiteRow } from '../../src/db/schema.js';
+import { servers, sites, type SiteRow } from '../../src/db/schema.js';
 import { BING_API } from '../../src/modules/marketing/bing/client.js';
 import { runChecks } from '../../src/modules/marketing/checks.js';
 import { INDEXNOW_ENDPOINT } from '../../src/modules/marketing/indexnow.js';
@@ -389,6 +389,269 @@ describe('Marketing: more changed on a site that does not send', () => {
     release();
     await reading;
     expect(queued(t, site)).toEqual([]);
+  });
+});
+
+describe('Marketing: what changed while it was not sent', () => {
+  const HOUR = 3600_000;
+  const switches = ['Send changed pages', 'Marketing'] as const;
+
+  /** A site that sends its changes, its pages known: "a/", "old/" and "gone/". `how`: what is turned off and on again. */
+  const setUp = async (app: 'wordpress' | 'php', how: (typeof switches)[number]) => {
+    const t = await marketingPanel();
+    t.webRoots();
+    const placed: string[] = [];
+    t.world.core.servers.handleFor(1).siteFiles.putDropIn = async (container, _name, content) => {
+      placed.push(`${container}: ${content?.includes('after_invoke') ? 'notes' : 'does not note'}`);
+      return 'written';
+    };
+    const B = 'https://app.example.com/';
+    const site = addSite(t.world, 'app', ['app.example.com'], { app });
+    t.m.update(site.id, { setUpAt: 1, indexNowKey: KEY });
+    const at = (ms: number) => new Date(Date.now() + ms).toISOString();
+    /** The sitemap: each page with its date, or none. `file`: one of several, which its robots.txt has to name. */
+    const sitemap = (pages: Record<string, string | null>, file?: string) =>
+      t.net.sitemap(`${B}${file ?? 'sitemap.xml'}`, Object.entries(pages).map(([path, lastmod]) => (lastmod ? { loc: `${B}${path}`, lastmod } : `${B}${path}`)), { robots: !file });
+    const before = { '': null, 'a/': at(-24 * HOUR), 'old/': '2024-01-01', 'gone/': null };
+    sitemap(before);
+    await readSitePages(t.m, site, { send: 'none' });
+    const turn = async (on: boolean) => {
+      if (how === 'Marketing') return t.turn(on);
+      expect((await t.call('PUT', '/api/sites/app/marketing', { notify: on })).statusCode).toBe(200);
+    };
+    /** What the plugin prints in the site's next cron run: each page with how many seconds ago it changed. */
+    const cronRun = async (pages: { changed?: Record<string, number>; removed?: Record<string, number>; overflow?: number }) => {
+      const urls = (list = {}) => Object.fromEntries(Object.entries(list).map(([path, ago]) => [`${B}${path}`, ago]));
+      const said = { changed: urls(pages.changed), removed: urls(pages.removed), overflow: pages.overflow ?? null, searchEngines: true };
+      t.world.core.siteHooks.fromCron(site, `WPL7-EVENT content ${JSON.stringify(said)}`);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    /** What waits to be sent, which is forgotten. */
+    const waiting = () => {
+      const list = t.world.db.select().from(mktQueue).all().map((q) => `${q.url.slice(B.length)} ${q.kind}`).sort();
+      t.world.db.delete(mktQueue).run();
+      return list;
+    };
+    /** Set up by a person, to the job's end. */
+    const setsUp = async () => {
+      const { id } = (await t.call('POST', '/api/sites/app/marketing/setup')).json().job;
+      t.world.worker.start();
+      expect((await finished(t.world, id)).job.status).toBe('succeeded');
+      await t.world.worker.stop();
+    };
+    return { ...t, B, site, at, before, sitemap, turn, cronRun, waiting, placed, setsUp };
+  };
+
+  it.each(switches)('leaves out what WordPress noted before it was sent again: %s', async (how) => {
+    const { m, turn, cronRun, waiting, placed } = await setUp('wordpress', how);
+    await cronRun({ changed: { 'now/': 0, 'lately/': 200 } });
+    expect(waiting()).toEqual(['lately/ changed', 'now/ changed']);
+    await turn(false);
+    // Its plugin is there until the next cron run, and so is what it noted.
+    await cronRun({ changed: { 'meanwhile/': 0 }, overflow: 0 });
+    expect([waiting(), m.sitemapsDue.size]).toEqual([[], 0]);
+    placed.length = 0;
+    await turn(true);
+    await cronRun({ changed: { 'meanwhile/': 60, 'again/': 0 }, removed: { 'gone-meanwhile/': 60, 'gone/': 0 } });
+    expect(waiting()).toEqual(['again/ changed', 'gone/ removed']);
+    await cronRun({ overflow: 60 });
+    expect([waiting(), m.sitemapsDue.size]).toEqual([[], 0]);
+    await cronRun({ overflow: 0 });
+    expect([waiting(), m.sitemapsDue.size]).toEqual([[' changed'], 1]);
+    // Of the one site it is in place at once. After Marketing's own switch the next cron runs put it into all.
+    expect(placed).toEqual(how === 'Marketing' ? [] : ['wp-app: notes']);
+  });
+
+  it('has WordPress note its pages from the next cron run on, when the plugin could not be put in place at once', async () => {
+    const { world, site, turn, call, placed } = await setUp('wordpress', 'Send changed pages');
+    const { siteFiles } = world.core.servers.handleFor(1);
+    const put = siteFiles.putDropIn;
+    siteFiles.putDropIn = async () => {
+      throw new Error('No such container');
+    };
+    await turn(false);
+    await turn(true);
+    siteFiles.putDropIn = put;
+    // Not an hour later, as after a cron run that could not write it.
+    expect(await world.core.siteHooks.ensure(world.core.servers.handleFor(1), site)).toBe('written');
+    // Nor while a job works on the site, which may put another copy of it in place.
+    placed.length = 0;
+    const { id } = world.core.worker.enqueue('backup.create', { siteId: site.id, kind: 'manual' } as never, { id: site.id, slug: 'app', serverId: site.serverId });
+    await turn(false);
+    await turn(true);
+    expect(placed).toEqual([]);
+    world.core.worker.cancel(id);
+    // Nor on a server known not to answer: whoever turns it on would wait for that.
+    world.db.update(servers).set({ status: 'unreachable' }).run();
+    await turn(false);
+    await turn(true);
+    expect(placed).toEqual([]);
+    world.db.update(servers).set({ status: 'ok' }).run();
+    // A stopped site takes no files, and one that is not set up gets none.
+    for (const patch of [{ status: 'stopped' }, { status: 'running', app: 'php' }] as const) {
+      world.db.update(sites).set(patch).run();
+      await turn(false);
+      await turn(true);
+    }
+    world.db.update(sites).set({ app: 'wordpress' }).run();
+    await call('DELETE', '/api/sites/app/marketing/setup');
+    await turn(false);
+    await turn(true);
+    expect(placed).toEqual([]);
+  });
+
+  it.each(switches)('leaves out what a sitemap does not date since then, and goes on from there: %s', async (how) => {
+    const { task, at, before, sitemap, turn, waiting } = await setUp('php', how);
+    await turn(false);
+    await turn(true);
+    const { 'gone/': _gone, ...left } = before;
+    const now = { ...left, 'a/': at(-HOUR), 'old/': at(0), 'undated/': null, 'dated/': at(-HOUR), 'new/': at(0) };
+    sitemap(now);
+    // At once, rather than six hours after the last read: until then nobody can tell what changed since.
+    expect(await task('marketing-sitemaps')).toEqual({ message: '1 site read' });
+    expect(waiting()).toEqual(['new/ changed', 'old/ changed']);
+    expect(await task('marketing-sitemaps')).toEqual({ idle: true });
+    const { 'undated/': _undated, ...later } = now;
+    sitemap({ ...later, 'a/': at(0), 'next/': null, 'backdated/': '2024-01-01' });
+    await task('marketing-sitemaps', 'manual');
+    expect(waiting()).toEqual(['a/ changed', 'backdated/ changed', 'next/ changed', 'undated/ removed']);
+  });
+
+  it.each([
+    ['do not answer', { status: 503 }, { outcome: 'failed' }],
+    ['are not found', { status: 404 }, { outcome: 'failed' }],
+    ['are empty', null, { message: '1 site read' }],
+  ])('does so with the first read that finds its pages, when the sitemaps %s before', async (_what, answer, said) => {
+    const { net, B, task, at, before, sitemap, turn, waiting } = await setUp('php', 'Marketing');
+    await turn(false);
+    await turn(true);
+    if (answer) for (const path of ['robots.txt', 'sitemap.xml']) net.pages.set(`${B}${path}`, answer);
+    else sitemap({});
+    expect(await task('marketing-sitemaps')).toMatchObject(said);
+    // Tried once for it: a site that does not answer is asked no more often than others.
+    expect(await task('marketing-sitemaps')).toEqual({ idle: true });
+    sitemap({ ...before, 'undated/': null, 'new/': at(0) });
+    await task('marketing-sitemaps', 'manual');
+    expect(waiting()).toEqual(['new/ changed']);
+  });
+
+  it('sends the pages of a site whose sitemap was never read all the same', async () => {
+    const { world, m, site, task, before, turn, waiting } = await setUp('php', 'Marketing');
+    world.db.delete(mktPages).run();
+    m.update(site.id, { pagesReadAt: null, sitemapError: 'No sitemap found' });
+    await turn(false);
+    await turn(true);
+    await task('marketing-sitemaps');
+    expect(waiting()).toEqual(Object.keys(before).map((path) => `${path} changed`).sort());
+  });
+
+  it('leaves those out as well where only its sitemaps can say: a WordPress site whose list was too long, or whose sitemap failed', async () => {
+    const { m, site, task, at, before, sitemap, turn, cronRun, waiting } = await setUp('wordpress', 'Marketing');
+    await turn(false);
+    await turn(true);
+    await cronRun({ overflow: 0 });
+    // Pages without a date may have changed since, for all anybody knows.
+    sitemap({ ...before, 'a/': at(-HOUR), 'undated/': null, 'new/': at(0) });
+    // Nor when it happens again after that read, which goes by the last two days otherwise.
+    for (let i = 0; i < 2; i++) {
+      await task('marketing-sitemaps');
+      expect(waiting()).toEqual([' changed', 'gone/ changed', 'new/ changed', 'undated/ changed']);
+      await cronRun({ overflow: 0 });
+    }
+    m.dropWaiting(site.id);
+
+    m.update(site.id, { sitemapError: 'One did not answer.' });
+    await turn(false);
+    await turn(true);
+    sitemap({ ...before, 'dated/': at(-HOUR), 'latest/': at(0) });
+    await task('marketing-sitemaps', 'manual');
+    expect(waiting()).toEqual(['latest/ changed']);
+  });
+
+  it('begins anew with a set-up after Stop, which sends all of the pages', async () => {
+    const { net, m, call, site, cronRun, waiting, setsUp } = await setUp('wordpress', 'Marketing');
+    await call('PUT', '/api/sites/app/marketing', { notify: false });
+    await call('DELETE', '/api/sites/app/marketing/setup');
+    await setsUp();
+    expect([net.sent().length, m.row(site.id)!.notify]).toEqual([1, true]);
+    // Noted before Stop, or after it while the plugin was still there.
+    await cronRun({ changed: { 'a/': 60, 'new/': 0 } });
+    expect(waiting()).toEqual(['new/ changed']);
+  });
+
+  it.each([
+    ['wordpress', 'Set up after Stop'],
+    ['php', 'Set up after Stop'],
+    ['wordpress', 'Set up again once it is sent again'],
+    ['php', 'Set up again once it is sent again'],
+  ] as const)('sends all of the pages with a set-up, those its sitemap did not say then with the read that finds them: %s, %s', async (app, how) => {
+    const { net, B, call, task, at, before, sitemap, turn, waiting, setsUp } = await setUp(app, 'Send changed pages');
+    if (how === 'Set up after Stop') await call('DELETE', '/api/sites/app/marketing/setup');
+    else for (const on of [false, true]) await turn(on);
+    const silent = () => ['robots.txt', 'sitemap.xml'].forEach((file) => net.pages.set(`${B}${file}`, { status: 503 }));
+    silent();
+    await setsUp();
+    expect(net.sent().map((s) => s.urlList)).toEqual([paths(B, ...Object.keys(before).sort())]);
+    const now = { ...before, 'dated/': at(-HOUR), 'undated/': null };
+    sitemap(now);
+    await task('marketing-sitemaps', 'manual');
+    expect(waiting()).toEqual(['dated/ changed', 'undated/ changed']);
+    // Turned off and on again before that read, what changed meanwhile is left out as ever.
+    silent();
+    await setsUp();
+    for (const on of [false, true]) await turn(on);
+    sitemap({ ...now, 'off/': at(-HOUR), 'new/': at(0) });
+    await task('marketing-sitemaps', 'manual');
+    expect(waiting()).toEqual(['new/ changed']);
+  });
+
+  it.each(['wordpress', 'php'] as const)('goes by each sitemap, where one of them does not answer at first: %s', async (app) => {
+    const { net, B, m, site, task, at, sitemap, turn, waiting } = await setUp(app, 'Marketing');
+    net.pages.set(`${B}robots.txt`, { body: `Sitemap: ${B}posts.xml\nSitemap: ${B}pages.xml\n`, contentType: 'text/plain' });
+    sitemap({ 'post/': null }, 'posts.xml');
+    sitemap({ 'page/': at(-24 * HOUR) }, 'pages.xml');
+    await readSitePages(m, site, { send: 'none' });
+    await turn(false);
+    await turn(true);
+    const read = async (failing: number) => {
+      net.failing.set(`${B}pages.xml`, failing);
+      await task('marketing-sitemaps', 'manual');
+      return waiting();
+    };
+    const [posts, pages] = [{ 'post/': null, 'post-off/': null }, { 'page/': at(-HOUR), 'off/': at(-HOUR), 'undated/': null }];
+    sitemap(posts, 'posts.xml');
+    sitemap(pages, 'pages.xml');
+    expect(await read(1)).toEqual([]);
+    // Read since, so what is new in this one is news, dated or not.
+    sitemap({ ...posts, 'post-new/': null }, 'posts.xml');
+    expect(await read(1)).toEqual(['post-new/ changed']);
+    // Until it is turned off and on once more.
+    await turn(false);
+    sitemap({ ...posts, 'post-new/': null, 'post-off-again/': null }, 'posts.xml');
+    await turn(true);
+    expect(await read(1)).toEqual([]);
+    sitemap({ ...pages, 'new/': at(0) }, 'pages.xml');
+    expect(await read(0)).toEqual(['new/ changed']);
+    // Both were by now. From here on WordPress says itself what is new.
+    sitemap({ ...pages, 'new/': at(0), 'next/': null }, 'pages.xml');
+    expect(await read(0)).toEqual(app === 'php' ? ['new/ changed', 'next/ changed'] : []);
+  });
+
+  it('takes a sitemap with a mistake in it, which is there every time, as read too', async () => {
+    const { net, B, m, task, before, sitemap, turn, waiting } = await setUp('php', 'Marketing');
+    await turn(false);
+    await turn(true);
+    const read = async (pages: Record<string, string | null>) => {
+      sitemap(pages);
+      const page = net.pages.get(`${B}sitemap.xml`)!;
+      net.pages.set(`${B}sitemap.xml`, { ...page, body: String(page.body).replace('</urlset>', '<url><loc>&nope;</loc></url></urlset>') });
+      expect(await task('marketing-sitemaps', 'manual')).toMatchObject({ outcome: 'failed' });
+      return waiting();
+    };
+    expect(await read({ ...before, 'off/': null })).toEqual([]);
+    // As after a restart of the panel, which does not keep which of several were read.
+    m.readSince.clear();
+    expect(await read({ ...before, 'off/': null, 'new/': null })).toEqual(['new/ changed']);
   });
 });
 

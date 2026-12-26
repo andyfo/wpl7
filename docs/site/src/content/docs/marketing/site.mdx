@@ -62,8 +62,8 @@ The panel keeps your choice. **Set up again** asks for it anew, and a setup the 
 own goes by it. **Unlink** on the **Google** view unticks Google. Link the site there again, and your
 choice from before counts again.
 
-Unticking an account later does not take the site out of it. The panel stops fetching the site's
-numbers from Bing. A site linked to Search Console stays linked until you choose **Unlink**.
+Unticking an account later does not take the site out of it. The panel asks Bing nothing more about the
+site from the next request on. A site linked to Search Console stays linked until you choose **Unlink**.
 
 ## Which sites are set up on their own
 
@@ -83,7 +83,7 @@ other site, you choose **Set up**.
 To say no for one site, turn **Set up Marketing** off in **Go live**. Until the site is live, its
 **Marketing** tab has the same choice, as **Set up when it goes live**. To say no for every site, turn
 off **Set up WordPress sites when they go live** in **Settings → Marketing**. A site created on its own
-domain goes by that setting.
+domain goes by that setting. A first setup the panel has started ends at its next request when you say no.
 
 Allowing search engines later does not set the site up. Choose **Set up** then. A site that is
 stopped when it goes live is set up once it runs.
@@ -111,10 +111,16 @@ before the site's other pages. When a site's WordPress does not answer, its page
 While WordPress discourages search engines, the panel notes no changes and sends nothing on its own.
 Once WordPress allows them again, choose **Set up again** to send the site's pages.
 
-**Send home page now** sends the home page at once. Turning **Send changed pages** off drops the
-pages waiting to be sent. **Stop** ends the sending, the site's scheduled checks and a setup still
-running, each at its next request. The key file, and the site's place in Bing and Google, stay. After
-**Stop**, only you set the site up again.
+**Send home page now** sends the home page at once.
+
+Turning **Send changed pages** off drops the pages waiting to be sent, and what changes from then on is
+not sent. When you turn it on again, the panel sends what changes after that. A site whose sitemaps it
+reads is read again within about 10 minutes. That read sends only the pages dated since you turned it on.
+To send all pages, choose **Set up again**.
+
+**Stop** ends the sending, the site's scheduled checks and a setup still running, each at its next
+request. The key file, and the site's place in Bing and Google, stay. After **Stop**, only you set the
+site up again. It then starts with **Send changed pages** on.
 
 The card names the sitemaps found, from robots.txt or at `/wp-sitemap.xml`, `/sitemap_index.xml`
 or `/sitemap.xml`. **Sent** lists the last sends, each with its result.

@@ -6,9 +6,10 @@
  * writes or removes one does so in the site's turn (MarketingService.fileTurns).
  */
 import { and, eq, isNotNull } from 'drizzle-orm';
-import { AppError, isContainerApp, type FilesBackend, type SiteRow } from '../api.js';
+import { AppError, conflict, isContainerApp, type FilesBackend, type SiteRow } from '../api.js';
 import { filesOf } from './google/addJob.js';
 import { newIndexNowKey } from './indexnow.js';
+import { refusedBy } from './runtime.js';
 import { mktSites, mktVerifications } from './schema.js';
 import type { MarketingService } from './service.js';
 
@@ -26,17 +27,26 @@ const errMsg = (err: unknown) => (err instanceof Error ? err.message : String(er
 /**
  * Give a site its IndexNow key: the one it has, or a new one, in a file `<key>.txt` in its web root.
  * Where the panel cannot write one (MarketingService.byHand) the file is a person's to add. `ready` is asked
- * right before the write, and throws to stop it.
+ * right before the write, and throws to stop it. So does IndexNow turned off by then.
  */
 export function placeKey(m: MarketingService, site: SiteRow, ready: () => void = () => m.assertOn()): Promise<string> {
+  const goOn = () => {
+    ready();
+    if (!m.settings.get().indexNow) throw conflict('Send changed pages to IndexNow was turned off in Settings.');
+  };
   return m.fileTurns.take(site.id, async () => {
-    const key = m.row(site.id)?.indexNowKey ?? newIndexNowKey();
+    const key = m.row(site.id)?.indexNowKey ?? m.triedKeys.get(site.id) ?? newIndexNowKey();
     if (!m.byHand(site)) {
-      const files = await filesOf(m.core, site);
-      ready();
-      await files.write(inWebRoot(site, `${key}.txt`), Buffer.from(key));
+      const files = await filesOf(m.core, site, refusedBy(goOn));
+      goOn();
+      m.triedKeys.set(site.id, key);
+      await files.write(inWebRoot(site, `${key}.txt`), Buffer.from(key)).catch((err: unknown) => {
+        goOn();
+        throw err;
+      });
     }
     m.update(site.id, { indexNowKey: key });
+    m.triedKeys.delete(site.id);
     return key;
   });
 }
@@ -59,22 +69,23 @@ export async function removeOwnFile(files: FilesBackend, path: string, body: str
   }
 }
 
-/** The sites Marketing has files in, and those whose first one is being written now. */
+/** The sites Marketing has files in, or may have, and those whose first one is being written now. */
 function sitesWithFiles(m: MarketingService): Set<number> {
   const db = m.core.db;
   const keys = db.select({ siteId: mktSites.siteId }).from(mktSites).where(isNotNull(mktSites.indexNowKey)).all();
   const proofs = db.select({ siteId: mktVerifications.siteId }).from(mktVerifications).where(eq(mktVerifications.method, 'file')).all();
-  return new Set([...[...keys, ...proofs].map((r) => r.siteId), ...m.fileTurns.busy()]);
+  return new Set([...[...keys, ...proofs].map((r) => r.siteId), ...m.triedKeys.keys(), ...m.fileTurns.busy()]);
 }
 
-/** A site's files: to put back, the ones in use; to take out, every one the panel wrote. */
+/** A site's files: to put back, the ones in use; to take out, every one the panel wrote, or may have. */
 function filesIn(m: MarketingService, siteId: number, on: boolean): OwnFile[] {
   const row = m.row(siteId);
+  const key = row?.indexNowKey ?? (on ? null : m.triedKeys.get(siteId));
   const proofs = m.core.db.select().from(mktVerifications).where(and(eq(mktVerifications.siteId, siteId), eq(mktVerifications.method, 'file'))).all();
   return [
     // A site whose set-up was stopped still has its key file. While IndexNow alone is off every site
     // does, so it is put back then too: turned on again, IndexNow finds the files.
-    ...(row?.indexNowKey && (!on || row.setUpAt) ? [{ name: `${row.indexNowKey}.txt`, body: row.indexNowKey }] : []),
+    ...(key && (!on || row?.setUpAt) ? [{ name: `${key}.txt`, body: key }] : []),
     ...proofs.map((v) => ({ name: v.name, body: v.value })),
   ];
 }
@@ -91,18 +102,25 @@ async function placeFilesOf(m: MarketingService, siteId: number, on: boolean): P
   const list = filesIn(m, siteId, on);
   if (list.length === 0) return null;
   let ok = true;
+  /** Switched once more since: the run for that one comes after this, and puts all of it right. */
+  const over = () => m.isOn !== on;
+  /** Not to be put back any more: Stop came meanwhile. */
+  const dropped = (f: OwnFile) => !filesIn(m, siteId, on).some((x) => x.name === f.name);
+  let current = list[0]!;
   const failed = (what: string, err: unknown) => {
     ok = false;
-    m.log.warn(`Marketing: ${what} of ${site.slug} ${on ? 'not put back' : 'not taken out'}: ${errMsg(err)}`);
+    if (!over()) m.log.warn(`Marketing: ${what} of ${site.slug} ${on ? 'not put back' : 'not taken out'}: ${errMsg(err)}`);
   };
   let files: FilesBackend;
   try {
-    files = await filesOf(m.core, site);
+    files = await filesOf(m.core, site, () => over() || dropped(current));
   } catch (err) {
     failed('the files', err);
     return false;
   }
   for (const f of list) {
+    if (over()) return false;
+    current = f;
     const path = inWebRoot(site, f.name);
     try {
       if (!on) {
@@ -114,7 +132,7 @@ async function placeFilesOf(m: MarketingService, siteId: number, on: boolean): P
         if (!(err instanceof AppError && (err.statusCode === 409 || err.statusCode === 412))) throw err;
       });
     } catch (err) {
-      failed(path, err);
+      if (!dropped(f)) failed(path, err);
     }
   }
   return ok;

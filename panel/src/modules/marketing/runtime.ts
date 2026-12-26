@@ -77,4 +77,19 @@ export function checkpoint(ctx: JobContext<unknown>, m: Pick<MarketingService, '
   m.assertOn();
 }
 
+/**
+ * `check` as a client asks it that tries again for minutes, such as WPL7 Connect's (filesOf): whether to stop. Its
+ * requests are the core's, which nothing refuses once a run has ended or Marketing is off.
+ */
+export function refusedBy(check: () => void): () => boolean {
+  return () => {
+    try {
+      check();
+      return false;
+    } catch {
+      return true;
+    }
+  };
+}
+
 export const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;

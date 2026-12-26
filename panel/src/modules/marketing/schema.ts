@@ -79,6 +79,8 @@ export const mktSites = sqliteTable('mkt_sites', {
   googleUnlinked: integer('google_unlinked', { mode: 'boolean' }).notNull().default(false),
   /** Send its changed pages to IndexNow (and Bing, with a Bing key). */
   notify: integer('notify', { mode: 'boolean' }).notNull().default(true),
+  /** When that was last turned on, or the first set-up began: what changed before is not sent (MarketingService.sendsSince). */
+  sendsSince: integer('sends_since'),
   /** Its IndexNow key: the file `<key>.txt` in its web root shows the site is its own. */
   indexNowKey: text('index_now_key'),
   /** AI training for this site: 'allow', 'block', or NULL for what Settings says. */
@@ -90,6 +92,8 @@ export const mktSites = sqliteTable('mkt_sites', {
   sitemaps: text('sitemaps'),
   sitemapsReadAt: integer('sitemaps_read_at'),
   sitemapError: text('sitemap_error'),
+  /** From when on what changes is new to the pages kept (mkt_pages): the last read that found any began, or a set-up since sent them all (setupJob.ts). */
+  pagesReadAt: integer('pages_read_at'),
   /** Pages the last read listed on other addresses (JSON {host, count}[]): a site moved from another domain. */
   sitemapOffsite: text('sitemap_offsite'),
   /** The last checks (JSON MarketingCheckDto[]) and when they ran. Whether Bing and Google have the site is not kept (accountChecks). */

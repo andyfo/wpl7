@@ -49,6 +49,7 @@ export { siteScheme } from '../services/labels.js';
 export { panelUrl } from '../lib/panelUrl.js';
 export { ConnectFiles } from '../services/connectFiles.js';
 export { HostedFiles, type FilesBackend } from '../services/filesBackend.js';
+export { PullCanceledError } from '../services/pluginClient.js';
 
 // ------------------------------------------------------------ work in turns
 export { Turns } from '../lib/turns.js';

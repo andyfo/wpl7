@@ -32,7 +32,7 @@ import type { Logger } from './index.js';
 import { assertDomainsFree } from './domainGuard.js';
 import { resolveTargetServer } from './sites.js';
 import { PluginRefusal, phpString } from './imports.js';
-import { PluginSourceError, type PullTransport } from './pluginClient.js';
+import { PluginSourceError, PullCanceledError, type PullTransport } from './pluginClient.js';
 import { CONNECT_PROTOCOL, ConnectClient, connectKeyPair, type ConnectPing } from './connectClient.js';
 import {
   blockingReason,
@@ -671,19 +671,20 @@ export class ConnectionsService {
   }
 
   /**
-   * Whether the site's WordPress lets search engines in, asked now. Null when the site does not answer. A WPL7
-   * Connect before 1.1.1 does not say: that is taken as yes.
+   * Whether the site's WordPress lets search engines in, asked now. Null when the site does not answer, or once
+   * `canceled` says that nobody wants to know any more. A WPL7 Connect before 1.1.1 does not say: that is taken as yes.
    */
-  async searchEnginesAllowed(site: SiteRow): Promise<boolean | null> {
+  async searchEnginesAllowed(site: SiteRow, opts: { canceled?: () => boolean } = {}): Promise<boolean | null> {
     const row = this.findForSite(site.id);
     if (!row?.privateKey || row.status !== 'active' || site.status !== 'connected') return null;
-    const client = this.clientFor(row, { attempts: 2, timeoutMs: 15_000 });
+    const client = this.clientFor(row, { attempts: 2, timeoutMs: 15_000, ...opts });
     try {
       const ping: ConnectPing = await client.ping();
       this.remember(site, client);
       return ping.blog_public === undefined || ping.blog_public === 1;
     } catch (err) {
-      this.remember(site, client, { ok: false, error: errMsg(err) });
+      // One that was not asked again has not failed.
+      if (!(err instanceof PullCanceledError)) this.remember(site, client, { ok: false, error: errMsg(err) });
       return null;
     } finally {
       client.close();

@@ -74,10 +74,14 @@ export function registerSearchConsoleRoutes(app: FastifyInstance, core: CoreServ
 
   r.delete('/api/sites/:slug/search-console', { schema: { params: slugParams } }, async (req, reply) => {
     const site = bySlug(req.params.slug);
-    if (sc.unlink(site.id)) {
-      const m = marketingOf(core).marketing;
-      // Or the next set-up, which a move starts on its own, would add it again.
-      m.update(site.id, { googleUnlinked: true });
+    const m = marketingOf(core).marketing;
+    // An Add that waits or runs would link it again: it ends at its next request. So does the Google part of a
+    // set-up that runs, and the next one, which a move starts on its own, leaves Google out (MarketingService.uses).
+    const job = core.worker.activeSiteJob(site.id);
+    const adding = job?.type === 'site.searchConsoleAdd';
+    if (adding) core.worker.cancel(job.id);
+    m.update(site.id, { googleUnlinked: true });
+    if (sc.unlink(site.id) || adding) {
       await endAlerts(m, site.id, PROPERTY_ALERTS);
       audit(req, 'searchConsole', site.slug, 'unlink', {});
     }
@@ -98,6 +102,9 @@ export function registerSearchConsoleRoutes(app: FastifyInstance, core: CoreServ
       // Calls to Google and a DNS record: nothing that holds the site's server.
       { lane: 'search-console', siteSlug: site.slug },
     );
+    // Whoever adds it wants it there: a set-up keeps it so, also at a new address. Kept from here on, so an
+    // Unlink while the job waits or runs comes after it.
+    marketingOf(core).marketing.choose(site.id, { google: true });
     audit(req, 'searchConsole', site.slug, 'add', { method: req.body.method, job: job.id });
     return reply.status(202).header('location', `/api/jobs/${job.id}`).send({ job: jobToDto(job, viewerOf(req)) });
   });

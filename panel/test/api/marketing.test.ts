@@ -608,6 +608,43 @@ describe('Marketing: a set-up the panel started, by the time its job runs', () =
     expect(m.row(site.id)).toMatchObject({ setUpAt: null, setUpBy: null });
   });
 
+  describe('and that is left to people while it runs', () => {
+    const LEFT = 'Ended here: setting it up when it goes live was turned off meanwhile.';
+    const forAll = ['/api/marketing/settings', { tellOnLive: false }] as const;
+    const forThisOne = ['/api/sites/acme/marketing', { onLive: false }] as const;
+
+    it.each([
+      ['its sitemaps are read', `${B}robots.txt`, forAll],
+      ['Bing is asked', BING_API, forThisOne],
+      ['Google is asked for the proof', `${GOOGLE}siteVerification/v1/token`, forAll],
+      ['Google is asked whether it finds that', `${GOOGLE}siteVerification/v1/webResource`, forThisOne],
+    ])('ends it at its next request: %s', async (_step, at, [url, body]) => {
+      const { net, m, call, site, run } = await setUp();
+      let before = 0;
+      const change = async () => {
+        expect((await call('PUT', url, body)).statusCode).toBe(200);
+        before = net.calls.length;
+      };
+      const { job, log } = await run({ at, change });
+      expect([job.status, job.error, log.at(-1), net.calls.slice(before)]).toEqual(['succeeded', null, LEFT, []]);
+      // Nor is it tried again.
+      expect([m.row(site.id)?.setUpAt ?? null, m.setupDue.size]).toEqual([null, 0]);
+    });
+
+    it('lets one go on that was set up before, or that a person asked for', async () => {
+      const before = await setUp({ setUpAt: 1, setUpBy: 'admin' });
+      const leave = (t: typeof before) => async () => expect((await t.call('PUT', ...forAll)).statusCode).toBe(200);
+      expect((await before.run({ at: `${B}robots.txt`, change: leave(before) })).log).not.toContain(LEFT);
+      expect(before.told()).toMatchObject({ indexNow: 1, google: true });
+
+      const asked = await setUp();
+      asked.world.db.delete(jobs).run();
+      await asked.call('POST', '/api/sites/acme/marketing/setup');
+      expect((await asked.run({ at: `${B}robots.txt`, change: leave(asked) })).log).not.toContain(LEFT);
+      expect(asked.m.row(asked.site.id)).toMatchObject({ setUpAt: expect.any(Number), setUpBy: 'admin' });
+    });
+  });
+
   it('starts over once its WordPress answers', async () => {
     const { world, m, site, run, searchEngines, told } = await setUp();
     searchEngines(null);
@@ -680,6 +717,17 @@ describe('Marketing: a set-up site whose WordPress keeps search engines out by n
     searchEngines('1');
     await m.sendQueued();
     expect(net.sent()).toHaveLength(1);
+  });
+
+  it('is not asked once nobody sets it up any more, also when only its sitemap was still on the way', async () => {
+    const { net, call, task, asked } = await waiting();
+    net.sitemap(`${B}sitemap.xml`, [B], { robots: true });
+    const { reached, release } = net.holdFirst(`${B}sitemap.xml`);
+    const reading = task('marketing-sitemaps', 'manual');
+    await reached;
+    expect((await call('DELETE', '/api/sites/acme/marketing/setup')).statusCode).toBe(200);
+    release();
+    expect([await reading, asked()]).toEqual([{ idle: true }, 0]);
   });
 
   it('is not asked for nothing: stopped, with nowhere to send, or no WordPress', async () => {

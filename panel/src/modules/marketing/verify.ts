@@ -12,9 +12,10 @@ import { and, asc, eq } from 'drizzle-orm';
 import type { z } from 'zod';
 import type { verificationBody } from '../../../shared/marketing/schemas.js';
 import type { SiteVerificationsDto, VerificationDto, VerificationMethod } from '../../../shared/marketing/types.js';
-import { AppError, conflict, isContainerApp, isExternal, ModuleOffError, type CoreServices, type SiteRow } from '../api.js';
+import { AppError, conflict, isContainerApp, isExternal, PullCanceledError, type CoreServices, type SiteRow } from '../api.js';
 import { filesOf } from './google/addJob.js';
 import { fileElsewhere, ownHostNeeded, ownHostOf } from './google/searchConsole.js';
+import { refusedBy } from './runtime.js';
 import { mktVerifications } from './schema.js';
 import type { MarketingService } from './service.js';
 import { inWebRoot, removeOwnFile } from './siteFiles.js';
@@ -113,7 +114,18 @@ export async function addVerification(m: MarketingService, s: CoreServices, site
     // On the list before its turn is over: a switch-off that waits for it takes the file out again.
     await m.fileTurns.take(site.id, async () => {
       refuseSecond();
-      await writeProof(m, s, site, v.name, v.value);
+      try {
+        const files = await filesOf(s, site, refusedBy(() => m.assertOn()));
+        m.assertOn();
+        // Only a new one: the site's own are never overwritten.
+        await files.write(inWebRoot(site, v.name), Buffer.from(v.value), { createOnly: true });
+      } catch (err) {
+        // Switched off before the site said that it has the file, which it may all the same.
+        if (err instanceof PullCanceledError) list();
+        m.assertOn();
+        const exists = err instanceof AppError && (err.statusCode === 412 || err.statusCode === 409);
+        throw conflict(exists ? `The site already has a file named ${v.name}.` : `The file could not be written: ${errMsg(err)}`);
+      }
       list();
     });
   } else {
@@ -124,19 +136,6 @@ export async function addVerification(m: MarketingService, s: CoreServices, site
       throw conflict(`The TXT record could not be written: ${errMsg(err)}`);
     }
     list(fqdn);
-  }
-}
-
-/** Write a proof's file: only a new one, as the site's own are never overwritten. */
-async function writeProof(m: MarketingService, s: CoreServices, site: SiteRow, name: string, value: string): Promise<void> {
-  try {
-    const files = await filesOf(s, site);
-    m.assertOn();
-    await files.write(inWebRoot(site, name), Buffer.from(value), { createOnly: true });
-  } catch (err) {
-    if (err instanceof ModuleOffError) throw err;
-    const exists = err instanceof AppError && (err.statusCode === 412 || err.statusCode === 409);
-    throw conflict(exists ? `The site already has a file named ${name}.` : `The file could not be written: ${errMsg(err)}`);
   }
 }
 

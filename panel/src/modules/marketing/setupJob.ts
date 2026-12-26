@@ -7,7 +7,7 @@ import { runChecks } from './checks.js';
 import { addToSearchConsole, filesOf } from './google/addJob.js';
 import { MAX_URLS as INDEXNOW_MAX_URLS } from './indexnow.js';
 import { readSitePages, sendsOf } from './pages.js';
-import { checkpoint, marketingOf } from './runtime.js';
+import { checkpoint, during, marketingOf, refusedBy } from './runtime.js';
 import { mktPages } from './schema.js';
 import type { MarketingService } from './service.js';
 import { inWebRoot, placeKey } from './siteFiles.js';
@@ -20,19 +20,17 @@ export const marketingSetupPayload = z.object({
 
 const errMsg = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
+type SetupContext = JobContext<z.infer<typeof marketingSetupPayload>>;
+
 /**
  * Before each step that tells someone of the site: whether the set-up goes on. One a person asked for
  * does. One the panel started looks again, as it may have waited, and the steps take minutes: WordPress
- * may keep search engines out by now, or setting the site up be left to people. One whose WordPress
- * does not say starts over once it does (MarketingService.startSetups).
+ * may keep search engines out by now. One whose WordPress does not say starts over once it does
+ * (MarketingService.startSetups).
  */
-async function goesOn(ctx: JobContext<z.infer<typeof marketingSetupPayload>>, m: MarketingService, site: SiteRow): Promise<boolean> {
+async function goesOn(ctx: SetupContext, m: MarketingService, site: SiteRow): Promise<boolean> {
   checkpoint(ctx, m);
   if (ctx.payload.by) return true;
-  if (!m.setsUpAlone(site.id)) {
-    ctx.info('Ended here: setting it up when it goes live was turned off meanwhile.');
-    return false;
-  }
   const allowed = await m.letsEnginesIn(site);
   checkpoint(ctx, m);
   if (allowed === false) ctx.info("Ended here: the site's WordPress discourages search engines. To set it up all the same, choose Set up on its Marketing tab.");
@@ -48,11 +46,24 @@ async function goesOn(ctx: JobContext<z.infer<typeof marketingSetupPayload>>, m:
  * Bing key) and Google (with a connected account) where it is to be there (MarketingService.uses),
  * and tell the search engines about its pages. From then on its changes are sent as they happen. A
  * step that fails is said and skipped: the others still help. One canceled, or cut off by switching
- * Marketing off, ends before its next step.
+ * Marketing off, ends at its next request. So does one the panel started once setting the site up is left
+ * to people.
  */
-export async function marketingSetup(ctx: JobContext<z.infer<typeof marketingSetupPayload>>, s: CoreServices): Promise<void> {
+export async function marketingSetup(ctx: SetupContext, s: CoreServices): Promise<void> {
   const m = marketingOf(s).marketing;
+  const wanted = () => !!ctx.payload.by || m.setsUpAlone(ctx.payload.siteId);
+  try {
+    await during(wanted, () => setUp(ctx, s, m));
+  } catch (err) {
+    checkpoint(ctx, m);
+    if (wanted()) throw err;
+    ctx.info('Ended here: setting it up when it goes live was turned off meanwhile.');
+  }
+}
+
+async function setUp(ctx: SetupContext, s: CoreServices, m: MarketingService): Promise<void> {
   const site = loadSite(s.db, ctx.payload.siteId, { kinds: 'any' });
+  const began = Date.now();
   const can = m.canSetUp(site);
   if (!can.ok) throw new Error(can.reason);
   if (!(await goesOn(ctx, m, site))) return;
@@ -85,7 +96,7 @@ export async function marketingSetup(ctx: JobContext<z.infer<typeof marketingSet
     return null;
   });
   if (read?.error) ctx.warn(read.error);
-  else if (read) ctx.info(`Found ${read.sitemaps.length === 1 ? 'a sitemap' : `${read.sitemaps.length} sitemaps`} with ${read.pages.toLocaleString('en-US')} pages.`);
+  else if (read) ctx.info(`Found ${read.sitemaps.length === 1 ? 'a sitemap' : `${read.sitemaps.length} sitemaps`} with ${read.pages === 1 ? 'one page' : `${read.pages.toLocaleString('en-US')} pages`}.`);
   if (!(await goesOn(ctx, m, site))) return;
 
   // 3. Bing, with a key.
@@ -97,19 +108,22 @@ export async function marketingSetup(ctx: JobContext<z.infer<typeof marketingSet
   if (!(await goesOn(ctx, m, site))) return;
 
   // 5. Tell the engines about its pages: the home page first, then those that changed or are gone and wait, then
-  // the others the sitemaps list, as Bing's quota may end before the last of them. A first set-up turns sending
-  // on. A later one keeps the site's choice, and one the panel started (a new domain) keeps who set the site up
-  // and when. Both as they are now: the steps before take minutes.
-  const first = m.ensureRow(site.id).setUpAt === null;
+  // the others the sitemaps list, as Bing's quota may end before the last of them. One the panel started (a new
+  // domain) keeps who set the site up and when. All of its pages go now, so of the changes only those since a
+  // first set-up began are news: its WordPress may have noted some before, when the site was set up and stopped.
+  const { setUpAt, sendsSince } = m.ensureRow(site.id);
   const by = ctx.payload.by ?? null;
-  if (first || by) m.update(site.id, { setUpAt: Date.now(), setUpBy: by, ...(first ? { notify: true } : {}) });
-  await noteChanges(ctx, s, m, site);
+  if (setUpAt === null || by) m.update(site.id, { setUpAt: Date.now(), setUpBy: by });
+  if (setUpAt === null) m.update(site.id, { sendsSince: Math.max(began, sendsSince ?? 0) });
+  await noteChanges(ctx, m, site);
   const row = m.ensureRow(site.id);
   if (!row.notify) {
     ctx.info('Send changed pages is off for this site, so no pages were sent.');
   } else {
     const home = m.home(site)!;
     const picked = Date.now();
+    // Those its sitemaps did not say just now are to go too, whenever they changed: with the read that finds them.
+    if (row.pagesReadAt !== null && row.pagesReadAt < began) m.update(site.id, { pagesReadAt: picked });
     const listed = m.core.db
       .select({ url: mktPages.url })
       .from(mktPages)
@@ -142,10 +156,9 @@ export async function marketingSetup(ctx: JobContext<z.infer<typeof marketingSet
  * Have WordPress note its changed pages from here on, before the pages to send are picked: one that
  * changes in between is sent as well. The cron sweep puts it right otherwise, within 5 minutes.
  */
-async function noteChanges(ctx: JobContext<unknown>, s: CoreServices, m: MarketingService, site: SiteRow): Promise<void> {
-  if (m.changesFrom(site) !== 'wordpress') return;
+async function noteChanges(ctx: JobContext<unknown>, m: MarketingService, site: SiteRow): Promise<void> {
   try {
-    await s.siteHooks.ensure(s.servers.handleFor(site.serverId), site);
+    await m.noteChanges(site);
   } catch (err) {
     ctx.warn(`WordPress does not say yet which pages change: ${errMsg(err)}. The panel tries again within the hour.`);
   }
@@ -177,11 +190,14 @@ export async function setUpBing(ctx: JobContext<unknown>, s: CoreServices, m: Ma
       if (!verified) ctx.warn(`Add a file BingSiteAuth.xml at ${byHand} holding <users><user>${code}</user></users>, then set up again.`);
     } else if (!verified && listed.authenticationCode) {
       const code = listed.authenticationCode.replace(/[^A-Za-z0-9]/g, '');
-      const files = await filesOf(s, site);
-      const path = inWebRoot(site, 'BingSiteAuth.xml');
-      checkpoint(ctx, m);
       // The code is the account's, so it is no use to the next key (said below).
-      if (!key.stands()) throw conflict('The Bing key was changed or removed.');
+      const goOn = () => {
+        checkpoint(ctx, m);
+        if (!key.stands()) throw conflict('The Bing key was changed or removed.');
+      };
+      const files = await filesOf(s, site, refusedBy(goOn));
+      const path = inWebRoot(site, 'BingSiteAuth.xml');
+      goOn();
       // Only a new file. One the site has already, for another Bing account, is never overwritten:
       // it takes a second <user> line, which the job names rather than writing into the site's file.
       const wrote = await files
@@ -199,6 +215,7 @@ export async function setUpBing(ctx: JobContext<unknown>, s: CoreServices, m: Ma
           .read(path)
           .then((r) => r.bytes.toString('utf8'))
           .catch(() => '');
+        goOn();
         if (existing.includes(code)) verified = await bing.verifySite(listed.url);
         else ctx.warn(`The site already has a ${path}. Add <user>${code}</user> to it next to the one there, then set up again.`);
       }
@@ -232,14 +249,27 @@ export async function setUpBing(ctx: JobContext<unknown>, s: CoreServices, m: Ma
   }
 }
 
+/** Google's part of a set-up, while the site is to be there: Unlink ends it at its next request. */
+async function setUpGoogle(ctx: JobContext<unknown>, s: CoreServices, site: SiteRow, sitemaps: string[], by: string | null): Promise<void> {
+  const { searchConsole: sc, marketing: m } = marketingOf(s);
+  if (!sc.connected()) return;
+  const wanted = () => m.uses('google', site);
+  if (!wanted()) return ctx.info('Google Search Console is off for this site.');
+  try {
+    await during(wanted, () => intoSearchConsole(ctx, s, site, sitemaps, by));
+  } catch (err) {
+    checkpoint(ctx, m);
+    if (wanted()) throw err;
+    ctx.info('The site was unlinked from Google Search Console meanwhile, so the rest of Google was left out.');
+  }
+}
+
 /**
  * Link the site to Search Console (adding it there when the account can), and submit its sitemaps.
  * A site that moved from the address it is linked at is added at its new one.
  */
-async function setUpGoogle(ctx: JobContext<unknown>, s: CoreServices, site: SiteRow, sitemaps: string[], by: string | null): Promise<void> {
+async function intoSearchConsole(ctx: JobContext<unknown>, s: CoreServices, site: SiteRow, sitemaps: string[], by: string | null): Promise<void> {
   const { searchConsole: sc, marketing: m } = marketingOf(s);
-  if (!sc.connected()) return;
-  if (!m.uses('google', site)) return ctx.info('Google Search Console is off for this site.');
   const account = sc.accountInUse();
   /** After an error: whether the account is gone, which is no news of the site. Said once, for all that is left. */
   const over = (err: unknown): boolean => {

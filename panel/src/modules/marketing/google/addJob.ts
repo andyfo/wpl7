@@ -1,7 +1,7 @@
 // @docs integrations/search-console
 import { z } from 'zod';
 import { ConnectFiles, HostedFiles, isExternal, loadSite, type CoreServices, type FilesBackend, type JobContext, type SiteRow } from '../../api.js';
-import { checkpoint, marketingOf } from '../runtime.js';
+import { checkpoint, marketingOf, refusedBy } from '../runtime.js';
 import { GoogleError, type AccountInUse, type VerifyTarget } from './searchConsole.js';
 
 export const siteSearchConsoleAddPayload = z.object({
@@ -29,8 +29,6 @@ const unquote = (s: string) => s.replace(/^"|"$/g, '');
 export async function siteSearchConsoleAdd(ctx: JobContext<z.infer<typeof siteSearchConsoleAddPayload>>, s: CoreServices): Promise<void> {
   const site = loadSite(s.db, ctx.payload.siteId, { kinds: 'any' });
   await addToSearchConsole(ctx, s, site, ctx.payload.method, ctx.payload.by ?? null);
-  // Whoever added it wants it there: a set-up keeps it so, also at a new address.
-  marketingOf(s).marketing.choose(site.id, { google: true });
 }
 
 /**
@@ -46,11 +44,12 @@ export async function addToSearchConsole(
   account = marketingOf(s).searchConsole.accountInUse(),
 ): Promise<void> {
   const { searchConsole: sc, marketing: m } = marketingOf(s);
-  /** Before each step: its proof on the site or in DNS, and the property. */
+  /** Before each step: what can be added, its proof on the site or in DNS, and the property. */
   const goOn = () => {
     checkpoint(ctx, m);
     account.assertStands();
   };
+  goOn();
   const problem = (await sc.addOptions(site))[method].problem;
   if (problem) throw new Error(problem);
   const target = sc.addTarget(site, method);
@@ -78,6 +77,7 @@ export async function addToSearchConsole(
 }
 
 async function placeRecord(ctx: JobContext<unknown>, s: CoreServices, domain: string, token: string, goOn: () => void): Promise<void> {
+  goOn();
   const records = await s.dns.listTxt(domain);
   if (records === null) throw new Error(`${domain} is not in your Cloudflare account.`);
   goOn();
@@ -92,18 +92,25 @@ async function placeRecord(ctx: JobContext<unknown>, s: CoreServices, domain: st
 async function placeFile(ctx: JobContext<unknown>, s: CoreServices, site: SiteRow, token: string, goOn: () => void): Promise<void> {
   // Google's file names are google<hex>.html: anything else is not one to write into a site.
   if (!/^google[0-9a-f]+\.html$/.test(token)) throw new Error(`Google asked for an unexpected file name: ${token}`);
-  const files = await filesOf(s, site);
+  const files = await filesOf(s, site, refusedBy(goOn));
   goOn();
   const path = site.webRoot ? `${site.webRoot}/${token}` : token;
-  await files.write(path, Buffer.from(`google-site-verification: ${token}`));
+  await files.write(path, Buffer.from(`google-site-verification: ${token}`)).catch((err: unknown) => {
+    // What ended it says why, rather than the client that was stopped.
+    goOn();
+    throw err;
+  });
   ctx.info(`Wrote ${path} on the site. Keep it: Google checks it again from time to time.`);
 }
 
-/** The site's files: in its container, which has to run, as whoever wants a file fetches it from the site, or through WPL7 Connect. */
-export async function filesOf(s: CoreServices, site: SiteRow): Promise<FilesBackend> {
+/**
+ * The site's files: in its container, which has to run, as whoever wants a file fetches it from the site, or
+ * through WPL7 Connect, which `canceled` stops before its next request (`refusedBy`).
+ */
+export async function filesOf(s: CoreServices, site: SiteRow, canceled?: () => boolean): Promise<FilesBackend> {
   if (isExternal(site)) {
     if (site.status !== 'connected') throw new Error(`"${site.slug}" is disconnected. Reconnect it from its Settings tab.`);
-    return new ConnectFiles(s.connections, site);
+    return new ConnectFiles(s.connections, site, { canceled });
   }
   const server = s.servers.handleFor(site.serverId);
   const state = await server.docker.containerState(site.containerName);

@@ -5,11 +5,12 @@
  * engines counts as one hosted here does.
  */
 import { eq } from 'drizzle-orm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SiteMarketingDto } from '../../shared/marketing/types.js';
 import { alertStates, jobs, siteConnections, sites, type SiteRow } from '../../src/db/schema.js';
 import { runChecks } from '../../src/modules/marketing/checks.js';
 import { sendMonthlyReport } from '../../src/modules/marketing/report.js';
+import type { PullResponse } from '../../src/services/pluginClient.js';
 import { FAKE_BING_KEY } from '../bingFake.js';
 import { connectionRow, externalWorld, shopFiles, siteRow } from '../connectWorld.js';
 import { addSite, finished, GOOGLE_KEY, KEY, marketingPanel } from '../marketingWorld.js';
@@ -78,6 +79,33 @@ async function elsewhere(t: Panel, blogPublic: 0 | 1 | null = 1) {
   return { fake, site: siteRow(t.world), written: () => Object.keys(files).filter((path) => !own.includes(path)) };
 }
 const SHOP = 'https://shop.example.org/';
+
+/** The connected site answers `action` no more, and `meanwhile` happens while the panel waits to ask it again. */
+function silent(t: Panel, fake: Awaited<ReturnType<typeof elsewhere>>['fake'], action: string, meanwhile: () => Promise<unknown>): void {
+  fake.gatewayTimeouts.set(action, 99);
+  whileItWaits(t, meanwhile);
+}
+function whileItWaits(t: Panel, meanwhile: () => Promise<unknown>): void {
+  let once = false;
+  t.world.core.connections.retrySleep = async () => {
+    if (once) return;
+    once = true;
+    await meanwhile();
+  };
+}
+
+/** The next answer of the connected site to `action` is `answer(real)`, where `real` has the site answer it. */
+function answers(t: Panel, action: string, answer: (real: () => Promise<PullResponse>) => Promise<PullResponse>): { asked: number } {
+  const { connections } = t.world.core;
+  const transport = connections.transport!;
+  const seen = { asked: 0 };
+  connections.transport = async (req) => {
+    if (!req.url.href.includes(action)) return transport(req);
+    return ++seen.asked === 1 ? answer(() => transport(req)) : transport(req);
+  };
+  return seen;
+}
+const htmlPage = (status: number): PullResponse => ({ status, headers: { 'content-type': 'text/html' }, body: Buffer.from('<h1>Not WordPress</h1>') });
 
 describe('Marketing: a site nobody set up', () => {
   it('has nothing done for it: no request, no file, no job, no alert and no mail, wherever it is hosted', async () => {
@@ -535,5 +563,187 @@ describe("Marketing: a connected site's own setting for search engines", () => {
     world.db.update(siteConnections).set({ status: 'active', privateKey }).run();
     world.db.update(sites).set({ status: 'connected' }).where(eq(sites.id, site.id)).run();
     expect(await m.sendQueued()).toMatchObject({ sites: 1, urls: 1 });
+  });
+
+  describe('once nobody waits for the answer', () => {
+    type Waiting = Awaited<ReturnType<typeof waiting>>;
+    const stop = async (t: Waiting) => expect((await t.call('DELETE', '/api/sites/shop/marketing/setup')).statusCode).toBe(200);
+    const off = async (t: Waiting) => expect((await t.call('PUT', '/api/modules/marketing', { enabled: false })).statusCode).toBe(200);
+    /** It moves, so the panel is to set it up there on its own. */
+    const move = (t: Waiting) => t.world.core.hooks.emitAndWait('site.domainsChanged', { siteId: t.site.id, slug: 'shop', before: ['old.example.org'], after: ['shop.example.org'] });
+
+    it.each([
+      ['Stop', stop],
+      ['Marketing off', off],
+    ] as const)('is not asked for: the sitemap came after %s', async (_, end) => {
+      const t = await waiting(1);
+      const { reached, release } = t.net.holdFirst(`${SHOP}sitemap.xml`);
+      const reading = t.task('marketing-sitemaps', 'manual');
+      await reached;
+      const pings = t.fake.count('ping');
+      await end(t);
+      release();
+      expect([await reading, t.fake.count('ping') - pings]).toEqual([{ idle: true }, 0]);
+    });
+
+    it.each<[string, (t: Waiting) => Promise<unknown>, (t: Waiting) => Promise<unknown>]>([
+      ['before its changed pages go', (t) => t.m.sendQueued(), stop],
+      ['as its sitemaps are read', async (t) => t.task('marketing-sitemaps', 'manual'), stop],
+      ['before the panel sets it up', async (t) => (await move(t), t.m.startSetups()), stop],
+      ['before the panel sets it up, when a person does', async (t) => (await move(t), t.m.startSetups()), (t) => t.call('POST', '/api/sites/shop/marketing/setup')],
+      ['before its changed pages go, with Marketing off', (t) => t.m.sendQueued(), off],
+    ])('is not asked for again when it did not answer, which is no trouble of the site: %s', async (_, ask, end) => {
+      const t = await waiting(1);
+      const jobsBefore = t.setups().length;
+      const pings = t.fake.count('ping');
+      silent(t, t.fake, 'ping', () => end(t));
+      await ask(t);
+      expect(t.fake.count('ping') - pings).toBe(1);
+      expect([connectionRow(t.world, t.site.id).lastError, t.m.sends(t.site.id), t.net.sent()]).toEqual([null, [], []]);
+      // What a person asked for is the only set-up there is.
+      expect(t.setups().length - jobsBefore).toBe(end === stop || end === off ? 0 : 1);
+    });
+
+    it.each([
+      ['Stop', stop],
+      ['Marketing off', off],
+    ] as const)("is not asked for the other way in either, when the site's firewall refused the first: after %s", async (_, end) => {
+      const t = await waiting(1);
+      const seen = answers(t, 'ping', async () => (await end(t), htmlPage(403)));
+      expect(await t.m.sendQueued()).toEqual({ sites: 0, urls: 0, failed: 0 });
+      expect([seen.asked, connectionRow(t.world, t.site.id).lastError, t.net.sent()]).toEqual([1, null, []]);
+    });
+
+    it('is not asked for again by a set-up that was stopped', async () => {
+      const t = await waiting(1);
+      await move(t);
+      await t.m.startSetups();
+      const { id } = t.world.db.select().from(jobs).where(eq(jobs.type, 'marketing.setup')).get()!;
+      const pings = t.fake.count('ping');
+      silent(t, t.fake, 'ping', () => stop(t));
+      expect((await t.run(id)).job.status).toBe('canceled');
+      expect([t.fake.count('ping') - pings, connectionRow(t.world, t.site.id).lastError, t.m.setupDue.size]).toEqual([1, null, 0]);
+    });
+
+    it('asks no other site either once Marketing is off, and goes on when it is on again', async () => {
+      const t = await marketingPanel();
+      const { setups } = actions(t);
+      const { wp } = t.world.core.servers.handleFor(1);
+      const asked: string[] = [];
+      for (const slug of ['one', 'two']) {
+        const site = addSite(t.world, slug, [`${slug}.example.com`]);
+        await t.world.core.hooks.emitAndWait('site.wentLive', { siteId: site.id, slug, domains: [`${slug}.example.com`], searchEngines: null, restored: false });
+      }
+      wp.searchEnginesAllowed = async (container) => {
+        asked.push(container);
+        if (asked.length === 1) await t.turn(false);
+        return true;
+      };
+      await t.m.startSetups();
+      expect([asked, setups()]).toEqual([['wp-one'], []]);
+      await t.turn(true);
+      await t.m.startSetups();
+      expect([asked, setups()]).toEqual([['wp-one', 'wp-one', 'wp-two'], [1, 2]]);
+    });
+  });
+});
+
+describe('Marketing: files WPL7 Connect writes', () => {
+  type Everything = Awaited<ReturnType<typeof withEverything>>;
+  const off = (t: Panel) => t.call('PUT', '/api/modules/marketing', { enabled: false });
+  const lines = (what: string, { log }: { log: string[] }) => log.filter((l) => l.includes(what));
+
+  it.each<[string, (t: Everything) => Promise<unknown>, (t: Everything) => Promise<unknown>, unknown]>([
+    [
+      'its key file, IndexNow turned off',
+      async (t) => lines('key file', await t.setUp('shop')),
+      (t) => t.call('PUT', '/api/marketing/settings', { indexNow: false }),
+      ['Could not write the IndexNow key file: Send changed pages to IndexNow was turned off in Settings.'],
+    ],
+    [
+      "Bing's, its key removed",
+      async (t) => (await t.call('PUT', '/api/marketing/settings', { indexNow: false }), lines('rest of Bing', await t.setUp('shop', { bing: true }))),
+      (t) => t.call('PUT', '/api/marketing/keys/bing', { key: null }),
+      ['The Bing key was changed or removed, so the rest of Bing was left out.'],
+    ],
+    [
+      "Google's, unlinked",
+      async (t) => (await t.run((await t.call('POST', '/api/sites/shop/search-console/add', { method: 'file' })).json().job.id)).job.status,
+      (t) => t.call('DELETE', '/api/sites/shop/search-console'),
+      'canceled',
+    ],
+    [
+      "Google's, its account disconnected",
+      async (t) => (await t.run((await t.call('POST', '/api/sites/shop/search-console/add', { method: 'file' })).json().job.id)).job.error,
+      (t) => t.call('DELETE', '/api/search-console/connection'),
+      'The Google account was changed or disconnected meanwhile.',
+    ],
+    ['a proof, Marketing off', async (t) => (await t.call('POST', '/api/sites/shop/marketing/verifications', { method: 'file', name: 'yandex_1.html', value: 'proof' })).json().error.message, off, 'Marketing is off.'],
+  ])('are not tried again once they are not wanted, and what ended them is said: %s', async (_, write, end, said) => {
+    const t = await withEverything();
+    const { fake, written } = await elsewhere(t);
+    silent(t, fake, 'fs_upload', () => end(t));
+    expect(await write(t)).toEqual(said);
+    expect([fake.count('fs_upload'), written()]).toEqual([1, []]);
+  });
+
+  /** The site writes the file, and its answer is lost on the way: `meanwhile` happens while the panel waits to try again. */
+  const writtenUnheard = (t: Panel, meanwhile: () => Promise<unknown>) => {
+    whileItWaits(t, meanwhile);
+    return answers(t, 'fs_upload', async (real) => (await real(), htmlPage(504)));
+  };
+  const stop = async (t: Panel) => expect((await t.call('DELETE', '/api/sites/shop/marketing/setup')).statusCode).toBe(200);
+
+  it.each(['at once', 'after another set-up'])('are taken out when the site never said that it wrote them: its key file, %s', async (when) => {
+    const t = await withEverything();
+    const { written } = await elsewhere(t);
+    const seen = writtenUnheard(t, () => stop(t));
+    expect((await t.setUp('shop')).job.status).toBe('canceled');
+    const files = written();
+    expect([seen.asked, files]).toEqual([1, [expect.stringMatching(/^[0-9a-f]{32}\.txt$/)]]);
+    if (when !== 'at once') {
+      // It writes the same one, rather than leaving that behind.
+      expect((await t.setUp('shop')).job.status).toBe('succeeded');
+      expect(written()).toEqual(files);
+    }
+    await t.turn(false);
+    expect(written()).toEqual([]);
+  });
+
+  it('are taken out when the site never said that it wrote them, and put back: a proof', async () => {
+    const t = await withEverything();
+    const { written } = await elsewhere(t);
+    writtenUnheard(t, () => off(t));
+    const add = await t.call('POST', '/api/sites/shop/marketing/verifications', { method: 'file', name: 'yandex_1.html', value: 'proof' });
+    expect([add.statusCode, add.json().error.message]).toEqual([409, 'Marketing is off.']);
+    await t.world.core.modules.settled('marketing', 5000);
+    expect(written()).toEqual([]);
+    await t.turn(true);
+    const { list } = (await t.call('GET', '/api/sites/shop/marketing/verifications')).json();
+    expect([written(), list.map((v: { name: string }) => v.name)]).toEqual([['yandex_1.html'], ['yandex_1.html']]);
+  });
+
+  it('are not put back any more once the site is stopped, but for its proofs', async () => {
+    const t = await withEverything();
+    const { fake, written } = await elsewhere(t);
+    await t.setUp('shop');
+    await t.call('POST', '/api/sites/shop/marketing/verifications', { method: 'file', name: 'yandex_1.html', value: 'proof' });
+    await t.turn(false);
+    const [before, warn] = [fake.count('fs_upload'), vi.spyOn(t.m.log, 'warn')];
+    silent(t, fake, 'fs_upload', async () => (await stop(t), fake.gatewayTimeouts.clear()));
+    await t.turn(true);
+    expect([fake.count('fs_upload') - before, written(), warn.mock.calls]).toEqual([2, ['yandex_1.html'], []]);
+  });
+
+  it('stay where they are when Marketing is on again before they are taken out', async () => {
+    const t = await withEverything();
+    const { fake, written, site } = await elsewhere(t);
+    await t.setUp('shop');
+    const files = [`${t.m.row(site.id)!.indexNowKey}.txt`];
+    expect(written()).toEqual(files);
+    const warn = vi.spyOn(t.m.log, 'warn');
+    silent(t, fake, 'fs_stat', () => t.call('PUT', '/api/modules/marketing', { enabled: true }));
+    await t.turn(false);
+    expect([t.m.isOn, fake.count('fs_stat'), written(), warn.mock.calls]).toEqual([true, 1, files, []]);
   });
 });

@@ -477,6 +477,8 @@ export class SearchConsoleService {
   private robots = new Map<string, { at: number; url: string | null }>();
   /** When each link's last fetch was tried, failed ones included, so one that keeps failing waits its turn too. */
   private tried = new Map<number, number>();
+  /** How often each site was unlinked, linked or not: a link that was on its way by then is not made. */
+  private unlinks = new Map<number, number>();
 
   constructor(
     private readonly db: Db,
@@ -952,6 +954,7 @@ export class SearchConsoleService {
    */
   async link(site: SiteRow, property: string, by: string | null): Promise<SiteSearchConsoleLinkDto> {
     const had = this.linkRow(site.id);
+    const unlinks = this.unlinks.get(site.id);
     if (had && this.covers(site, had.property)) throw conflict(`"${site.slug}" is already linked. Unlink it first.`);
     if (had && !this.covers(site, property)) throw conflict(`${property} is not a property of the site's address, ${this.siteHome(site)}.`);
     const hosts = hostsOf(site);
@@ -964,6 +967,7 @@ export class SearchConsoleService {
     if (found.permission === 'unverified') {
       throw conflict(`${property} is not verified in Search Console, so Google gives no numbers for it. Add the site to verify it.`);
     }
+    if (this.unlinks.get(site.id) !== unlinks) throw conflict(`"${site.slug}" was unlinked meanwhile.`);
     return this.linkTo(site, property, by);
   }
 
@@ -1006,6 +1010,7 @@ export class SearchConsoleService {
    * searches it follows stays: a site linked again fills them in from its new property.
    */
   unlink(siteId: number): boolean {
+    this.unlinks.set(siteId, (this.unlinks.get(siteId) ?? 0) + 1);
     const removed = this.db.transaction((tx) => {
       tx.delete(siteSearchDaily).where(eq(siteSearchDaily.siteId, siteId)).run();
       tx.delete(mktGoogleDaily).where(eq(mktGoogleDaily.siteId, siteId)).run();

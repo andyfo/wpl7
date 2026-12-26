@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { AI_PROVIDER_IDS, type AiPromptDto, type AiProviderId, type AiRunDto, type SiteAiDto } from '../../../../shared/marketing/types.js';
 import { loadSite, type CoreServices, type JobContext, type SiteRow } from '../../api.js';
 import { hostsOf, type SearchConsoleService } from '../google/searchConsole.js';
-import { checkpoint, marketingOf } from '../runtime.js';
+import { checkpoint, during, marketingOf } from '../runtime.js';
 import { mktAiPrompts, mktAiRuns, mktGoogleDaily } from '../schema.js';
 import type { MarketingService } from '../service.js';
 import { AiProviderError, ask, mentionOf, PRICE_HINT, PROVIDER_NAMES } from './index.js';
@@ -185,7 +185,8 @@ export async function marketingAiAnswers(ctx: JobContext<z.infer<typeof marketin
         };
         if (!key) return keyGone();
         try {
-          const answer = await ask(provider, key.fetch, key.key, p.prompt);
+          // Several requests where a service pauses its answer.
+          const answer = await during(() => wanted(p.id), () => ask(provider, key.fetch, key.key, p.prompt));
           if (!wanted(p.id)) return;
           const mention = mentionOf(answer, names);
           const own = answer.citations.filter((c) => mention.cited && names.domains.some((d) => sameSite(c.url, d))).map((c) => c.url);

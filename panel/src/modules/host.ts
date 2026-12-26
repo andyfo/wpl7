@@ -71,6 +71,7 @@ export interface ModuleContext {
 }
 
 const enabledKey = (id: string) => `module.${id}.enabled`;
+const onSinceKey = (id: string) => `module.${id}.onSince`;
 
 /** What a job of a module's says that the switch-off came before. */
 export const notRun = (def: Pick<PanelModule, 'name'>): string => `${def.name} was switched off, so this was not run.`;
@@ -120,6 +121,7 @@ export class ModuleHost {
     const was = this.enabled(id);
     this.settings.setRaw(enabledKey(id), on);
     if (was === on) return;
+    if (on) this.settings.setRaw(onSinceKey(id), Date.now());
     this.switches.set(id, this.switchCount(id) + 1);
     if (!on) this.endJobs(id);
     const runtime = this.runtimes.get(id);
@@ -136,6 +138,12 @@ export class ModuleHost {
   /** How often the module was switched while the panel runs: tells work that began before a switch from work begun since. */
   switchCount(id: string): number {
     return this.switches.get(id) ?? 0;
+  }
+
+  /** When the module was last switched on; 0 for one that never was off. It heard nothing of what happened before. */
+  onSince(id: string): number {
+    const at = this.settings.getRaw(onSinceKey(id));
+    return typeof at === 'number' ? at : 0;
   }
 
   /** Cancel the module's jobs that wait, and ask those that run to stop at their next step. */

@@ -53,8 +53,14 @@ While the module is off, both throw a `ModuleOffError`. A job that ends on one i
 failed. A module that catches errors itself asks `modules.enabled(id)` before it keeps anything: a
 refused request is no answer.
 
+A request to a connected site is the core's, so nothing refuses it. The module asks `modules.enabled(id)`
+before it, and passes a `canceled` function to `ConnectFiles` or `searchEnginesAllowed`. That one is asked
+before each request. `ConnectFiles` then ends with a `PullCanceledError`. A file it was writing may be on
+the site all the same.
+
 A module puts right what it keeps outside the panel when it is switched, in its `switched` hook.
-Marketing takes its files out of the sites, and puts them back.
+Marketing takes its files out of the sites, and puts them back. `modules.onSince(id)` is when the module
+was last switched on, as it heard nothing of what happened before. It is 0 for one that was never off.
 
 ## Events
 
@@ -80,8 +86,8 @@ site**: `true` when search engines may come, `false` when not. It is `null` when
 deleted with it, and its domains may be served elsewhere by now.
 
 `site.contentChanged` is sent only for the sites a module asks for, with the filter `site.noteChanges`.
-It carries only what changed while the site's WordPress let search engines in. Its `searchEngines`
-says whether WordPress lets them in now.
+It carries what changed since the time that filter names, while the site's WordPress let search engines
+in. Its `searchEngines` says whether WordPress lets them in now.
 
 A site hosted elsewhere sends only `site.domainsChanged`. `before` and `after` are then the same
 when only its folder changed, or `http` became `https`.
@@ -95,7 +101,7 @@ throws is skipped.
 
 | Filter | Value | Ends up in |
 |---|---|---|
-| `site.noteChanges` | `true` or `false`, which it starts as | Whether WordPress notes the site's changed pages, for `site.contentChanged` |
+| `site.noteChanges` | A time in ms, or `null`, which it starts as | WordPress notes the site's changed pages, for `site.contentChanged`. The earliest time counts. |
 | `site.robotsRules` | Lines | The robots.txt WordPress makes, after its own lines |
 | `site.headTags` | Meta tags, `{name, content}` | The head of every page |
 | `site.feedHubs` | WebSub hub addresses, https only | The RSS and Atom feeds, as `rel="hub"` links |
@@ -103,8 +109,9 @@ throws is skipped.
 Filters and `site.contentChanged` reach WordPress sites hosted here through a must-use plugin,
 `wp-content/mu-plugins/wpl7-hooks.php`. The panel writes it to a site only while a module needs it
 there, and removes it when none does. The **WordPress cron** task puts it right, every 5 minutes, and picks
-up the changed pages after each run. Robots lines, tag names and contents, and hub addresses are
-cleaned and escaped first.
+up the changed pages after each run. The plugin says how long ago each page changed, because it may go on
+noting for some minutes after no module needs it. Robots lines, tag names and contents, and hub addresses
+are cleaned and escaped first.
 
 ## What a module gives the panel
 

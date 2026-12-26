@@ -15,7 +15,7 @@ import { BING_SYNC_EVERY_MS, type BingLive } from './bing/view.js';
 import { fileElsewhere, ownHostNeeded, ownHostOf } from './google/searchConsole.js';
 import { MAX_URLS as INDEXNOW_MAX_URLS, submitIndexNow } from './indexnow.js';
 import { AI_TRAINING_LINES } from './robots.js';
-import { marketingOf, MODULE_ID, RunOverError, runIsOver } from './runtime.js';
+import { during, marketingOf, MODULE_ID, RunOverError, runIsOver } from './runtime.js';
 import { mktPages, mktQueue, mktSends, mktSentPages, mktSites, siteSearchConsole, siteSearchDaily } from './schema.js';
 import type { MarketingSettingsStore } from './settings.js';
 import { placeKey } from './siteFiles.js';
@@ -98,6 +98,11 @@ export class MarketingService {
    * whose pages were sent for it already.
    */
   readonly sitemapsDue = new Map<number, { from: number; until: number; done?: ReadonlySet<string> }>();
+  /**
+   * Sites of whose sitemaps not all answered yet since sending was turned on (`since`): `files` are those that
+   * did, in which what is new counts from then on (pages.ts).
+   */
+  readonly readSince = new Map<number, { since: number; files: ReadonlySet<string> }>();
   /** Sites whose top pages are to be fetched again soon: an update, going live or a domain change (watch.ts). */
   readonly watchDue = new Set<number>();
   /** What Bing said when a site's Bing view was last opened, and of which address (bing/view.ts). */
@@ -114,6 +119,11 @@ export class MarketingService {
    * switch-off takes its turn too, so a file whose write was under way is on the list by then.
    */
   readonly fileTurns = new Turns<number>();
+  /**
+   * The IndexNow keys of sites that have none yet, whose file was tried: the site may have it, though it never
+   * said so before nobody waited for that any more. The next try uses the same one, and it is taken out with the others.
+   */
+  readonly triedKeys = new Map<number, string>();
   private readonly looks = new Turns<string>();
 
   constructor(
@@ -175,10 +185,12 @@ export class MarketingService {
     this.backoff.clear();
     this.setupDue.clear();
     this.sitemapsDue.clear();
+    this.readSince.clear();
     this.watchDue.clear();
     this.bingLive.clear();
     this.bingKept.clear();
     this.inspectSpent.clear();
+    this.triedKeys.clear();
   }
 
   // ------------------------------------------------------------ rows
@@ -388,11 +400,13 @@ export class MarketingService {
    */
   async startSetups(only?: number): Promise<void> {
     for (const siteId of [...this.setupDue]) {
+      if (!this.isOn) return;
       if (only !== undefined && siteId !== only) continue;
       const waiting = this.setupReady(siteId);
       if (!waiting) continue;
-      const allowed = await this.letsEnginesIn(waiting);
-      // Asking took a moment: Stop, the switch, the setting or another job may have come first.
+      // Stop, or a setup a person asks for, ends the asking.
+      const allowed = await during(() => this.setupDue.has(siteId), () => this.letsEnginesIn(waiting));
+      // It took a moment: Stop, the switch, the setting or another job may have come first.
       const site = this.isOn ? this.setupReady(siteId) : null;
       if (!site || allowed === null) continue;
       if (!allowed) {
@@ -437,10 +451,12 @@ export class MarketingService {
 
   /**
    * Whether a site lets search engines in, as far as the panel can tell: WordPress has a setting for it, asked
-   * for here or through WPL7 Connect. Null when WordPress does not answer.
+   * for here or through WPL7 Connect. Null when WordPress does not answer, or what it is asked for ends
+   * meanwhile. A request of the core's, so it is asked here first whether it may go.
    */
   async letsEnginesIn(site: SiteRow): Promise<boolean | null> {
-    if (isExternal(site)) return this.core.connections.searchEnginesAllowed(site);
+    this.assertOn();
+    if (isExternal(site)) return this.core.connections.searchEnginesAllowed(site, { canceled: () => !this.isOn });
     if (site.app !== 'wordpress') return true;
     try {
       return await this.core.servers.handleFor(site.serverId).wp.searchEnginesAllowed(site.containerName);
@@ -452,6 +468,27 @@ export class MarketingService {
   /** How a site's changed pages are found: WordPress says (services/siteHooks.ts), or its sitemaps are read. */
   changesFrom(site: SiteRow): SiteMarketingDto['changesFrom'] {
     return !isExternal(site) && site.app === 'wordpress' ? 'wordpress' : 'sitemaps';
+  }
+
+  /**
+   * From when on the site's changed pages are sent; null while they are not. What changed before sending was
+   * turned on, for the site or with Marketing, stays unsaid: whoever turned it off meant that. Both ways of
+   * finding changes may come upon it later: WordPress notes on until its plugin is taken away, and a site's
+   * sitemaps are read hours apart.
+   */
+  sendsSince(siteId: number): number | null {
+    const row = this.row(siteId);
+    return row?.setUpAt && row.notify ? Math.max(row.sendsSince ?? 0, this.core.modules.onSince(MODULE_ID)) : null;
+  }
+
+  /**
+   * Have the site's WordPress note its changed pages from here on, rather than from its next cron run, up to 5
+   * minutes later. That run puts right what fails here, and what a server that does not answer now has missed.
+   */
+  async noteChanges(site: SiteRow): Promise<void> {
+    if (this.changesFrom(site) !== 'wordpress') return;
+    const server = this.core.servers.handleFor(site.serverId);
+    if (server.row.status !== 'unreachable') await this.core.siteHooks.ensure(server, site);
   }
 
   aiTrainingOf(row: MktSiteRow | undefined): AiTraining {
@@ -553,9 +590,9 @@ export class MarketingService {
     return this.cannotOpen(site) === null && !this.settingUp(siteId) ? { site, row } : null;
   }
 
-  /** The way a site's pages go as Settings are now (deliver). */
-  private way(siteId: number): string {
-    return this.settings.get().indexNow ? toIndexNow(siteId) : toBing(siteId, this.settings.key('bing'));
+  /** The way a site's pages go as Settings, and what was chosen for it, are now (deliver). */
+  private way(site: SiteRow): string {
+    return this.settings.get().indexNow ? toIndexNow(site.id) : toBing(site.id, this.uses('bing', site) ? this.settings.key('bing') : '');
   }
 
   /** Whether there is a service to send the site's pages to (deliver). */
@@ -577,12 +614,12 @@ export class MarketingService {
     for (const { siteId } of due) {
       // Switched off meanwhile: what waits goes when it is on again.
       if (!this.isOn) break;
-      const way = this.way(siteId);
-      const wait = this.backoff.get(way);
-      if (wait && wait.nextAt > now) continue;
       const waiting = this.sender(siteId);
       if (!waiting || !this.somewhere(waiting.site, waiting.row)) continue;
-      const allowed = await this.letsEnginesIn(waiting.site);
+      const way = this.way(waiting.site);
+      const wait = this.backoff.get(way);
+      if (wait && wait.nextAt > now) continue;
+      const allowed = await during(() => this.sender(siteId) !== null, () => this.letsEnginesIn(waiting.site));
       if (!this.isOn) break;
       if (allowed === false) {
         this.dropWaiting(siteId);
@@ -608,8 +645,8 @@ export class MarketingService {
       urls += d.sent;
       if (d.ok) {
         this.backoff.delete(way);
-      } else if (this.way(siteId) === way && this.sendingEnded(siteId, 'queue') === null) {
-        // Settings changed meanwhile, or a set-up that began, are no failure: the rest goes where they say next, or with it.
+      } else if (this.way(site) === way && this.sendingEnded(siteId, 'queue') === null) {
+        // Another way by now, or a set-up that began, is no failure: the rest goes that way next, or with it.
         failed++;
         this.backOff(way, wait, now);
       }
@@ -656,7 +693,7 @@ export class MarketingService {
       // Set up while IndexNow was off, or its key file could not be written then.
       try {
         key = await placeKey(this, site, () => {
-          if (this.sendingEnded(site.id, why) || !indexNow()) throw conflict('Sending was turned off.');
+          if (this.sendingEnded(site.id, why)) throw conflict('Sending was turned off.');
         });
       } catch (err) {
         noKey = `The IndexNow key file could not be written: ${err instanceof Error ? err.message : String(err)}`;
@@ -691,20 +728,22 @@ export class MarketingService {
         }
         return { done: [...others, ...sent], sent: sent.length, ok: why === null, ...(why ? { why } : {}) };
       };
-      /** What ended while Bing was asked: sending, or the use of this key. Null while neither did. */
+      /** Whether the pages still go to Bing, with this key. */
+      const stands = () => bingKey.stands() && this.uses('bing', site);
+      /** What ended while Bing was asked: sending, or the way there. Null while neither did. */
       const ended = (): Delivery | Promise<Delivery | null> | null => {
         const over = this.sendingEnded(site.id, why);
         if (over) return done(over);
-        if (bingKey.stands()) return null;
-        // With nothing sent yet, from the start again as Settings are now.
+        if (stands()) return null;
+        // With nothing sent yet, from the start again as the choices are now.
         if (sent.length === 0) return this.deliver(site, this.row(site.id) ?? row, all, why);
-        return done('the Bing key was changed or removed.');
+        return done(bingKey.stands() ? 'the site is not to be in Bing any more.' : 'the Bing key was changed or removed.');
       };
       try {
         // Bing refuses a whole batch bigger than what the site's quota has left: as many as it takes,
         // and the rest wait for the next day.
         const quota = await bing.getUrlSubmissionQuota(atBing.url);
-        if (!bingKey.stands()) return ended();
+        if (!stands()) return ended();
         const left = Math.min(quota.daily, quota.monthly);
         for (let at = 0; at < Math.min(urls.length, left); at += BING_BATCH) {
           const over = ended();
@@ -721,8 +760,8 @@ export class MarketingService {
         }
         return done(null);
       } catch (err) {
-        // Refused by a switch-off, or said of a key that is not used any more: not the site's to wait out.
-        if (!this.isOn || !bingKey.stands()) return ended();
+        // Refused by a switch-off, or said of a key or a site that is not to be used any more: nothing to wait out.
+        if (!this.isOn || !stands()) return ended();
         const message = err instanceof Error ? err.message : String(err);
         // Bing slows the whole account down, for an hour or more; a used-up quota lasts the day.
         if (err instanceof BingError && (err.reason === 'throttled' || err.reason === 'quota')) this.holdOff(way, BACKOFF_MS.at(-1)!);

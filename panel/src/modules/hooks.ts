@@ -30,9 +30,10 @@ export interface PanelEvents {
   'job.finished': { id: number; type: string; siteId: number | null; status: 'succeeded' | 'failed' | 'canceled' };
   /**
    * WordPress said pages changed: published, updated, unpublished or deleted (the hooks drop-in,
-   * services/siteHooks.ts). Only of the sites a module asks for with the filter `site.noteChanges`, and
-   * only what changed while its WordPress let search engines in; `searchEngines` says whether it does
-   * now. `overflow`: more changed than the drop-in keeps; treat every page as changed.
+   * services/siteHooks.ts). Only of the sites a module asks for with the filter `site.noteChanges`, only
+   * what changed since the time it names, and only while the site's WordPress let search engines in;
+   * `searchEngines` says whether it does now. `overflow`: more changed than the drop-in keeps; treat every
+   * page as changed.
    */
   'site.contentChanged': { siteId: number; slug: string; changed: string[]; removed: string[]; overflow: boolean; searchEngines: boolean };
 }
@@ -42,8 +43,11 @@ export interface PanelEvents {
  * changed or not; synchronous, so asking costs no waiting. A filter that throws is skipped.
  */
 export interface PanelFilters {
-  /** Whether the site's WordPress notes its pages that change, for `site.contentChanged`. No, unless a module says so. */
-  'site.noteChanges': { value: boolean; context: { siteId: number } };
+  /**
+   * From when on (ms) the site's changed pages are wanted: its WordPress notes them for `site.contentChanged`.
+   * Null while nobody wants them. Where several modules do, the earliest time counts.
+   */
+  'site.noteChanges': { value: number | null; context: { siteId: number } };
   /** Lines the site's robots.txt gets after its own (services/siteHooks.ts writes them). */
   'site.robotsRules': { value: string[]; context: { siteId: number } };
   /** Meta tags every page of the site gets in its head, such as a service's proof that the site is yours. */

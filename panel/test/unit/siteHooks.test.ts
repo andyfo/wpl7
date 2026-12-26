@@ -10,13 +10,17 @@ import type { SiteRow } from '../../src/db/schema.js';
 
 const silent = { info: () => undefined, warn: () => undefined, error: () => undefined, debug: () => undefined } as never;
 
+/** What the plugin prints: each page with how many seconds ago it changed. */
+const printed = (event: { changed?: unknown; removed?: unknown; overflow?: unknown; searchEngines?: unknown }) =>
+  `WPL7-EVENT content ${JSON.stringify({ changed: {}, removed: {}, overflow: null, searchEngines: true, ...event })}`;
+
 describe('the hooks plugin: what the cron run prints', () => {
   it('reads the changed and removed pages, and ignores everything else', () => {
     const out = [
       'Executed the cron event wp_version_check in 0.1s.',
-      'WPL7-EVENT content {"changed":["https://example.com/a/","javascript:alert(1)"],"removed":["https://example.com/b/"],"overflow":false,"searchEngines":true}',
-      'WPL7-EVENT content {"changed":["https://example.com/a/","https://example.com/c/"],"removed":[],"overflow":false,"searchEngines":true}',
-      'WPL7-EVENT content {"changed": [', // cut short
+      printed({ changed: { 'https://example.com/a/': 3, 'javascript:alert(1)': 3 }, removed: { 'https://example.com/b/': 0.25 } }),
+      printed({ changed: { 'https://example.com/a/': 0, 'https://example.com/c/': 0, 'https://example.com/d/': 'now', 'https://example.com/e/': null }, removed: [] }),
+      'WPL7-EVENT content {"changed": {', // cut short
       'Success: Executed a total of 1 cron event.',
     ].join('\n');
     expect(parseContentEvent(out)).toEqual({
@@ -28,7 +32,7 @@ describe('the hooks plugin: what the cron run prints', () => {
   });
 
   it('lets search engines in only when all it printed says so', () => {
-    const line = (searchEngines?: unknown) => `WPL7-EVENT content ${JSON.stringify({ changed: ['https://example.com/'], removed: [], overflow: false, searchEngines })}`;
+    const line = (searchEngines?: unknown) => printed({ changed: { 'https://example.com/': 1 }, searchEngines });
     expect(parseContentEvent(line(true))!.searchEngines).toBe(true);
     for (const out of [line(false), line(), line('1'), `${line(true)}\n${line(false)}`, `${line(false)}\n${line(true)}`]) {
       expect([out, parseContentEvent(out)!.searchEngines]).toEqual([out, false]);
@@ -37,27 +41,36 @@ describe('the hooks plugin: what the cron run prints', () => {
 
   it('says nothing when nothing changed', () => {
     expect(parseContentEvent('Success: Executed a total of 0 cron events.')).toBeNull();
-    expect(parseContentEvent('WPL7-EVENT content {"changed":[],"removed":[],"overflow":false}')).toBeNull();
+    expect(parseContentEvent(printed({}))).toBeNull();
+    expect(parseContentEvent(printed({ changed: null, removed: 'https://example.com/', overflow: false }))).toBeNull();
   });
 
   it('passes on "everything changed"', () => {
-    expect(parseContentEvent('WPL7-EVENT content {"changed":[],"removed":[],"overflow":true,"searchEngines":true}')).toEqual({
-      changed: [],
-      removed: [],
-      overflow: true,
-      searchEngines: true,
+    expect(parseContentEvent(printed({ overflow: 12.5 }))).toEqual({ changed: [], removed: [], overflow: true, searchEngines: true });
+  });
+
+  it('leaves out what changed before it was wanted', () => {
+    const minuteAgo = Date.now() - 60_000;
+    const out = printed({
+      changed: { 'https://example.com/before/': 61, 'https://example.com/after/': 59 },
+      removed: { 'https://example.com/gone-before/': 3600, 'https://example.com/gone-after/': 0 },
+      overflow: 61,
     });
+    expect(parseContentEvent(out, minuteAgo)).toEqual({ changed: ['https://example.com/after/'], removed: ['https://example.com/gone-after/'], overflow: false, searchEngines: true });
+    expect(parseContentEvent(printed({ changed: { 'https://example.com/before/': 61 }, overflow: 61 }), minuteAgo)).toBeNull();
+    // More than it keeps a list of, and the last of them since then: any page may have changed.
+    expect(parseContentEvent(printed({ overflow: 59 }), minuteAgo)).toMatchObject({ overflow: true });
   });
 });
 
 describe('the hooks plugin: when a site has it', () => {
   const site = { id: 7, slug: 'shop', app: 'wordpress', kind: 'hosted', containerName: 'wp-shop' } as SiteRow;
 
-  /** `noted`: the sites the module wants the changed pages of. */
-  function world(noted: number[] = [site.id]) {
+  /** `noted`: the sites the module wants the changed pages of, from the time `since`. */
+  function world(noted: number[] = [site.id], since = 1) {
     let on = true;
     const hooks = new Hooks(silent, (owner) => owner === 'core' || on);
-    hooks.addFilter('site.noteChanges', 'marketing', (yes, { siteId }) => yes || noted.includes(siteId));
+    hooks.addFilter('site.noteChanges', 'marketing', (before, { siteId }) => (noted.includes(siteId) ? since : before));
     const writes: { name: string; content: string | null }[] = [];
     const fail = { next: false };
     const server = {
@@ -106,6 +119,28 @@ describe('the hooks plugin: when a site has it', () => {
     expect(w.writes[1]).toEqual({ name: HOOKS_MU_PLUGIN_FILE, content: null });
     // Nothing the pages show changed: the page cache stays.
     expect(w.cleared).toEqual([]);
+  });
+
+  it('is there in the end when it is wanted again while the panel takes it away', async () => {
+    const w = world([]);
+    let inSite: string | null = 'as before';
+    let removal!: () => void;
+    const slow = new Promise<void>((resolve) => (removal = resolve));
+    w.server.siteFiles.putDropIn = async (_container, _name, content) => {
+      if (content === null) await slow;
+      inSite = content;
+      return content === null ? 'removed' : 'written';
+    };
+    const moment = () => new Promise((r) => setTimeout(r, 0));
+    const sweep = w.siteHooks.ensure(w.server as never, site);
+    await moment();
+    w.noted.push(site.id);
+    const turnedOn = w.siteHooks.ensure(w.server as never, site);
+    await moment();
+    removal();
+    expect([await sweep, await turnedOn]).toEqual(['removed', 'written']);
+    expect(inSite).toBe(w.siteHooks.desired(site));
+    expect(w.siteHooks.isCurrent(site)).toBe(true);
   });
 
   it("empties the site's page cache when what its pages show changes", async () => {
@@ -172,9 +207,27 @@ describe('the hooks plugin: when a site has it', () => {
     const w = world();
     const heard: unknown[] = [];
     w.hooks.on('site.contentChanged', 'marketing', (e) => void heard.push(e));
-    w.siteHooks.fromCron(site, 'WPL7-EVENT content {"changed":["https://example.com/"],"removed":[],"overflow":false,"searchEngines":true}');
+    w.siteHooks.fromCron(site, printed({ changed: { 'https://example.com/': 1 } }));
     await new Promise((r) => setTimeout(r, 0));
     expect(heard).toEqual([{ siteId: 7, slug: 'shop', changed: ['https://example.com/'], removed: [], overflow: false, searchEngines: true }]);
+  });
+
+  it('tells them nothing of what changed before a module wanted it, nor while none does', async () => {
+    const w = world([site.id], Date.now() - 60_000);
+    const heard: string[][] = [];
+    w.hooks.on('site.contentChanged', 'core', (e) => void heard.push(e.changed));
+    const run = async () => {
+      w.siteHooks.fromCron(site, printed({ changed: { 'https://example.com/before/': 61, 'https://example.com/after/': 59 } }));
+      await new Promise((r) => setTimeout(r, 0));
+      return heard.splice(0);
+    };
+    expect(await run()).toEqual([['https://example.com/after/']]);
+    // The plugin is still in the site: the run that takes it away comes later.
+    w.noted.length = 0;
+    expect(await run()).toEqual([]);
+    w.noted.push(site.id);
+    w.off();
+    expect(await run()).toEqual([]);
   });
 
   it('keeps a robots line on one line', () => {
@@ -285,6 +338,40 @@ for ($i = 1; $i <= ${MAX_NOTED + 1}; $i++) { $p = post($i, "p$i", 'publish'); do
 WP_CLI::run('after_invoke:cron event run');
 `);
     expect(parseContentEvent(out)).toEqual({ changed: [], removed: [], overflow: true, searchEngines: true });
+  });
+
+  it('says how long ago each page last changed, so what changed before the panel wanted it is left out', () => {
+    const out = run(String.raw`
+function publish($id, $name) { do_action('transition_post_status', 'publish', 'draft', post($id, $name, 'publish')); }
+function an_hour_passes() {
+  $pages = &$GLOBALS['opts']['wpl7_hooks_pages'];
+  foreach ($pages['urls'] as $url => $noted) $pages['urls'][$url][1] -= 3600;
+  if ($pages['overflow']) $pages['overflow'] -= 3600;
+}
+publish(1, 'before');
+publish(2, 'before-and-after');
+do_action('before_delete_post', 1);
+an_hour_passes();
+publish(2, 'before-and-after');
+publish(3, 'after');
+WP_CLI::run('after_invoke:cron event run');
+echo "--
+";
+for ($i = 0; $i <= ${MAX_NOTED}; $i++) publish(100 + $i, "p$i");
+an_hour_passes();
+WP_CLI::run('after_invoke:cron event run');
+echo "--
+";
+for ($i = 0; $i <= ${MAX_NOTED}; $i++) publish(100 + $i, "p$i");
+an_hour_passes();
+publish(3, 'after');
+WP_CLI::run('after_invoke:cron event run');
+`);
+    const [list, tooMany, oneMore] = out.split('--\n').map((o) => [parseContentEvent(o), parseContentEvent(o, Date.now() - 60_000)]);
+    const [after, before] = [['https://example.com/before-and-after/', 'https://example.com/after/'], ['https://example.com/before/']];
+    expect(list).toMatchObject([{ changed: after, removed: before }, { changed: after, removed: [] }]);
+    expect(tooMany).toMatchObject([{ overflow: true }, null]);
+    expect(oneMore).toMatchObject([{ overflow: true }, { overflow: true }]);
   });
 
   it.each([

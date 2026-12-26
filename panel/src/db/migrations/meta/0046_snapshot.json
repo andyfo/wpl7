@@ -8780,6 +8780,13 @@
           "autoincrement": false,
           "default": true
         },
+        "sends_since": {
+          "name": "sends_since",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "index_now_key": {
           "name": "index_now_key",
           "type": "text",
@@ -8826,6 +8833,13 @@
         "sitemap_error": {
           "name": "sitemap_error",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "pages_read_at": {
+          "name": "pages_read_at",
+          "type": "integer",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false

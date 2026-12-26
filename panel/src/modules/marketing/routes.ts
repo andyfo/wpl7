@@ -28,11 +28,16 @@ export function registerMarketingRoutes(app: FastifyInstance, core: CoreServices
   r.put('/api/sites/:slug/marketing', { schema: { params: slugParams, body: siteMarketingBody } }, async (req) => {
     const site = bySlug(req.params.slug);
     if (typeof req.body.onLive === 'boolean' && (isExternal(site) || site.app !== 'wordpress')) throw conflict('Only a WordPress site hosted here is set up when it goes live.');
-    m.update(site.id, req.body);
-    // Not sending any more: what waits is dropped, not sent later by surprise.
+    // Not sending any more: what waits is dropped, not sent later by surprise. Nor is what changes until it is on again.
+    const turnedOn = req.body.notify === true && m.row(site.id)?.notify === false;
+    m.update(site.id, { ...req.body, sendsSince: turnedOn ? Date.now() : undefined });
     if (req.body.notify === false) m.dropWaiting(site.id);
     // Its robots.txt lines and feed hub follow at the next cron run.
     if (req.body.aiTraining !== undefined || req.body.notify !== undefined) core.siteHooks.forget(site.id);
+    // Whoever turned it on may change a page right after.
+    if (turnedOn && m.sendsSince(site.id) !== null && m.cannotOpen(site) === null && !core.worker.activeSiteJob(site.id)) {
+      await m.noteChanges(site).catch(() => core.siteHooks.forget(site.id));
+    }
     audit(req, 'marketing', site.slug, 'change', req.body);
     return m.dto(site);
   });
@@ -64,7 +69,8 @@ export function registerMarketingRoutes(app: FastifyInstance, core: CoreServices
     m.setupDue.delete(site.id);
     const job = core.worker.activeSiteJob(site.id);
     if (job?.type === 'marketing.setup') core.worker.cancel(job.id);
-    m.update(site.id, { setUpAt: null, setUpBy: null, onLive: false });
+    // Set up once more some day, it sends its changes, whatever was chosen for it before.
+    m.update(site.id, { setUpAt: null, setUpBy: null, onLive: false, notify: true });
     m.dropWaiting(site.id);
     await endAlerts(m, site.id, SET_UP_ALERTS);
     // Its WordPress stops noting changed pages, and its feeds stop naming the hub.

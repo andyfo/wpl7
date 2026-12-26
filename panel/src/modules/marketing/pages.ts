@@ -228,6 +228,7 @@ async function readPages(m: MarketingService, site: SiteRow, opts: ReadOptions):
     }
   };
   const last = m.row(site.id);
+  const began = Date.now();
   const known = (JSON.parse(last?.sitemaps ?? '[]') as string[]).filter(allowed);
   const { starts, read, unanswered } = await siteSitemaps(m, { origin, home, hosts, isOwn, allowed, known });
   // Whether its WordPress lets search engines in. One that does not say is asked again before the pages go
@@ -258,20 +259,33 @@ async function readPages(m: MarketingService, site: SiteRow, opts: ReadOptions):
   const same = starts.length === known.length && starts.every((url) => known.includes(url));
   const complete = !read.truncated && read.errors.length === 0 && (unanswered.length === 0 || same);
   const removed = complete ? diff.removed : [];
+  // The first read of a sitemap since sending was turned on finds what changed before that too, which is not to
+  // be sent (MarketingService.sendsSince). Only a page's date tells the two apart: one without, or gone, is left.
+  const since = m.sendsSince(site.id) ?? 0;
+  const resumed = last?.pagesReadAt != null && last.pagesReadAt < since;
+  const before = resumed ? m.readSince.get(site.id) : undefined;
+  const readSince = new Set(before?.since === since ? before.files : []);
+  const listed = new Map(current.map((p) => [p.loc, p]));
+  const datedFrom = (at: number) => {
+    const from = new Date(at).toISOString();
+    return (url: string) => (listed.get(url)!.lastmod ?? '') >= from;
+  };
+  const datedSince = datedFrom(since);
+  const toSend = (urls: string[]) => (resumed ? urls.filter((url) => readSince.has(listed.get(url)!.sitemap) || datedSince(url)) : urls);
 
   // Queued before they are kept: should the panel stop in between, the next read finds them again.
   if (send === 'first' && (previous.size === 0 || last?.sitemapError)) {
     // Without those WordPress said were new, and which went out.
     const sent = new Set(db.select({ url: mktSentPages.url }).from(mktSentPages).where(eq(mktSentPages.siteId, site.id)).all().map((p) => p.url));
-    m.queue(site, diff.added.filter((url) => !sent.has(url)), 'changed');
+    m.queue(site, toSend(diff.added).filter((url) => !sent.has(url)), 'changed');
   } else if (send === 'changes' || send === 'overflow') {
-    const changed = new Set([...diff.added, ...diff.changed]);
+    const changed = new Set(toSend([...diff.added, ...diff.changed]));
     if (send === 'overflow') {
-      const lately = new Date(now - 2 * DAY).toISOString();
-      for (const p of current) if (!opts.done?.has(p.sitemap) && (p.lastmod === null || p.lastmod >= lately)) changed.add(p.loc);
+      const lately = datedFrom(Math.max(now - 2 * DAY, since));
+      for (const p of current) if (!opts.done?.has(p.sitemap) && (p.lastmod === null || lately(p.loc))) changed.add(p.loc);
     }
     m.queue(site, [...changed], 'changed');
-    m.queue(site, removed, 'removed');
+    if (!resumed) m.queue(site, removed, 'removed');
   }
   await savePages(m, site.id, current.filter((p) => !previous.has(p.loc) || previous.get(p.loc) !== p.lastmod), removed, now);
 
@@ -279,9 +293,18 @@ async function readPages(m: MarketingService, site: SiteRow, opts: ReadOptions):
   // Pages listed on other addresses are not the site's to send, but a check says so: a site moved
   // from another domain often still lists the old one.
   const offsite = offSiteUrls(read.urls.filter((u) => !isOwn(u.loc)), hosts, new URL(origin).protocol === 'https:' ? 'https' : 'http').otherHosts;
+  // One that gave nothing is still to be read for the first time since. One with a mistake in it has been.
+  const unread = resumed && read.files.some((f) => f.later && f.kind === 'unknown');
+  if (unread) {
+    for (const f of read.files) if (f.kind === 'urlset') readSince.add(f.url);
+    m.readSince.set(site.id, { since, files: readSince });
+  } else {
+    m.readSince.delete(site.id);
+  }
   m.update(site.id, {
     sitemaps: JSON.stringify(starts),
     sitemapsReadAt: now,
+    pagesReadAt: current.length > 0 && !unread ? began : undefined,
     sitemapError: error,
     sitemapOffsite: offsite.length > 0 ? JSON.stringify(offsite.slice(0, 10)) : null,
   });

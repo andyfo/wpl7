@@ -213,9 +213,9 @@ const sha256 = (buf: Buffer): string => crypto.createHash('sha256').update(buf).
  * A client for the site's connection: its refusals (disconnected) as they are, and a connection
  * whose key cannot sign anything as what to do about it, never as the crypto library's words.
  */
-export function clientFor(connections: ConnectionsService, site: SiteRow): ConnectClient {
+export function clientFor(connections: ConnectionsService, site: SiteRow, opts: { canceled?: () => boolean } = {}): ConnectClient {
   try {
-    return connections.clientForSite(site);
+    return connections.clientForSite(site, opts);
   } catch (err) {
     if (err instanceof AppError) throw err;
     throw conflict("The panel cannot sign requests to this site: its connection's key is unusable. Reconnect it from its Settings tab.");
@@ -252,6 +252,8 @@ export class ConnectFiles implements FilesBackend {
   constructor(
     private readonly connections: ConnectionsService,
     readonly site: SiteRow,
+    /** `canceled`: asked before each request, which are up to 8 for one that gets no answer. Then it ends with a PullCanceledError. */
+    private readonly opts: { canceled?: () => boolean } = {},
   ) {}
 
   private get connectionId(): number {
@@ -269,7 +271,7 @@ export class ConnectFiles implements FilesBackend {
   /** Work with a client of its own, whose lessons (transport, clock) go back with the connection. */
   private async withClient<T>(ctx: OpContext, work: (c: ConnectClient) => Promise<T>): Promise<T> {
     this.requireVersion();
-    const client = clientFor(this.connections, this.site);
+    const client = clientFor(this.connections, this.site, this.opts);
     try {
       const out = await work(client);
       this.connections.remember(this.site, client);

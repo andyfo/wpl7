@@ -1,6 +1,7 @@
 // @docs reference/modules
 import type { SiteRow } from '../db/schema.js';
 import { sha256Hex } from '../lib/crypto.js';
+import { Turns } from '../lib/turns.js';
 import type { Hooks } from '../modules/hooks.js';
 import type { PanelFiles } from './panelFiles.js';
 import type { ServerHandle } from '../servers/registry.js';
@@ -16,6 +17,9 @@ import type { Logger } from './index.js';
  * The pages come back with the panel's own `wp cron event run`, every 5 minutes (Schedulers.wpCronTick):
  * the plugin prints them after that command, so picking them up costs no call of its own. The
  * same tick puts the plugin right first, so new lines, tags or hubs reach the site within 5 minutes.
+ *
+ * It goes on noting until it is taken away, and what it noted stays in the site after that. So it notes
+ * when each page changed, and only what changed since a module wanted it is passed on.
  */
 
 export const HOOKS_MU_PLUGIN_FILE = 'wpl7-hooks.php';
@@ -119,7 +123,7 @@ ${atom.join('\n')}
   }
   if (opts.content) {
     parts.push(String.raw`
-/** Pages changed since the panel last asked: address => 'changed' | 'removed'. */
+/** Pages changed since the panel last asked: address => array('changed' | 'removed', when). */
 const WPL7_HOOKS_OPTION = 'wpl7_hooks_pages';
 const WPL7_HOOKS_MAX = ${MAX_NOTED};
 
@@ -144,15 +148,14 @@ function wpl7_hooks_note($url, $what) {
     }
     $pages = get_option(WPL7_HOOKS_OPTION);
     if (!is_array($pages) || !isset($pages['urls']) || !is_array($pages['urls'])) {
-        $pages = array('urls' => array(), 'overflow' => false);
+        $pages = array('urls' => array(), 'overflow' => 0);
     }
-    if (!empty($pages['overflow'])) {
-        return;
-    }
-    if (!isset($pages['urls'][$url]) && count($pages['urls']) >= WPL7_HOOKS_MAX) {
-        $pages = array('urls' => array(), 'overflow' => true);
+    $now = microtime(true);
+    if (!empty($pages['overflow']) || (!isset($pages['urls'][$url]) && count($pages['urls']) >= WPL7_HOOKS_MAX)) {
+        // More than the list takes: only when the last of them changed.
+        $pages = array('urls' => array(), 'overflow' => $now);
     } else {
-        $pages['urls'][$url] = $what;
+        $pages['urls'][$url] = array($what, $now);
     }
     update_option(WPL7_HOOKS_OPTION, $pages, false);
 }
@@ -197,19 +200,21 @@ if (defined('WP_CLI') && WP_CLI && class_exists('WP_CLI')) {
         $pages = get_option(WPL7_HOOKS_OPTION);
         if (is_array($pages) && (!empty($pages['urls']) || !empty($pages['overflow']))) {
             delete_option(WPL7_HOOKS_OPTION);
-            $changed = array();
-            $removed = array();
-            foreach ((array) $pages['urls'] as $url => $what) {
-                if ($what === 'removed') {
-                    $removed[] = $url;
-                } else {
-                    $changed[] = $url;
+            // How many seconds ago, not when: the panel may be on another server, with another clock.
+            $now = microtime(true);
+            $ago = function ($at) use ($now) {
+                return round(max(0, $now - (float) $at), 3);
+            };
+            $said = array('changed' => array(), 'removed' => array());
+            foreach ((array) $pages['urls'] as $url => $noted) {
+                if (is_array($noted) && count($noted) === 2) {
+                    $said[$noted[0] === 'removed' ? 'removed' : 'changed'][$url] = $ago($noted[1]);
                 }
             }
             WP_CLI::line('${EVENT_PREFIX}content ' . wp_json_encode(array(
-                'changed' => $changed,
-                'removed' => $removed,
-                'overflow' => !empty($pages['overflow']),
+                'changed' => (object) $said['changed'],
+                'removed' => (object) $said['removed'],
+                'overflow' => empty($pages['overflow']) ? null : $ago($pages['overflow']),
                 'searchEngines' => wpl7_hooks_search_engines(),
             )));
         }
@@ -230,8 +235,14 @@ export interface ContentEvent {
 
 const httpUrl = (u: unknown): u is string => typeof u === 'string' && /^https?:\/\//i.test(u) && u.length <= 2048;
 
-/** The pages a run of `wp cron event run` reported, or null when it reported none. */
-export function parseContentEvent(stdout: string): ContentEvent | null {
+/**
+ * The pages a run of `wp cron event run` just reported that changed at `since` (ms) or later, or null when it
+ * reported none. It says of each how many seconds ago it changed.
+ */
+export function parseContentEvent(stdout: string, since = 0): ContentEvent | null {
+  const now = Date.now();
+  const wanted = (ago: unknown) => typeof ago === 'number' && now - ago * 1000 >= since;
+  const urls = (pages: unknown): string[] => (pages && typeof pages === 'object' ? Object.entries(pages).flatMap(([url, ago]) => (httpUrl(url) && wanted(ago) ? [url] : [])) : []);
   const changed = new Set<string>();
   const removed = new Set<string>();
   let overflow = false;
@@ -240,9 +251,9 @@ export function parseContentEvent(stdout: string): ContentEvent | null {
     if (!line.startsWith(`${EVENT_PREFIX}content `)) continue;
     try {
       const raw = JSON.parse(line.slice(`${EVENT_PREFIX}content `.length)) as { [K in keyof ContentEvent]?: unknown };
-      if (Array.isArray(raw.changed)) for (const url of raw.changed.filter(httpUrl)) changed.add(url);
-      if (Array.isArray(raw.removed)) for (const url of raw.removed.filter(httpUrl)) removed.add(url);
-      if (raw.overflow === true) overflow = true;
+      for (const url of urls(raw.changed)) changed.add(url);
+      for (const url of urls(raw.removed)) removed.add(url);
+      if (wanted(raw.overflow)) overflow = true;
       if (raw.searchEngines !== true) searchEngines = false;
     } catch {
       /* a line cut short says nothing */
@@ -283,6 +294,8 @@ export class SiteHooks {
   private readonly served = new Map<number, string>();
   /** The last write that failed, by site: its hash and when. */
   private readonly failed = new Map<number, { hash: string; at: number }>();
+  /** One write at a time in each site. */
+  private readonly turns = new Turns<number>();
 
   constructor(private readonly s: SiteHooksDeps) {
     // A job on a site may have put other files in place (a restore, a move, an import): look again.
@@ -300,7 +313,7 @@ export class SiteHooks {
   private parts(site: Pick<SiteRow, 'id' | 'app' | 'kind'>): HooksParts | null {
     if (site.kind === 'external' || site.app !== 'wordpress') return null;
     const ctx = { siteId: site.id };
-    const content = this.s.hooks.apply('site.noteChanges', false, ctx);
+    const content = this.s.hooks.apply('site.noteChanges', null, ctx) !== null;
     const robots = this.s.hooks.apply('site.robotsRules', [], ctx).map(robotsLine).filter((l): l is string => !!l);
     const head = this.s.hooks.apply('site.headTags', [], ctx).map(headTag).filter((t): t is { name: string; content: string } => t !== null);
     const hubs = this.s.hooks.apply('site.feedHubs', [], ctx).map(hubUrl).filter((h): h is string => h !== null);
@@ -335,7 +348,11 @@ export class SiteHooks {
    * A write that fails throws once; the same write is then tried again hourly, quietly. When what
    * the pages show changes, the site's page cache is emptied, or it would serve the old pages for hours.
    */
-  async ensure(server: Pick<ServerHandle, 'siteFiles'>, site: SiteRow, opts: { force?: boolean } = {}): Promise<HooksOutcome> {
+  ensure(server: Pick<ServerHandle, 'siteFiles'>, site: SiteRow, opts: { force?: boolean } = {}): Promise<HooksOutcome> {
+    return this.turns.take(site.id, () => this.putRight(server, site, opts));
+  }
+
+  private async putRight(server: Pick<ServerHandle, 'siteFiles'>, site: SiteRow, opts: { force?: boolean }): Promise<HooksOutcome> {
     const parts = this.parts(site);
     const content = parts ? renderHooksDropIn(parts) : null;
     const hash = content === null ? '' : sha256Hex(content);
@@ -360,9 +377,13 @@ export class SiteHooks {
     return done;
   }
 
-  /** What a site's `wp cron event run` printed: its changed pages, told to whoever listens. */
+  /**
+   * What a site's `wp cron event run` printed: its changed pages, told to whoever listens. The plugin may have
+   * been there before anybody wanted them, or long since nobody did: only those since then are.
+   */
   fromCron(site: Pick<SiteRow, 'id' | 'slug'>, stdout: string): void {
-    const event = parseContentEvent(stdout);
+    const since = this.s.hooks.apply('site.noteChanges', null, { siteId: site.id });
+    const event = since === null ? null : parseContentEvent(stdout, since);
     if (event) this.s.hooks.emit('site.contentChanged', { siteId: site.id, slug: site.slug, ...event });
   }
 }

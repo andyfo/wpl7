@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { ConnectClient, connectCanonical, connectGlobalFlags, connectKeyPair, connectSignature } from '../../src/services/connectClient.js';
-import { PluginSourceError, type PullResponse, type PullTransport } from '../../src/services/pluginClient.js';
+import { PluginSourceError, PullCanceledError, type PullResponse, type PullTransport } from '../../src/services/pluginClient.js';
 import { FakeConnectedSite } from '../connectFake.js';
 import { fakeTable } from '../importFake.js';
 
@@ -25,7 +25,7 @@ const plugin = (status: number, body: unknown, headers: Record<string, string> =
 
 const PING = { protocol: 1, plugin: '0.4.0', time: Math.floor(Date.now() / 1000), limits: { max_ms: 10000, max_bytes: 65536, max_row_bytes: 1e6 }, encodings: ['raw', 'base64', 'gzip'] };
 
-function clientOf(transport: PullTransport) {
+function clientOf(transport: PullTransport, canceled?: () => boolean) {
   return new ConnectClient({
     connectionId: 7,
     privateKey: vectors.keyPair.privateKeyPem,
@@ -35,6 +35,7 @@ function clientOf(transport: PullTransport) {
     transport,
     lookup,
     sleep: async () => undefined,
+    canceled,
   });
 }
 
@@ -99,6 +100,21 @@ describe('the Connect client', () => {
     await client.sql('wp_posts', '', 65536);
     expect(client.state.budgetMs).toBe(5000);
     expect(bodies.map((b) => b.budget_ms)).toEqual([undefined, undefined, 5000]);
+  });
+
+  it.each([
+    ['before the first', 0, plugin(200, PING)],
+    ['before the other way in', 1, { status: 403, headers: { 'content-type': 'text/html' }, body: Buffer.from('<h1>Forbidden</h1>') }],
+    ['before it tries again', 1, { status: 504, headers: {}, body: Buffer.alloc(0) }],
+    ["before it signs with the site's clock", 1, plugin(401, { error: { code: 'stale', time: 1 } })],
+  ])('makes no more requests once it is canceled: %s', async (_, after, answer) => {
+    let sent = 0;
+    const client = clientOf(
+      async () => (sent++, answer),
+      () => sent >= after,
+    );
+    await expect(client.ping()).rejects.toThrow(PullCanceledError);
+    expect(sent).toBe(after);
   });
 
   it('turns a command nobody registered into its own error, and polls an update that runs on', async () => {

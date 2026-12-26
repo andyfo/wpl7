@@ -148,7 +148,10 @@ export function marketingTasks(d: TaskDeps): ModuleTask[] {
           const site = openable(row.siteId);
           if (!site) continue;
           const overflow = m.sitemapsDue.get(site.id);
-          const due = (overflow && overflow.from <= now) || how === 'manual' || !row.sitemapsReadAt || row.sitemapsReadAt < now - SITEMAPS_EVERY_MS[m.changesFrom(site)];
+          // One whose changes are sent again does not wait: what changes from here on is told from this read.
+          const from = m.changesFrom(site);
+          const since = Math.max(now - SITEMAPS_EVERY_MS[from], from === 'sitemaps' ? (m.sendsSince(site.id) ?? 0) : 0);
+          const due = (overflow && overflow.from <= now) || how === 'manual' || !row.sitemapsReadAt || row.sitemapsReadAt < since;
           if (!due) continue;
           // It is waited for no more once the site is stopped, or sending is turned off.
           const send = () => (overflow && m.sitemapsDue.get(site.id) === overflow ? 'overflow' : sendsOf(m, site));
@@ -246,7 +249,7 @@ export function marketingTasks(d: TaskDeps): ModuleTask[] {
             fetched++;
           } catch (err) {
             if (!m.isOn) break;
-            if (!isSetUp(site.id)) continue;
+            if (!isSetUp(site.id) || !m.uses('bing', site)) continue;
             // Its key is another by now, or gone: no failure of the site's either. The next tick asks with the new one.
             if (!key.stands()) {
               bingTried.delete(row.siteId);
