@@ -527,15 +527,15 @@ export class FakeDocker implements DockerPort {
       return { stdout: '', stderr: '', exitCode: 0 };
     }
     if (isAdministratorList(cmd)) return { stdout: JSON.stringify(this.administrators), stderr: '', exitCode: 0 };
-    if (isActiveWooCommerce(cmd) || isCustomerAddressOption(cmd)) {
-      if (this.wooCheckFails) throw new Error('wp-cli could not load the site');
-      if (this.wooCustomerAddress === null) return { stdout: '', stderr: '', exitCode: 1 };
-      return { stdout: isCustomerAddressOption(cmd) ? `${this.wooCustomerAddress}\n` : '', stderr: '', exitCode: 0 };
-    }
     if (isSearchEngineOption(cmd)) {
       if (cmd[2] === 'update') this.blogPublic.set(name, cmd[4]!);
       const value = this.blogPublic.has(name) ? this.blogPublic.get(name)! : '1';
       if (cmd[2] === 'get') return value === null ? { stdout: '', stderr: 'Error: Error establishing a database connection.', exitCode: 1 } : { stdout: `${value}\n`, stderr: '', exitCode: 0 };
+    }
+    if (isActiveWooCommerce(cmd) || isCustomerAddressOption(cmd)) {
+      if (this.wooCheckFails) throw new Error('wp-cli could not load the site');
+      if (this.wooCustomerAddress === null) return { stdout: '', stderr: '', exitCode: 1 };
+      return { stdout: isCustomerAddressOption(cmd) ? `${this.wooCustomerAddress}\n` : '', stderr: '', exitCode: 0 };
     }
     return this.answer(opts);
   }
