@@ -10,9 +10,11 @@ sources:
   - panel/src/services/domainGuard.ts
   - panel/web/src/pages/SiteDetail.tsx
   - panel/shared/schemas.ts
+  - panel/src/modules/marketing/index.ts
 ---
 
 import Screenshot from '~/components/Screenshot.astro';
+import Since from '~/components/Since.astro';
 
 Every new site answers on its [dev domain](/docs/reference/glossary/#dev-domain), such as
 `northwind-bakery.dev.example.com`. Going live adds the customer's domains and makes the
@@ -34,9 +36,11 @@ first one the site's address. Visitors keep reaching the site the whole time.
 3. Leave **Keep the dev hostname as a 301 redirect** on, so old links still arrive.
 4. Leave **Allow search engines** on, unless the site should stay out of search results for now.
    It unticks **Discourage search engines from indexing this site** in WordPress.
-5. Optional: switch on **Point them at this server through Cloudflare**. It appears when the
+5. Leave **Set up Marketing** on to [tell search engines](#tell-search-engines) about the site, or
+   turn it off. It appears while Marketing is on.
+6. Optional: switch on **Point them at this server through Cloudflare**. It appears when the
    panel has a Cloudflare token.
-6. Choose **Go live**. The dialog closes, and the
+7. Choose **Go live**. The dialog closes, and the
    [job console](/docs/automations/jobs/#watch-the-jobs-you-start) follows the job.
 
 ## Change the domains later
@@ -65,6 +69,20 @@ A [PHP site](/docs/sites/php/) gets no URL rewrite and no change for search engi
 **Go live** dialog has no **Allow search engines**. If the site's own config names its address,
 change it there too.
 
+## Tell search engines
+
+<Since v="0.7.0" /> With **Set up Marketing** on in the **Go live** dialog, a WordPress site is set up
+for search engines once its job ends. The dialog names your accounts it goes into. With **Allow search
+engines** off, it is not set up. A PHP site or a container app waits until you choose **Set up** on its
+**Marketing** tab. See
+[which sites are set up on their own](/docs/marketing/site/#which-sites-are-set-up-on-their-own).
+
+A set-up site whose first domain changes is set up again after the change, so search engines, Bing and
+Google learn its new address.
+
+When the first domain changes, keep the old one in the list. It then redirects to the new address,
+and old links and search results still arrive.
+
 ## Limits
 
 - At most ten domains per site, and a domain belongs to one site.
@@ -72,7 +90,7 @@ change it there too.
   certificate until its record is fixed.
 - The Cloudflare option only reaches zones in the account the token belongs to. Other domains
   need their records created by hand.
-- Changing the domains later leaves search engines as they are. Only going live allows them, and
+- Changing the domains later does not allow search engines in WordPress. Only going live does, and
   only with **Allow search engines** on. Otherwise untick **Discourage search engines from
   indexing this site** in WordPress under **Settings → Reading**.
 - A domain a [container app](/docs/sites/container/) takes a path of cannot be taken off its site,

@@ -78,6 +78,8 @@ export class FakeConnectedSite extends FakeSourceSite {
   offer: { version: string; package: string; expires: number } | null = null;
   /** PHP_VERSION on the site, as its report and every ping say it. */
   php = '8.3.35';
+  /** 1 while WordPress lets search engines in, else 0. Null: a WPL7 Connect before 1.1.1, whose ping does not say. */
+  blogPublic: 0 | 1 | null = 1;
   /** Permission bits by path; 644 for a file and 755 for a folder otherwise. */
   modes = new Map<string, string>();
   /** The largest request body the site's front proxy lets through: a larger one is its 413, without the protocol header. */
@@ -182,7 +184,7 @@ export class FakeConnectedSite extends FakeSourceSite {
       wp: this.core.version,
       php: this.php,
       locale: 'en_US',
-      blog_public: 1,
+      blog_public: this.blogPublic ?? 1,
       admin_email: 'admin@shop.example.org',
       title: 'Example Shop',
       https: this.currentHome.startsWith('https://'),
@@ -273,6 +275,7 @@ export class FakeConnectedSite extends FakeSourceSite {
           loader: this.extra.loader ?? true,
           fs_method: this.extra.fs_method ?? 'direct',
           file_mods: this.extra.file_mods ?? true,
+          ...(this.blogPublic === null ? {} : { blog_public: this.blogPublic }),
           offer_seen: this.offer?.version ?? null,
         });
       }

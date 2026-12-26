@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { containerName, dbIdentifier, isValidSlug, safeJoin, slugify } from '../../src/lib/slug.js';
 import { domainSchema } from '../../shared/schemas.js';
@@ -24,6 +27,19 @@ describe('slug validation', () => {
     expect(isValidSlug('import')).toBe(false);
     expect(isValidSlug('imports')).toBe(false);
     expect(slugify('import')).toBe('import-site');
+  });
+
+  it('holds back the names of the pages under /sites, and only those: a module takes none', () => {
+    // A site named like one of them could not be opened in the browser: the page comes first.
+    const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../web/src');
+    const modules = fs.readdirSync(path.join(web, 'modules'), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => `modules/${e.name}/ui.tsx`);
+    const under = (file: string) => [...fs.readFileSync(path.join(web, file), 'utf8').matchAll(/path: '\/?sites\/([a-z0-9-]+)/g)].map((m) => m[1]!);
+    expect(under('main.tsx')).toContain('security');
+    expect(under('main.tsx').filter(isValidSlug)).toEqual([]);
+    expect(modules).toContain('modules/marketing/ui.tsx');
+    expect(modules.flatMap(under)).toEqual([]);
+    expect(isValidSlug('marketing')).toBe(true);
+    expect(slugify('Marketing')).toBe('marketing');
   });
 
   it('slugifies titles and domains', () => {

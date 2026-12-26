@@ -30,6 +30,7 @@ import type { AttackDetector } from './attackDetector.js';
 import type { IntegrityManifests } from './integrityManifests.js';
 import type { MalwareScanService } from './malwareScan.js';
 import type { PanelFiles } from './panelFiles.js';
+import type { SiteHooks } from './siteHooks.js';
 import type { PluginZipChecks } from './pluginZipChecks.js';
 import type { QuarantineService } from './quarantine.js';
 import type { ImportService } from './imports.js';
@@ -43,7 +44,8 @@ import type { SiteCronService } from './siteCron.js';
 import type { AppRoutesService } from './appRoutes.js';
 import type { AppsService } from './apps.js';
 import type { PhpUpdatesService } from './phpUpdates.js';
-import type { SearchConsoleService } from './searchConsole.js';
+import type { Hooks } from '../modules/hooks.js';
+import type { ModuleHost } from '../modules/host.js';
 
 export interface Logger {
   info(msg: string): void;
@@ -120,6 +122,8 @@ export interface CoreServices {
   pluginZipChecks: PluginZipChecks;
   /** What the panel wrote into each site's files: a scan holds them to it. */
   panelFiles: PanelFiles;
+  /** The panel's hooks plugin inside WordPress sites: changed pages and robots.txt lines (services/siteHooks.ts). */
+  siteHooks: SiteHooks;
   /** Files moved out of sites, kept beside them until restored or deleted. */
   quarantine: QuarantineService;
   /** Imports of existing WordPress sites through the migration plugin. */
@@ -141,7 +145,9 @@ export interface CoreServices {
   apps: AppsService;
   /** PHP's releases, from php.net, and each server's site images kept on the newest. */
   phpUpdates: PhpUpdatesService;
-  /** Google Search Console: the account in Settings, each site's link to a property, and its numbers. */
-  searchConsole: SearchConsoleService;
+  /** The core's events and filters, which modules listen to and add to (src/modules/hooks.ts). */
+  hooks: Hooks;
+  /** The modules this panel has - Marketing - and which are on (src/modules/host.ts). */
+  modules: ModuleHost;
   log: Logger;
 }

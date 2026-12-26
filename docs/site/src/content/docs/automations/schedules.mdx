@@ -10,6 +10,7 @@ sources:
   - panel/src/jobs/schedulers.ts
   - panel/src/services/schedules.ts
   - panel/src/routes/schedules.ts
+  - panel/src/modules/marketing/tasks.ts
 ---
 
 import Screenshot from '~/components/Screenshot.astro';
@@ -38,6 +39,7 @@ server's clock, which the page names at the top.
 | Container limits follow-up | Every minute, after the limits changed | **Settings → Sites**, or a site's **Settings** tab | Sites that were busy at the change keep their old limits |
 | PHP releases | <Since v="0.4.1" /> Every 15 minutes | Fixed | Sites keep the PHP they have, and PHP security releases are not emailed. See [PHP updates](/docs/sites/php-updates/) |
 | Nightly housekeeping | 04:00 | Fixed | Old backups, statistics, logs, finished jobs and Docker images are no longer removed |
+| Ask AI services | <Since v="0.7.0" /> Weekly, for each site with questions | **Settings → Marketing** | No questions are put to AI services. **Ask now** on a site still works. See [AI answers](/docs/marketing/ai/) |
 
 | Background task | Runs | While it is paused |
 |---|---|---|
@@ -50,6 +52,13 @@ server's clock, which the page names at the top.
 | Database sizes | Every hour, and after a database is added, deleted or replaced | The sizes on **Databases** and each site's **Database** tab stop updating |
 | Visitor statistics | Every minute | Statistics stop updating, and visits meanwhile may not be counted |
 | Search Console | <Since v="0.7.0" /> Each linked site every 6 hours, checked every 10 minutes | Linked sites' [search numbers](/docs/integrations/search-console/) stop updating |
+| Tell search engines | <Since v="0.7.0" /> Every minute | Changed pages wait, and go out once it runs again. See [Marketing](/docs/marketing/overview/) |
+| Read sitemaps | <Since v="0.7.0" /> Each set-up site every 6 hours, WordPress sites daily | Changes found only in sitemaps are not sent |
+| Check sites for search engines | <Since v="0.7.0" /> Each set-up site every 12 hours | Checks and their alerts stop. The monthly report is not sent |
+| Bing Webmaster Tools | <Since v="0.7.0" /> Each set-up site every 6 hours, links weekly | Sites' [Bing numbers](/docs/marketing/bing/) stop updating |
+| Pages in Google | <Since v="0.7.0" /> Every 10 minutes, up to the daily limit per site | No page is checked in Google's index. See [Google](/docs/marketing/google/) |
+| Speed from Chrome | <Since v="0.7.0" /> Each set-up site daily | Sites' [speed](/docs/marketing/speed/) and the ranking update marks stop updating |
+| Watch top pages | <Since v="0.7.0" /> Each set-up site daily, and minutes after an update | Top pages are not checked, so one that breaks goes unnoticed |
 | Update check | Every hour | New releases go unnoticed. **Check now** still works |
 | Recipe catalog | Every hour | New and changed recipes stop arriving. **Fetch now** still works |
 

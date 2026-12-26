@@ -20,7 +20,20 @@ sources:
   - panel/src/services/freshDns.ts
   - panel/src/services/housekeeping.ts
   - panel/src/services/connections.ts
-  - panel/src/services/searchConsole.ts
+  - panel/src/modules/marketing/google/searchConsole.ts
+  - panel/src/modules/marketing/google/inspect.ts
+  - panel/src/modules/marketing/google/crux.ts
+  - panel/src/modules/marketing/google/pagespeed.ts
+  - panel/src/modules/marketing/google/webRisk.ts
+  - panel/src/modules/marketing/google/statusFeed.ts
+  - panel/src/modules/marketing/indexnow.ts
+  - panel/src/modules/marketing/websub.ts
+  - panel/src/modules/marketing/bing/client.ts
+  - "panel/src/modules/marketing/ai/*.ts"
+  - panel/src/modules/marketing/sitemaps.ts
+  - panel/src/modules/marketing/checks.ts
+  - panel/src/modules/marketing/watch.ts
+  - panel/src/modules/marketing/report.ts
   - panel/src/lib/crawlerVerify.ts
   - panel/src/config.ts
   - deploy/docker-compose.yml
@@ -60,14 +73,38 @@ server's address.
 | Your DNS resolver | Mail checks, going live, moving a site | The names and addresses being checked | Only when you use them |
 | The nameservers of each domain a mail check looks up | Mail checks: the Setup guide, DKIM & DMARC, and the Mail page's reverse DNS | The names being checked | Only when you use them |
 | The old site of an import | While an import pulls it, and once to tell its plugin to stop when you disconnect or delete the import | Signed requests for the list of its files, their contents and its tables' rows | **Disconnect** on the site page, or **Delete import** |
-| Google: sign-in, Search Console and Site Verification | <Since v="0.7.0" /> With a Google account connected: every 6 hours for each linked site, when a site's **Search Console** tab opens, and when you link or add a site or submit a sitemap | The client ID and secret, and the account's tokens. Each linked property, with dates, and the site's own addresses when the property covers other sites too. For **Add to Search Console**, the domain or address to verify. | **Disconnect** in **Settings → Search Console**. Pausing **Search Console** stops only the fetches every 6 hours. |
-| A [site hosted elsewhere](/docs/sites/external/) | Its address every minute, its plugin every hour, and for every scan, update, backup, command and login | A request for its home page. Signed requests to WPL7 Connect, with what each one asks for: updates, files and rows for a backup, a command's arguments. | **Disconnect** on the site's **Settings** tab |
+| Google: sign-in, Search Console and Site Verification | <Since v="0.7.0" /> With a Google account connected: every 6 hours for each linked site, when a site's **Marketing → Google** view opens, when you link or add a site or submit a sitemap, and at the setup of a site you ticked Google for | The client ID and secret, and the account's tokens. Each linked property, with dates, and the site's own addresses when the property covers other sites too. For **Add to Search Console**, the domain or address to verify. | **Disconnect** in **Settings → Marketing**. Pausing **Search Console** stops only the fetches every 6 hours. |
+| A [site hosted elsewhere](/docs/sites/external/) | Its address every minute, its plugin every hour, and for every scan, update, backup, command and login. <Since v="0.7.0" /> While Marketing sends its changed pages: every 6 hours, on **Check now** and before each send | A request for its home page. Signed requests to WPL7 Connect, with what each one asks for: updates, files and rows for a backup, a command's arguments, whether search engines are allowed. | **Disconnect** on the site's **Settings** tab |
 
 **Send feedback** on the About page sends nothing from the panel. A bug report or a feature request
 opens on GitHub in your browser, under your own account. A question or an idea opens the
 community's forum, `wpl7.com/community`, in a new tab with your text filled in. Your browser sends
 what you typed there, with the build and machine details while **Include what this install is** is
 on. Nothing is public until you post it.
+
+## Marketing
+
+<Since v="0.7.0" /> [Marketing](/docs/marketing/overview/) sends nothing about a site until the
+site is set up, or you use one of its views. A WordPress site hosted here that allows search engines
+is [set up on its own](/docs/marketing/site/#which-sites-are-set-up-on-their-own) when it goes live,
+unless you say no.
+Turning off **Use Marketing** in **Settings → Marketing** stops every request in this table.
+
+| Request | When | What it sends | Switch |
+|---|---|---|---|
+| IndexNow, `api.indexnow.org` | Every minute while a set-up site has changed pages, at setup, and on **Send home page now** | The changed pages' addresses, the site's host, its IndexNow key and the key file's address. IndexNow passes them on to Bing, Yandex, Seznam, Naver, Yep, the Internet Archive and Amazon. | **Send changed pages to IndexNow** in **Settings → Marketing**, or **Send changed pages** on a site |
+| Google's feed hub, `pubsubhubbub.appspot.com` | At setup, and with each send to IndexNow, for a WordPress site | The address of the site's feed | **Tell the feed hub when a WordPress feed changes** |
+| Bing Webmaster Tools, `ssl.bing.com` | With the Bing key, for each site you ticked Bing for: at setup, every 6 hours, and weekly for its links. Once a site is in Bing, also when you save a key | The key, the site's address and its sitemaps. With IndexNow off, the changed pages' addresses. When you save a key, only the key. | Remove the **Bing Webmaster Tools** key |
+| Google Search Console's URL Inspection | With a Google account, for each set-up site linked to Search Console, spread over the day | The address of each page asked about, up to **Pages checked in Google a day** for each site | **Pages checked in Google a day** at 0 |
+| Google's Chrome UX Report, `chromeuxreport.googleapis.com` | With the Google API key: daily for each set-up site, and on **Fetch now** | The key and the site's address | Remove the **Google API key** |
+| Google's PageSpeed Insights, `pagespeedonline.googleapis.com` | With the Google API key, on **Test now** | The key and the home page's address | Only when you use it |
+| Google's Web Risk, `webrisk.googleapis.com` | With the Google API key, with each set-up site's checks: at setup, every 12 hours, and on **Check now** | The key and the home page's address | Remove the **Google API key** |
+| Google Search's status dashboard, `status.search.google.com` | Daily, for the ranking updates marked on the charts | Nothing but the request | Pause **Speed from Chrome** on **Automations → Schedules** |
+| OpenAI, Anthropic and Perplexity | With that service's key: weekly for each site with questions, and on **Ask now** | The site's questions, each with web search on | Remove the key, or the site's questions |
+| The site's own address | At setup, with its checks, when its sitemaps are read, and when its top pages are opened | Requests for its robots.txt, sitemaps, home page, key file and top pages, and for the share images those pages name, which may be on another host | **Stop** on the site's **Marketing** tab ends all but **Check now** |
+
+Each API key goes in a request header, except Bing's, which goes in the address as Bing's API asks.
+No answer of the panel's contains one.
 
 ## Mail the panel sends
 
@@ -79,6 +116,8 @@ The panel hands its own mail to your [relay](/docs/reference/glossary/#relay), l
   site down or back up, a new vulnerability, a failed backup, and a site hosted elsewhere whose
   plugin stops answering or whose certificate expires soon. Leave the address empty to only log
   them.
+- <Since v="0.7.0" /> With **Email alerts** on in **Settings → Marketing**, also Marketing's
+  alerts, and with **Monthly report** on, its monthly report.
 - Account mail goes to an account's recovery address, or to a new one being confirmed, and only
   when someone asks: a password reset link, a confirmation link, and the notice that a password
   changed.
@@ -88,8 +127,8 @@ The panel hands its own mail to your [relay](/docs/reference/glossary/#relay), l
 The panel connects to every server you add over SSH. It asks every running site for its home page
 for the uptime check, and a new domain for its home page when the site goes live. A site linked to
 [Search Console](/docs/integrations/search-console/) is asked for its `robots.txt`, to fill in its
-sitemap. The panel asks for it only at a public address, never on its own network. Offsite copies go
-to the destinations you add.
+sitemap. Marketing asks set-up sites for more, as its table above lists. The panel asks for these
+only at a public address, never on its own network. Offsite copies go to the destinations you add.
 
 ## Installing and updating
 

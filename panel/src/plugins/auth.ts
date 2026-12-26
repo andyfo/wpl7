@@ -74,10 +74,6 @@ const PUBLIC_ROUTES = new Set([
   // An upload link's file, sent by an AI app's shell: the link's token, in X-WPL7-Upload-Token,
   // is checked by the route itself (routes/files.ts), and opens one declared file.
   '/api/file-uploads',
-  // Google's redirect back from a sign-in, which the SameSite=Strict session cookie does not come
-  // along on: the one-time state a signed-in Connect made is checked by the route itself
-  // (routes/searchConsole.ts).
-  '/api/search-console/callback',
 ]);
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
@@ -97,7 +93,14 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
  * fall through to the 404 handler, which serves no data. The level an endpoint needs comes
  * from the API catalog (shared/apiDocs.ts); one the catalog does not know needs Full.
  */
-export function registerAuth(app: FastifyInstance, apiKeys: ApiKeysService, users: UsersService): void {
+export function registerAuth(
+  app: FastifyInstance,
+  apiKeys: ApiKeysService,
+  users: UsersService,
+  /** A module's routes that check their own token (src/modules/host.ts: `publicPaths`). */
+  modulePublic: readonly string[] = [],
+): void {
+  const open = new Set([...PUBLIC_ROUTES, ...modulePublic]);
   app.decorateRequest('authVia', null);
   app.decorateRequest('apiKeyUsed', null);
   app.decorateRequest('user', null);
@@ -132,7 +135,7 @@ export function registerAuth(app: FastifyInstance, apiKeys: ApiKeysService, user
     const routeUrl = req.routeOptions?.url;
     if (!routeUrl || !routeUrl.startsWith('/api/')) return; // SPA assets / unmatched
     if (req.authVia === 'mcp') return; // decided in onRequest
-    if (PUBLIC_ROUTES.has(routeUrl)) return;
+    if (open.has(routeUrl)) return;
 
     const auth = req.headers.authorization;
     if (auth?.startsWith('Bearer ')) {

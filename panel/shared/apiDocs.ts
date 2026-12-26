@@ -16,6 +16,7 @@
 
 // @docs integrations/api
 import { ACCESS_LABELS, allows, type AccessLevel } from './access.js';
+import { MARKETING_API_DOC_GROUPS } from './marketing/apiDocs.js';
 
 export type ApiMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
@@ -426,61 +427,6 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
         method: 'DELETE',
         path: '/api/traffic/exclusions/:id',
         summary: 'Count an address again, from the next minute on; nothing missed is filled in',
-        level: 'manage',
-      },
-      {
-        method: 'GET',
-        path: '/api/sites/:slug/search-console',
-        summary: "The site's Search Console link, or the account's properties that cover it and what Add would make",
-        returns: '{connected, link: {property, linkedBy, linkedAt, syncedAt, syncError, onlyHosts[]|null (empty: paused, none of its addresses is in the property)}|null, matches[], matchesError, add: {dns, file}}',
-        level: 'read',
-      },
-      {
-        method: 'PUT',
-        path: '/api/sites/:slug/search-console',
-        summary: 'Link the site to a Search Console property of the connected account, and fetch its numbers',
-        input: '{property} - `sc-domain:example.com` or `https://example.com/`',
-        returns: "{property, linkedBy, linkedAt, syncedAt, syncError, onlyHosts}; 409 when linked already, not verified, or a Domain property that covers none of the site's addresses",
-        level: 'manage',
-      },
-      {
-        method: 'DELETE',
-        path: '/api/sites/:slug/search-console',
-        summary: 'Unlink the site and delete the Search Console numbers kept for it',
-        returns: '204',
-        danger: true,
-        level: 'manage',
-      },
-      {
-        method: 'POST',
-        path: '/api/sites/:slug/search-console/add',
-        summary: 'Add the site to Search Console, verify it there and link it',
-        input: "{method: 'dns' (a Domain property, by a TXT record in Cloudflare; needs Full) | 'file' (a URL-prefix one, by a file on the site)}",
-        returns: '202 {job} (site.searchConsoleAdd); 409 with the reason when that way cannot be used',
-        job: true,
-        level: 'manage',
-      },
-      {
-        method: 'GET',
-        path: '/api/sites/:slug/search-console/report',
-        summary: "A period's clicks, impressions, CTR and position per day, and its top searches and pages",
-        input: "?period=7d|28d|3m|12m|16m|all (default 28d)",
-        returns: '{property, from, to, totals, days[], incompleteFrom, queries[]|null, pages[]|null, liveError}',
-        level: 'read',
-      },
-      {
-        method: 'GET',
-        path: '/api/sites/:slug/search-console/sitemaps',
-        summary: "The sitemaps Search Console has for the site's property",
-        returns: '{sitemaps: [{path, lastSubmitted, lastDownloaded, isPending, isIndex, errors, warnings, submitted}], suggested}',
-        level: 'read',
-      },
-      {
-        method: 'POST',
-        path: '/api/sites/:slug/search-console/sitemaps',
-        summary: "Submit a sitemap on one of the site's own addresses to Search Console",
-        input: '{url}',
-        returns: '{sitemaps[], suggested}',
         level: 'manage',
       },
     ],
@@ -2117,66 +2063,6 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
     ],
   },
   {
-    id: 'search-console',
-    title: 'Search Console',
-    changes: 'full',
-    intro:
-      "The Google account the panel reads Search Console with, through a Google client of your own. No answer ever contains the client secret or Google's tokens. Each site's link is under Sites.",
-    endpoints: [
-      {
-        method: 'GET',
-        path: '/api/search-console',
-        summary: 'The Google client and account, and the address Google sends the browser back to',
-        returns: '{clientId, secretSet, redirectUri, connectProblem, account: {email, connectedAt, connectedBy, canVerify, expiresAt}|null, problem, linkedSites}',
-        level: 'read',
-      },
-      {
-        method: 'PUT',
-        path: '/api/search-console/client',
-        summary: 'Save the Google client; another client ID disconnects the account',
-        input: '{clientId, clientSecret? (needed with a new client ID)}',
-        returns: '{...GET /api/search-console}',
-        danger: true,
-        level: 'full',
-        mcp: false,
-      },
-      {
-        method: 'POST',
-        path: '/api/search-console/connect',
-        summary: "Start the sign-in at Google: the address to send the browser to, good for one try within ten minutes",
-        returns: '{url}',
-        level: 'full',
-        mcp: false,
-      },
-      {
-        method: 'GET',
-        path: '/api/search-console/callback',
-        summary: 'Where Google sends the browser back; redirects to Settings → Search Console',
-        input: '?state=&code= or ?state=&error= (from Google)',
-        returns: '302 to /settings?tab=search-console&google=connected|denied|expired|failed',
-        open: true,
-        level: 'read',
-        mcp: false,
-      },
-      {
-        method: 'DELETE',
-        path: '/api/search-console/connection',
-        summary: "Disconnect the Google account and end the panel's access at Google; links and numbers stay",
-        returns: '{...GET /api/search-console}',
-        danger: true,
-        level: 'full',
-        mcp: false,
-      },
-      {
-        method: 'GET',
-        path: '/api/search-console/properties',
-        summary: "The connected account's website properties, A-Z",
-        returns: "{items: [{property, kind: 'domain'|'prefix', permission: 'owner'|'full'|'restricted'|'unverified'}]}",
-        level: 'read',
-      },
-    ],
-  },
-  {
     id: 'blocklist',
     title: 'Blocked addresses',
     changes: 'full',
@@ -2583,6 +2469,29 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
       },
       {
         method: 'GET',
+        path: '/api/modules',
+        summary: 'The modules, and which are on',
+        returns: '{items: [{id, name, enabled}]}',
+        level: 'read',
+      },
+      {
+        method: 'PUT',
+        path: '/api/modules/:id',
+        summary: "Turn a module on or off; off stops its requests, hides its pages and keeps its data",
+        input: '{enabled: boolean}',
+        returns: '{items: [{id, name, enabled}]}',
+        level: 'full',
+      },
+      {
+        method: 'DELETE',
+        path: '/api/modules/:id/data',
+        summary: 'Delete what a module that is off has kept: its numbers, records and settings',
+        returns: '204; 409 while the module is on, or when what it had begun is not over after 30 seconds',
+        danger: true,
+        level: 'full',
+      },
+      {
+        method: 'GET',
         path: '/api/settings',
         summary: 'Every panel setting',
         returns:
@@ -2966,6 +2875,8 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
       },
     ],
   },
+  // The modules' own (src/modules): 404 while the module is off.
+  ...MARKETING_API_DOC_GROUPS,
 ];
 
 export const API_DOC_ENDPOINTS: ApiDocEndpoint[] = API_DOC_GROUPS.flatMap((g) => g.endpoints);

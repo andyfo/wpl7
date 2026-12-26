@@ -41,7 +41,7 @@ import { registerMiscRoutes } from './routes/misc.js';
 import { registerSystemRoutes } from './routes/system.js';
 import { registerServerRoutes } from './routes/servers.js';
 import { registerDnsRoutes } from './routes/dns.js';
-import { registerSearchConsoleRoutes } from './routes/searchConsole.js';
+import { registerModuleRoutes } from './routes/modules.js';
 import { registerTerminalRoutes } from './routes/terminal.js';
 import { registerMailRoutes } from './routes/mail.js';
 import { registerSecurityRoutes } from './routes/security.js';
@@ -49,6 +49,7 @@ import { registerBlocklistRoutes } from './routes/blocklist.js';
 import { registerMcpPanelRoutes, registerMcpRoutes } from './routes/mcp.js';
 import { registerOAuthRoutes } from './routes/oauth.js';
 import { collectRouteSchemas } from './mcp/docs.js';
+import { notFound } from './lib/errors.js';
 import type { AppDeps } from './routes/deps.js';
 
 const WEEK_MS = 7 * 24 * 3600_000;
@@ -103,7 +104,7 @@ export async function buildServer(
   // Web terminal upgrades; bounds a single paste from the browser, not PTY output.
   await app.register(fastifyWebsocket, { options: { maxPayload: 1024 * 1024 } });
 
-  registerAuth(app, deps.apiKeys, deps.users);
+  registerAuth(app, deps.apiKeys, deps.users, deps.modules.publicPaths());
   registerApiActivity(app, deps.apiActivity, deps.apiKeys);
   // Where the panel is used from is never blocked (services/blocklist.ts).
   registerAdminAddresses(app, deps.blocklist, deps.proxyRanges);
@@ -136,7 +137,7 @@ export async function buildServer(
   registerSystemRoutes(app, deps);
   registerServerRoutes(app, deps);
   registerDnsRoutes(app, deps);
-  registerSearchConsoleRoutes(app, deps);
+  registerModuleRoutes(app, deps);
   registerTerminalRoutes(app, deps);
   registerMailRoutes(app, deps);
   registerSecurityRoutes(app, deps);
@@ -144,6 +145,8 @@ export async function buildServer(
   registerMcpPanelRoutes(app, deps);
   registerMcpRoutes(app, deps, routeSchemas);
   await registerOAuthRoutes(app, deps);
+  // The modules' own (src/modules/host.ts), each in a scope that answers 404 while its module is off.
+  await deps.modules.registerRoutes(app, (def) => notFound(`${def.name} is off. Turn it on in Settings → ${def.name}.`));
 
   // ------------------------------------------------------------------ SPA
   const webDist = opts.webDist === undefined ? findWebDist() : opts.webDist;

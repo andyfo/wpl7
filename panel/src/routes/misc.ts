@@ -114,6 +114,8 @@ export function registerMiscRoutes(app: FastifyInstance, deps: AppDeps): void {
       defaultServerId: deps.settings.get('defaultServerId') || 1,
       multiServer: serverRows.length > 1,
       dnsManaged: deps.dns.enabled,
+      // Each module (src/modules), whether it is on, and what it adds while it is: the pages it has.
+      modules: deps.modules.meta(),
       // The sidebar's "update available" link. Read from the cached check, so this endpoint
       // stays a database read however unreachable GitHub is.
       channel: deps.config.channel,

@@ -10,7 +10,7 @@ import { FORGET_MIGRATE_PLUGIN, WORDPRESS_HTACCESS } from '../../src/jobs/handle
 import { DUPLICATOR_KEY_PHP } from '../../src/jobs/handlers/sitePackage.js';
 import { holdQueuedPackages } from '../../src/jobs/handlers/sites.js';
 import { sitePaths } from '../../src/services/siteSpec.js';
-import { makeApp, makeWorld, waitFor, type TestWorld } from '../helpers.js';
+import { domainsHeard, makeApp, makeWorld, waitFor, type TestWorld } from '../helpers.js';
 import { logOf, wpCalls } from '../importWorld.js';
 import { BINARY, OLD_ABS, OLD_DUPLICATOR_KEY, OLD_HOME, OLD_HTACCESS, archiveTxt, dafBytes, legacySql, packageEntries, zipBytes } from '../duplicatorFixtures.js';
 
@@ -259,6 +259,26 @@ describe('a new site from a Duplicator package', () => {
     expect(execs[callAt(execs, 'eval', '$finish = ')]!.argv[2]).toContain("'option' => 'duplicator_first_login_after_install'");
     expect(execs.some((e) => e.argv[2] === DUPLICATOR_KEY_PHP)).toBe(false);
     expect(log).not.toMatch(/Duplicator key|Duplicator plugin's key/);
+  });
+
+  it('tells the modules of a site made on its own domain, which is live from the start', async () => {
+    const { w } = await world();
+    const heard = domainsHeard(w);
+    uploaded(w, zipBytes(packageEntries({ layout: 'new' })));
+    const body = {
+      title: 'Shop',
+      slug: 'shop',
+      domainMode: 'custom' as const,
+      domains: ['shop.example.com'],
+      app: 'wordpress' as const,
+      discourageSearchEngines: false,
+      package: { uploadId: UPLOAD, carryConstants: [], deactivatePlugins: [], removeDropins: [], removeMuPlugins: [], rewritePaths: false },
+    };
+    const { job } = w.deps.sites.create(body, await w.deps.sites.assertCanCreate(body));
+    const done = await runCreate(w, job.id);
+    expect(done.status, logOf(w, job.id).join('\n')).toBe('succeeded');
+    await waitFor(() => heard.length > 0);
+    expect(heard).toEqual(['shop live: shop.example.com']);
   });
 
   it("reads a dump Duplicator 1.x's mysqldump wrote in the old host's own set, as its bytes say", async () => {

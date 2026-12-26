@@ -40,6 +40,7 @@ The docs' screenshots are taken from it: `npm run shoot` in `docs/site`.
 | `inventory.ts`, `plugins.ts` | plugins and themes per site, the vulnerability feed, the plugin catalog |
 | `traffic.ts` | two weeks of visitor statistics |
 | `searchConsole.ts` | a connected Google account, two sites linked to Search Console with sixteen months of numbers, and Google's answers |
+| `marketing.ts` | the Marketing module: two sites set up, what was sent to search engines, Google's other numbers, followed searches, pages in Google, Bing's numbers and links and its answers, speed, the top pages watch, a verification, and questions asked of AI assistants |
 | `backups.ts` | backups, the offsite destination and its copies, disk sizes |
 | `jobs.ts` | jobs with their logs, the built-in schedules' last runs, a custom schedule |
 | `docker.ts`, `files.ts` | what the containers answer: the mail relay, WordPress, the Files tab |

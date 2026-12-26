@@ -1,6 +1,7 @@
 /**
- * The files the panel writes into a site's WordPress folder - its one-click login and its
- * plugin-license constants, both must-use plugins - and what it wrote them with. A malware scan
+ * The files the panel writes into a site's WordPress folder - its one-click login, its
+ * plugin-license constants and its hooks (services/siteHooks.ts), all must-use plugins - and what
+ * it wrote them with. A malware scan
  * holds each to those hashes (scanScripts.ts): the same file is the panel's own and never a
  * finding, whatever a signature thinks of it; a changed one is "WPL7 file changed", which the
  * Findings card puts back.

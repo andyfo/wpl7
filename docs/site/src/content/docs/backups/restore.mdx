@@ -13,6 +13,7 @@ sources:
 ---
 
 import Screenshot from '~/components/Screenshot.astro';
+import Since from '~/components/Since.astro';
 
 A restore puts a site's files and database back the way they were in a backup, in place. A
 download gives you the backup's four files, to keep somewhere else or to restore by hand.
@@ -91,6 +92,8 @@ Its own backup settings come back too. Counts that **Settings → Backups** can'
 none on the server with no destination to copy to, give way to those in Settings, and the job's log
 says so. The site is in no group but **All websites**. Its dev address comes back only under a dev
 domain the panel has now; otherwise it gets one under the target server's.
+<Since v="0.7.0" /> [Marketing](/docs/marketing/overview/) is not set up for it. To use it, choose
+**Set up** on the site's **Marketing** tab.
 
 A domain another site has taken since is left out. A database or database user of the site's name
 that is on the server already is someone else's: the restore stops then, and changes nothing. The

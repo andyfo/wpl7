@@ -38,12 +38,16 @@ import { fileFromTar } from '../src/services/imageArchive.js';
 import { AppRoutesService } from '../src/services/appRoutes.js';
 import { AppsService } from '../src/services/apps.js';
 import { PhpUpdatesService } from '../src/services/phpUpdates.js';
-import { SearchConsoleService } from '../src/services/searchConsole.js';
+import { Hooks } from '../src/modules/hooks.js';
+import { ModuleHost } from '../src/modules/host.js';
+import type { PageFetch } from '../src/lib/guardedFetch.js';
+import { INSTALLED_MODULES } from '../src/modules/installed.js';
+import { marketingOf } from '../src/modules/marketing/runtime.js';
 import { repositoryOf } from '../src/services/dockerCleanup.js';
 import { TarWriter } from '../src/lib/tarWriter.js';
 import { SPEC_LABEL, fitCpus, serviceSpecHash } from '../src/services/docker.js';
 import { APACHE_RELOAD_COMMAND } from '../src/services/security.js';
-import { CLEAR_PAGE_CACHE, FLUSH_REDIS } from '../src/services/siteCaches.js';
+import { CLEAR_PAGE_CACHE, clearAfterChange, FLUSH_REDIS } from '../src/services/siteCaches.js';
 import { packetLimitFor, type DbAdminPort, type DbInventoryRow } from '../src/services/dbAdmin.js';
 import { FakeDbBrowser } from './dbBrowserFake.js';
 import { hostExec, type ExecPort, type ExecResult } from '../src/lib/exec.js';
@@ -83,6 +87,7 @@ import { VulnerabilityFeedService } from '../src/services/vulnerabilities.js';
 import { RecipeCatalog } from '../src/services/catalog.js';
 import { LicenseService } from '../src/services/licenses.js';
 import { PanelFiles } from '../src/services/panelFiles.js';
+import { SiteHooks } from '../src/services/siteHooks.js';
 import { CatalogSyncService } from '../src/services/catalogSync.js';
 import { WpInventoryService } from '../src/services/wpInventory.js';
 import { WpBulkService } from '../src/services/wpBulk.js';
@@ -204,6 +209,8 @@ function isRelayAuthCommand(cmd: string[]): boolean {
 /** WP-CLI's look at whether a site is a WooCommerce store on plain Geolocate (replaceContainer). */
 const isActiveWooCommerce = (cmd: string[]) => cmd[0] === 'wp' && cmd[1] === 'plugin' && cmd[2] === 'is-active' && cmd[3] === 'woocommerce';
 const isCustomerAddressOption = (cmd: string[]) => cmd[0] === 'wp' && cmd[1] === 'option' && cmd[2] === 'get' && cmd[3] === 'woocommerce_default_customer_address';
+/** WP-CLI reading or setting whether WordPress lets search engines in (WpService.searchEnginesAllowed). */
+const isSearchEngineOption = (cmd: string[]) => cmd[0] === 'wp' && cmd[1] === 'option' && cmd[3] === 'blog_public';
 
 /**
  * Container paths the site image has a regular FILE at. A bind mount whose source is a
@@ -296,6 +303,12 @@ export class FakeDocker implements DockerPort {
   wooCustomerAddress: string | null = null;
   /** Set to have that look fail the way a broken site does. */
   wooCheckFails = false;
+  /**
+   * What each site's WordPress has for blog_public, by container: as `wp option update` left it, else
+   * 1, a new install's. Null = WP-CLI cannot read it. Marketing asks once a site went live:
+   * infrastructure too.
+   */
+  blogPublic = new Map<string, string | null>();
   /**
    * What the script that moves a site's .htaccess PHP lines says (services/siteMigration.ts) unless
    * `ephemeral` answers it: infrastructure too. A site with nothing to move.
@@ -514,6 +527,11 @@ export class FakeDocker implements DockerPort {
       return { stdout: '', stderr: '', exitCode: 0 };
     }
     if (isAdministratorList(cmd)) return { stdout: JSON.stringify(this.administrators), stderr: '', exitCode: 0 };
+    if (isSearchEngineOption(cmd)) {
+      if (cmd[2] === 'update') this.blogPublic.set(name, cmd[4]!);
+      const value = this.blogPublic.has(name) ? this.blogPublic.get(name)! : '1';
+      if (cmd[2] === 'get') return value === null ? { stdout: '', stderr: 'Error: Error establishing a database connection.', exitCode: 1 } : { stdout: `${value}\n`, stderr: '', exitCode: 0 };
+    }
     if (isActiveWooCommerce(cmd) || isCustomerAddressOption(cmd)) {
       if (this.wooCheckFails) throw new Error('wp-cli could not load the site');
       if (this.wooCustomerAddress === null) return { stdout: '', stderr: '', exitCode: 1 };
@@ -1683,6 +1701,10 @@ export class FakeDnsProvider implements DnsClient {
     if (!existing) throw new Error(`no TXT record ${recordId} at ${fqdn}`);
     existing.content = content;
   }
+  async deleteTxt(zone: DnsZone, recordId: string): Promise<void> {
+    this.calls.push({ method: 'deleteTxt', fqdn: recordId, zone: zone.name });
+    for (const [name, list] of this.txt) this.txt.set(name, list.filter((r) => r.id !== recordId));
+  }
 
   /** Seed a record the way a customer's zone would already have one. */
   seedTxt(fqdn: string, content: string): string {
@@ -1725,8 +1747,13 @@ export async function makeWorld(
     catalogFetch?: typeof fetch;
     /** Answers for php.net and GitHub's PHP advisories; absent = unreachable. */
     phpFetch?: typeof fetch;
-    /** Google's APIs for Search Console (test/googleFake.ts); every call fails without one. */
-    googleFetch?: (url: string, init?: RequestInit) => Promise<Response>;
+    /**
+     * Every request the modules make to a service on the internet: Google (test/googleFake.ts), Bing
+     * (test/bingFake.ts), IndexNow... Every call fails without one.
+     */
+    moduleFetch?: (url: string, init?: RequestInit) => Promise<Response>;
+    /** Every page of a site's the modules open (robots.txt, sitemaps, its home page); absent = HTTP 503. */
+    modulePageFetch?: PageFetch;
   } = {},
 ): Promise<TestWorld> {
   const config = opts.config ?? makeTestConfig(opts.env);
@@ -1967,13 +1994,21 @@ export async function makeWorld(
   core.siteCron = new SiteCronService(core);
   core.apps = new AppsService(core);
   core.phpUpdates = new PhpUpdatesService(core, opts.phpFetch ?? (async () => new Response('', { status: 503 })));
-  // No network in tests: Google refuses every call unless a test hands it a FakeGoogle (test/googleFake.ts),
-  // and no site answers for its robots.txt unless a test hands the service the fake's pageGet.
-  core.searchConsole = new SearchConsoleService(db, config, settings, dns, connections, log, opts.googleFetch ?? (async () => new Response('', { status: 503 })));
-  core.searchConsole.verifyWaitMs = 0;
-  core.searchConsole.pageGet = async () => ({ status: 503, location: null, text: '' });
+  // The modules, as index.ts sets them up. No network in tests: every service refuses every call unless
+  // a test hands in its fakes (moduleFetch), and no site answers unless it hands in its pages (modulePageFetch).
+  core.modules = new ModuleHost(INSTALLED_MODULES, settings, log);
+  core.hooks = new Hooks(log, (owner) => core.modules.enabled(owner), (owner, work) => void core.modules.track(owner, work));
+  core.siteHooks = new SiteHooks({ hooks: core.hooks, panelFiles, log, clearCaches: (site) => clearAfterChange(core, site) });
+  core.modules.load({
+    core,
+    hooks: core.hooks,
+    fetch: opts.moduleFetch ?? (async () => new Response('', { status: 503 })),
+    pageFetch: opts.modulePageFetch ?? (async () => ({ status: 503, location: null, contentType: null, headers: {}, body: Buffer.alloc(0), truncated: false })),
+    log,
+  });
+  marketingOf(core).searchConsole.verifyWaitMs = 0;
   // The hourly check of each external site and every uptime probe are what the alerts hear from.
-  core.connections.attachEvents({ checked: (site, conn) => core.alerts.connectorChecked(site, conn) });
+  core.connections.attachEvents({ checked: (site, conn) => core.alerts.connectorChecked(site, conn), hooks: core.hooks });
   core.monitor.attachExternal(core.connections, {
     probed: (site, reading) => core.alerts.probed(site, reading),
     certificate: (site, expiresAt) => core.alerts.certificate(site, expiresAt),
@@ -2153,6 +2188,14 @@ export function runInSh(command: string): Promise<{ code: number; out: string }>
 
 /** `s` as one argument in `sh`: in single quotes, each ' in it closed, escaped and opened again. */
 export const shellArg = (s: string): string => `'${s.replaceAll("'", `'\\''`)}'`;
+
+/** What the modules hear of the sites' domains from here on: a site that goes live, a deleted one that is live again, one whose domains change. */
+export function domainsHeard(w: TestWorld): string[] {
+  const heard: string[] = [];
+  w.core.hooks.on('site.wentLive', 'core', (e) => void heard.push(`${e.slug} live${e.restored ? ' again' : ''}: ${e.domains.join(' ')}`));
+  w.core.hooks.on('site.domainsChanged', 'core', (e) => void heard.push(`${e.slug} moved: ${e.before.join(' ')} -> ${e.after.join(' ')}`));
+  return heard;
+}
 
 export async function waitFor(cond: () => boolean, timeoutMs = 5000): Promise<void> {
   const deadline = Date.now() + timeoutMs;

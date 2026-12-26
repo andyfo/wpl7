@@ -36,6 +36,17 @@ describe('DnsService', () => {
     expect(provider.records.has('site.dev.example.com')).toBe(false);
   });
 
+  it('removes only the TXT record that holds the content, quoted or not', async () => {
+    const provider = new FakeDnsProvider();
+    provider.zones = ['example.com'];
+    const dns = new DnsService(provider, noLog);
+    await dns.putTxt('example.com', 'pinterest-site-verification=abc');
+    await dns.putTxt('example.com', 'v=spf1 -all');
+    expect(await dns.deleteTxt('example.com', '"pinterest-site-verification=abc"')).toBe('deleted');
+    expect(provider.txt.get('example.com')?.map((r) => r.content)).toEqual(['v=spf1 -all']);
+    expect(await dns.deleteTxt('example.org', 'x')).toBe('unmanaged');
+  });
+
   it('reports unmanaged zones instead of failing', async () => {
     const provider = new FakeDnsProvider();
     provider.zones = ['example.com'];

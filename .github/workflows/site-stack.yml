@@ -40,11 +40,13 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/panel-deps
       - name: Build the image from before stack 2
+        id: old-image
         run: |
           mkdir -p "$RUNNER_TEMP/old"
           git archive 028ea18 deploy/wordpress-image | tar -x -C "$RUNNER_TEMP/old"
           docker build --pull --build-arg PHP_TAG=php8.4 -t wpl7-wordpress:php8.4-stack1 "$RUNNER_TEMP/old/deploy/wordpress-image"
-      # This one builds the image, the way the panel does, and leaves it for the other two.
+      # This one builds the image, the way the panel does, and leaves it for the other two. They run
+      # also when a test here fails: what they find would stay hidden otherwise.
       - name: A real site on the image
         run: npx vitest run test/engine/siteStack.test.ts
         working-directory: panel
@@ -52,6 +54,7 @@ jobs:
           WPL7_ENGINE_TESTS: '1'
       # One file at a time: some of what these check takes real time, on a runner with two cores.
       - name: Moving a site to it, and PHP in uploads
+        if: ${{ !cancelled() && steps.old-image.outcome == 'success' }}
         run: npx vitest run --no-file-parallelism test/engine/siteSwitch.test.ts test/engine/siteHardening.test.ts
         working-directory: panel
         env:
@@ -59,6 +62,7 @@ jobs:
       # A PHP site, on the image the first step built: nothing put into its folder, its web root,
       # PDO, mail with and without a sender, Redis, cron.
       - name: A PHP site on the image
+        if: ${{ !cancelled() && steps.old-image.outcome == 'success' }}
         run: npx vitest run test/engine/phpSite.test.ts
         working-directory: panel
         env:

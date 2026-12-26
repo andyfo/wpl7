@@ -1,0 +1,154 @@
+---
+title: Marketing
+description: "Tell search engines about your sites as they change, and see how search engines and AI assistants show them."
+sidebar:
+  order: 1
+since: 0.7.0
+sources:
+  - panel/src/modules/marketing/index.ts
+  - panel/src/modules/marketing/settings.ts
+  - panel/src/modules/marketing/service.ts
+  - panel/src/modules/marketing/setupJob.ts
+  - panel/src/modules/marketing/routes.ts
+  - panel/src/modules/marketing/tasks.ts
+  - panel/src/modules/marketing/indexnow.ts
+  - panel/src/modules/marketing/websub.ts
+  - panel/src/modules/marketing/siteFiles.ts
+  - panel/web/src/modules/marketing/settings/MarketingSettings.tsx
+---
+
+import Screenshot from '~/components/Screenshot.astro';
+import UiPath from '~/components/UiPath.astro';
+
+Marketing tells search engines about your sites as their pages change. It also shows how Google,
+Bing and AI assistants see each site. It is a [module](/docs/reference/modules/), a part of the
+panel you can switch off without changing the rest. It is on from the start, and does nothing for a
+site until the site is set up.
+
+<Screenshot name="settings-marketing" alt="Settings → Marketing: the switch, the defaults for telling search engines, alerts and reports, and the API keys" />
+
+## Use it for the sites you choose
+
+Every site can do without Marketing. A site that is not set up gets no file, no request to it or
+about it, and no alert. There are two ways a site is set up:
+
+- You choose **Set up** on the site's [Marketing tab](/docs/marketing/site/#set-the-site-up).
+- A WordPress site hosted here goes live and allows search engines. You can say no for the site in
+  **Go live**, or for every site in **Settings → Marketing**.
+
+A [site hosted elsewhere](/docs/sites/external/) is never set up on its own. If you set one up, it
+goes into your Google and Bing accounts only if you tick them, because its owner may have it in
+accounts of their own.
+
+The **Google** and **AI** views also work without setup, for a site you link to Search Console or
+give questions for AI assistants. A linked site can get the
+[alert](/docs/marketing/alerts/#alerts) about lost clicks too.
+
+One default reaches further. **AI training** set to **Refuse** in **Settings → Marketing** goes into
+the robots.txt of every WordPress site hosted here, set up or not. A site can
+[choose its own](/docs/marketing/site/#refuse-ai-training).
+
+## How it works
+
+Setting a site up runs one job. It puts an IndexNow key file in the site's web root, and reads
+the site's sitemaps. It adds the site to Bing Webmaster Tools and Google Search Console, if you have
+an account there in **Settings → Marketing** and
+[chose it for the site](/docs/marketing/site/#choose-the-accounts). Both get the site's sitemaps.
+Then the job sends the site's pages to IndexNow, or to Bing when IndexNow is off.
+
+From then on, the panel sends the pages that change. On a WordPress site hosted here, WordPress
+says which pages it published, changed or deleted. On other sites, the panel compares the
+sitemaps from one read to the next.
+
+IndexNow passes each send on to the search engines that take part: Bing, Yandex, Seznam, Naver,
+Yep, the Internet Archive and Amazon. Google does not take part. It reads the sitemaps that setup
+submits, and Google's feed hub tells it about new posts.
+
+[A site's Marketing tab](/docs/marketing/site/) sets the site up. It also has the site's
+[checks](/docs/marketing/checks/), and views of what Google, Bing, AI assistants and Chrome's
+users make of it. Marketing's background tasks are on
+<UiPath href="/docs/automations/schedules/">Automations → Schedules</UiPath>, each with what pausing
+it stops.
+
+## Settings → Marketing
+
+| Card | Holds |
+|---|---|
+| **Marketing** | **Use Marketing**, the module's switch |
+| **Telling search engines** | When sites are set up, where their pages go, and the default for **AI training** |
+| **Alerts and reports** | Email [alerts and the monthly report](/docs/marketing/alerts/), and **Pages checked in Google a day** |
+| **Google Search Console** | The Google account, as [Google Search Console](/docs/integrations/search-console/) describes |
+| **API keys** | The keys of the other services Marketing uses |
+
+| Setting | Default |
+|---|---|
+| **Set up WordPress sites when they go live** | On |
+| **Send changed pages to IndexNow** | On |
+| **Tell the feed hub when a WordPress feed changes** | On |
+| **AI training** | **Allow** |
+| **Email alerts** | On |
+| **Monthly report** | Off |
+| **Pages checked in Google a day** | 200 per site |
+
+Each key is optional, and what it is for stays off without it. A saved key is never shown again.
+**Refused** next to a key means the service turned it down the last time, and says why.
+
+Changing or removing a key ends the work that uses the old one, at its next request. Pages not sent
+by then wait, and go where the settings say. The same happens when you turn **Send changed pages to
+IndexNow** off. After a new Bing key, some sites may
+[need setting up again](/docs/marketing/bing/#add-the-bing-key).
+
+| Key | Turns on |
+|---|---|
+| **Bing Webmaster Tools** | Adding sites to Bing, and the [Bing view](/docs/marketing/bing/) |
+| **Google API key** | The [Speed view](/docs/marketing/speed/), and the check against Google's lists of unsafe sites |
+| **OpenAI**, **Anthropic** and **Perplexity** | Asking each service a site's questions, in the [AI view](/docs/marketing/ai/) |
+
+## Files on your sites
+
+| File | Put there |
+|---|---|
+| `<key>.txt`, the IndexNow key | At setup, or before the next pages are sent, with **Send changed pages to IndexNow** on |
+| `BingSiteAuth.xml` | At setup, when the site goes into Bing and Bing has not verified it yet |
+| `google<code>.html` | When the site is added to Search Console by a file |
+| A proof you add | Under [Verify for other services](/docs/marketing/verify/) |
+
+They go in the site's web root. On a [site hosted elsewhere](/docs/sites/external/), that is its
+WordPress folder. When its home page is not at that folder's address, the panel writes none of them,
+and says [which to add yourself](/docs/marketing/site/#set-the-site-up).
+
+Switching Marketing off takes the IndexNow key files and your proofs out of the sites, and switching
+it on puts them back. A file the site has changed or replaced since is left as it is. Bing's and
+Google's files stay, because they check them again from time to time.
+
+## Turn Marketing off
+
+Turn off **Use Marketing** in **Settings → Marketing**, and confirm. Nothing more goes to search
+engines, Google, Bing or the AI services. Its tasks stop, and its API endpoints answer 404. Its
+queued jobs are canceled, and one that runs ends at its next request. The **Marketing** tab and
+**Sites → Marketing** are hidden. Its robots.txt lines, meta tags and feed hub links leave the
+WordPress sites within about 5 minutes. TXT records it added stay in DNS.
+
+What it kept stays, so switching it on again carries on. **Delete Marketing data**, shown while it
+is off, deletes the Google account, the API keys, every site's numbers and checks, and the
+Marketing settings. It first waits for work that was still running. When that takes longer than half
+a minute, it deletes nothing, and says to try again.
+
+## Limits
+
+- One Google account and one set of keys for the whole panel.
+- A site hosted here can be set up once it has a domain of its own, and only on a panel that serves
+  sites over HTTPS.
+- A site that is stopped or disconnected when Marketing is switched keeps its files, or does not
+  get them back. **Set up again** writes its key file.
+- **Delete Marketing data** forgets the Google account without ending the panel's access at Google.
+  **Disconnect** it first.
+
+## Related
+
+- [A site's Marketing tab](/docs/marketing/site/)
+- [Alerts and reports](/docs/marketing/alerts/)
+- [Google Search Console](/docs/integrations/search-console/)
+- [What leaves your server](/docs/security/privacy/)
+- [Panel modules](/docs/reference/modules/)
+- [Schedules](/docs/automations/schedules/)

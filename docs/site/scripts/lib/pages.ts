@@ -25,6 +25,7 @@ export const FEATURE_GROUPS = [
   'backups',
   'mail',
   'security',
+  'marketing',
   'automations',
   'integrations',
   'panel',

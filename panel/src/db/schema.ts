@@ -724,8 +724,34 @@ export const siteTrafficCrawlers = sqliteTable(
     crawler: text('crawler').notNull(),
     requests: integer('requests').notNull().default(0),
     lastSeenAt: integer('last_seen_at').notNull().default(0),
+    /** Of `requests`: answered 404, refused (401, 403, 429), or failed (5xx). */
+    missing: integer('missing').notNull().default(0),
+    refused: integer('refused').notNull().default(0),
+    failed: integer('failed').notNull().default(0),
   },
   (t) => [primaryKey({ columns: [t.siteId, t.day, t.crawler] })],
+);
+
+/**
+ * Daily counts of pages that answered 404 (lib/accessLog.ts isMissingPage): broken links, and
+ * old addresses worth a redirect. Crawlers' requests are in `requests` too.
+ */
+export const siteTrafficMissing = sqliteTable(
+  'site_traffic_missing',
+  {
+    siteId: integer('site_id')
+      .notNull()
+      .references(() => sites.id, { onDelete: 'cascade' }),
+    /** Start of the day, UTC, in ms. */
+    day: integer('day').notNull(),
+    path: text('path').notNull(),
+    requests: integer('requests').notNull().default(0),
+    crawlerRequests: integer('crawler_requests').notNull().default(0),
+    lastSeenAt: integer('last_seen_at').notNull().default(0),
+    /** The site that linked to it last, when one did. */
+    referrer: text('referrer'),
+  },
+  (t) => [primaryKey({ columns: [t.siteId, t.day, t.path] })],
 );
 
 /**
@@ -811,49 +837,6 @@ export const trafficExclusions = sqliteTable(
     uniqueIndex('traffic_exclusions_all_idx').on(t.address).where(sql`site_id IS NULL`),
     uniqueIndex('traffic_exclusions_site_idx').on(t.siteId, t.address).where(sql`site_id IS NOT NULL`),
   ],
-);
-
-/**
- * The Google Search Console property a site's search numbers come from (services/searchConsole.ts):
- * one at most per site, one the Google account in Settings -> Search Console can read. Linked by
- * hand, or added and verified by the panel. Unlinking deletes the row and the site's daily numbers.
- */
-export const siteSearchConsole = sqliteTable('site_search_console', {
-  siteId: integer('site_id')
-    .primaryKey()
-    .references(() => sites.id, { onDelete: 'cascade' }),
-  /** As Search Console names it: `sc-domain:example.com` (Domain) or `https://example.com/` (URL prefix). */
-  property: text('property').notNull(),
-  linkedBy: text('linked_by'),
-  linkedAt: integer('linked_at').notNull(),
-  /** The last fetch of the daily numbers that worked, and the error of the last one, when it failed. */
-  syncedAt: integer('synced_at'),
-  syncError: text('sync_error'),
-  /**
-   * The first day Google may still change (its `first_incomplete_date`): the next fetch starts there,
-   * or a few days earlier. NULL = every stored day is final.
-   */
-  incompleteFrom: text('incomplete_from'),
-});
-
-/**
- * A linked site's Search Console numbers, one row per day (Pacific Time, Search Console's day).
- * Kept while the link stands, also past the 16 months Google keeps them.
- */
-export const siteSearchDaily = sqliteTable(
-  'site_search_daily',
-  {
-    siteId: integer('site_id')
-      .notNull()
-      .references(() => sites.id, { onDelete: 'cascade' }),
-    /** YYYY-MM-DD. */
-    day: text('day').notNull(),
-    clicks: integer('clicks').notNull(),
-    impressions: integer('impressions').notNull(),
-    /** Google's average position that day: a period's is weighted by impressions. */
-    position: real('position').notNull(),
-  },
-  (t) => [primaryKey({ columns: [t.siteId, t.day] })],
 );
 
 export const serverStats = sqliteTable(

@@ -1,0 +1,153 @@
+---
+title: Panel modules
+description: "How a part of the panel that can be switched off plugs into the core: its switch, the events and filters it uses, and its routes."
+sidebar:
+  order: 3.5
+since: 0.7.0
+sources:
+  - panel/src/modules/api.ts
+  - panel/src/modules/hooks.ts
+  - panel/src/modules/host.ts
+  - panel/src/modules/installed.ts
+  - panel/src/modules/tables.ts
+  - panel/src/routes/modules.ts
+  - panel/src/services/siteHooks.ts
+  - panel/src/modules/marketing/siteFiles.ts
+  - panel/web/src/modules/index.ts
+---
+
+A module is a part of the panel that sits on top of the core, and can be switched off. It works
+through the core's events, filters and services, and the core works the same without it.
+[Marketing](/docs/marketing/overview/) is the one module so far. This page is for developers.
+
+## Where a module lives
+
+| Part | Where |
+|---|---|
+| The modules the panel is built with | `panel/src/modules/installed.ts` |
+| A module's server code | `panel/src/modules/<id>/` |
+| A module's pages | `panel/web/src/modules/<id>/`, listed in `panel/web/src/modules/index.ts` |
+| What a module may use of the core | `panel/src/modules/api.ts`, and the core's tables in `panel/src/modules/tables.ts` |
+
+A module imports nothing else of the panel's. `panel/test/unit/moduleBoundary.test.ts` fails when
+one does. Taking a module out of the panel is taking it out of `installed.ts`, with its folders.
+
+## Switch a module on or off
+
+A module's **Settings** tab holds its switch, and stays while the module is off. Until someone
+switches it, a module follows its `defaultOn`. Marketing's is on.
+
+| While a module is off | |
+|---|---|
+| Its API endpoints | Answer 404 |
+| Its background tasks | Do not run |
+| Its event listeners and filters | Are skipped |
+| Its pages and site tabs | Are hidden |
+| Its jobs | Are canceled. One that already runs is asked to stop |
+| Other work it had begun | Ends at its next request, which the panel refuses |
+| A request still coming in | Is refused, also when the module is on again by then |
+| Its data | Stays, until it is deleted while the module is off |
+
+A module makes its requests to the internet with the `fetch` and `pageFetch` that `setup` is handed.
+While the module is off, both throw a `ModuleOffError`. A job that ends on one is canceled, not
+failed. A module that catches errors itself asks `modules.enabled(id)` before it keeps anything: a
+refused request is no answer.
+
+A module puts right what it keeps outside the panel when it is switched, in its `switched` hook.
+Marketing takes its files out of the sites, and puts them back.
+
+## Events
+
+The core sends an event once what it says is saved, also when a later step of the same job fails. It
+never waits for a listener, and a listener that fails is logged.
+
+| Event | Sent when | Carries |
+|---|---|---|
+| `site.wentLive` | A site got its first domains of its own: it went live, or was created or restored on them | `siteId`, `slug`, `domains` with the primary first, `searchEngines`, `restored` |
+| `site.domainsChanged` | A live site's own domains changed, or the panel took a connected site's new address. Not sent for a go-live. | `siteId`, `slug`, `before`, `after` |
+| `site.down` | The uptime check found the site down | `siteId`, `slug`, `since` |
+| `site.up` | The site answers again | `siteId`, `slug`, `downSince` |
+| `job.finished` | A job ended, however it ended | `id`, `type`, `siteId`, `status` |
+| `site.contentChanged` | WordPress published, changed, unpublished or deleted pages | `siteId`, `slug`, `changed`, `removed`, `overflow`, `searchEngines` |
+
+Both domain events are sent for every kind of site hosted here, and leave out the dev address. A
+container app goes live with its first route on a domain of its own. The site may not answer on its
+domains yet, because their DNS can still point elsewhere.
+
+On `site.wentLive`, `searchEngines` is what was chosen for a WordPress site on going live or in **New
+site**: `true` when search engines may come, `false` when not. It is `null` when nobody was asked.
+`restored` is `true` for a deleted site made again from a backup. What a module kept of the site was
+deleted with it, and its domains may be served elsewhere by now.
+
+`site.contentChanged` is sent only for the sites a module asks for, with the filter `site.noteChanges`.
+It carries only what changed while the site's WordPress let search engines in. Its `searchEngines`
+says whether WordPress lets them in now.
+
+A site hosted elsewhere sends only `site.domainsChanged`. `before` and `after` are then the same
+when only its folder changed, or `http` became `https`.
+
+`overflow` means more pages changed than the site noted, which is 500. Treat every page as changed.
+
+## Filters
+
+Each filter is handed the value so far and hands it back. Filters are synchronous, and one that
+throws is skipped.
+
+| Filter | Value | Ends up in |
+|---|---|---|
+| `site.noteChanges` | `true` or `false`, which it starts as | Whether WordPress notes the site's changed pages, for `site.contentChanged` |
+| `site.robotsRules` | Lines | The robots.txt WordPress makes, after its own lines |
+| `site.headTags` | Meta tags, `{name, content}` | The head of every page |
+| `site.feedHubs` | WebSub hub addresses, https only | The RSS and Atom feeds, as `rel="hub"` links |
+
+Filters and `site.contentChanged` reach WordPress sites hosted here through a must-use plugin,
+`wp-content/mu-plugins/wpl7-hooks.php`. The panel writes it to a site only while a module needs it
+there, and removes it when none does. The **WordPress cron** task puts it right, every 5 minutes, and picks
+up the changed pages after each run. Robots lines, tag names and contents, and hub addresses are
+cleaned and escaped first.
+
+## What a module gives the panel
+
+A module is a `PanelModule`: an `id`, a `name`, `defaultOn`, its job types, and a `setup` function.
+`setup` runs once for each panel, and returns:
+
+| Part | What the panel does with it |
+|---|---|
+| `routes` | Registers them in a scope that answers 404 while the module is off |
+| `publicPaths` | Lets them skip the sign-in. Each checks a token of its own. |
+| `tasks` | Lists them on **Automations → Schedules**, and runs them while the module is on |
+| `meta` | Adds it to `GET /api/meta`, under `modules.<id>`, while the module is on |
+| `switched` | Calls it after each switch |
+| `tables` and `settingsKeys` | Empties them when the module's data is deleted |
+| `forget` | Calls it after that, to drop what the module holds in memory |
+
+In the web app, a module's `ModuleUi` adds `siteTabs`, a `settingsTab`, sidebar entries in `nav`, a
+`goLive` part of a WordPress site's **Go live** dialog, and `pages` of its own. Each loads when first
+opened.
+
+## API
+
+| Request | Does | Key level |
+|---|---|---|
+| `GET /api/modules` | Lists the modules, and which are on | Read only |
+| `PUT /api/modules/:id` | Switches a module on or off, with `{enabled}` | Full |
+| `DELETE /api/modules/:id/data` | Deletes the module's rows and settings. Answers 409 while it is on. | Full |
+
+The delete waits up to 30 seconds for work the module had begun, because a late answer would write
+rows again. When some is still running then, it deletes nothing and answers 409.
+
+## Limits
+
+- Modules are built into the panel. An installed panel cannot add one.
+- Filters reach only WordPress sites hosted here. PHP sites, container apps and sites hosted
+  elsewhere get no must-use plugin.
+- A robots.txt file in a site's web root is served instead of WordPress's, so `site.robotsRules`
+  does not reach it.
+- A listener cannot stop or change what the core does.
+
+## Related
+
+- [Architecture](/docs/reference/architecture/)
+- [Marketing](/docs/marketing/overview/)
+- [Schedules](/docs/automations/schedules/)
+- [API](/docs/integrations/api/)

@@ -11,6 +11,7 @@ import type { Logger } from './index.js';
 import type { VulnFinding, WpInventoryService } from './wpInventory.js';
 import type { PhpAdvisory, PhpNotice } from './phpUpstream.js';
 import { phpVersions, phpWhen, severityCounts } from '../../shared/php.js';
+import type { Hooks } from '../modules/hooks.js';
 
 /**
  * Emails about sites, to the alert address in Settings (MailService.notifyOperator): a site that
@@ -54,6 +55,8 @@ export interface AlertDeps {
   mail: { notifyOperator(subject: string, body: string): Promise<boolean> };
   wpInventory: Pick<WpInventoryService, 'findings'>;
   log: Logger;
+  /** The modules hear when a site goes down and comes back (src/modules/hooks.ts). */
+  hooks?: Pick<Hooks, 'emit'>;
 }
 
 /** What an alert state keeps besides its kind's own facts. */
@@ -181,6 +184,42 @@ export class AlertService {
   }
 
   /**
+   * An alert of a module's own (src/modules), under a key it chose (`<module>:<what>:<site id>`):
+   * emailed once while it stands, tried again like the core's when the relay did not take it.
+   * `on`: the module's own switch for this kind; off still marks it said, so turning the switch
+   * on later does not send an old one.
+   */
+  async raise(key: string, siteId: number | null, on: boolean, message: () => [string, string[]]): Promise<void> {
+    const row = this.state(key);
+    const detail = parse<Delivery>(row?.detail);
+    const since = row?.since ?? Date.now();
+    // It stands before its email goes, so one that is ended while that is on its way does not come back.
+    if (!row) this.put({ key, siteId, since, notifiedAt: null, detail: JSON.stringify(detail) });
+    const { next, notifiedAt } = await this.deliver(detail, row?.notifiedAt ?? null, on, message);
+    if (this.state(key)?.since !== since) return;
+    this.put({ key, siteId, since, notifiedAt, detail: JSON.stringify(next) });
+  }
+
+  /** The alert under `key` is over: its recovery email goes when the alert itself was said. Returns whether one stood. */
+  async clear(key: string, on: boolean, message?: (since: number) => [string, string[]]): Promise<boolean> {
+    const row = this.state(key);
+    if (!row) return false;
+    this.drop(key);
+    const detail = parse<Delivery>(row.detail);
+    if (message && on && detail.raised && row.notifiedAt !== null) {
+      const [subject, lines] = message(row.since);
+      await this.send(subject, lines);
+    }
+    return true;
+  }
+
+  /** Whether an alert stands under `key`, and since when. */
+  standing(key: string): { since: number; notifiedAt: number | null } | null {
+    const row = this.state(key);
+    return row ? { since: row.since, notifiedAt: row.notifiedAt } : null;
+  }
+
+  /**
    * One uptime probe of a site, hosted or not, that actually ran. Down after DOWN_AFTER failures
    * in a row; back up at the first good answer once that was due.
    */
@@ -191,6 +230,7 @@ export class AlertService {
     if (reading.ok) {
       if (!row) return;
       this.drop(key);
+      if (detail.fails >= DOWN_AFTER) this.s.hooks?.emit('site.up', { siteId: site.id, slug: site.slug, downSince: row.since });
       if (detail.fails >= DOWN_AFTER && this.recoveryDue(row, detail) && this.enabled('alertsSiteDown')) {
         await this.send(`${site.title} is back up`, [
           `${this.addressOf(site)} answers again. It was down for ${duration(Date.now() - row.since)}, from ${utc(row.since)}.`,
@@ -203,6 +243,7 @@ export class AlertService {
     const now = Date.now();
     let next: DownDetail = { ...detail, fails: detail.fails + 1, status: reading.status, error: reading.error ?? null };
     let notifiedAt = row?.notifiedAt ?? null;
+    if (next.fails === DOWN_AFTER) this.s.hooks?.emit('site.down', { siteId: site.id, slug: site.slug, since: row?.since ?? now });
     if (next.fails >= DOWN_AFTER) {
       ({ next, notifiedAt } = await this.deliver(next, notifiedAt, this.enabled('alertsSiteDown'), () => {
         // The probe's own reason when it has one: "No answer within 15 s", a refused connection.

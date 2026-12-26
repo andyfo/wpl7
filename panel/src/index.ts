@@ -43,6 +43,8 @@ import { VulnerabilityFeedService } from './services/vulnerabilities.js';
 import { RecipeCatalog } from './services/catalog.js';
 import { LicenseService } from './services/licenses.js';
 import { PanelFiles } from './services/panelFiles.js';
+import { SiteHooks } from './services/siteHooks.js';
+import { clearAfterChange } from './services/siteCaches.js';
 import { CatalogSyncService } from './services/catalogSync.js';
 import { WpInventoryService } from './services/wpInventory.js';
 import { WpBulkService } from './services/wpBulk.js';
@@ -55,7 +57,10 @@ import { FirewallSyncService } from './services/firewallSync.js';
 import { AppRoutesService } from './services/appRoutes.js';
 import { AppsService } from './services/apps.js';
 import { PhpUpdatesService } from './services/phpUpdates.js';
-import { SearchConsoleService } from './services/searchConsole.js';
+import { Hooks } from './modules/hooks.js';
+import { ModuleHost } from './modules/host.js';
+import { guardedFetch } from './lib/guardedFetch.js';
+import { INSTALLED_MODULES } from './modules/installed.js';
 import { AttackDetector } from './services/attackDetector.js';
 import { IntegrityManifests } from './services/integrityManifests.js';
 import { MalwareScanService } from './services/malwareScan.js';
@@ -261,9 +266,14 @@ async function main(): Promise<void> {
   core.siteCron = new SiteCronService(core);
   core.apps = new AppsService(core);
   core.phpUpdates = new PhpUpdatesService(core);
-  core.searchConsole = new SearchConsoleService(db, config, settings, dns, core.connections, log);
+  // The modules (src/modules): set up once the core they sit on is, and before the worker, the
+  // schedulers and the server, which take their job types, tasks and routes.
+  core.modules = new ModuleHost(INSTALLED_MODULES, settings, log);
+  core.hooks = new Hooks(log, (owner) => core.modules.enabled(owner), (owner, work) => void core.modules.track(owner, work));
+  core.siteHooks = new SiteHooks({ hooks: core.hooks, panelFiles, log, clearCaches: (site) => clearAfterChange(core, site) });
+  core.modules.load({ core, hooks: core.hooks, fetch: (url, init) => fetch(url, init), pageFetch: guardedFetch(), log });
   // The hourly check of each external site and every uptime probe are what the alerts hear from.
-  core.connections.attachEvents({ checked: (site, conn) => core.alerts.connectorChecked(site, conn) });
+  core.connections.attachEvents({ checked: (site, conn) => core.alerts.connectorChecked(site, conn), hooks: core.hooks });
   core.monitor.attachExternal(core.connections, {
     probed: (site, reading) => core.alerts.probed(site, reading),
     certificate: (site, expiresAt) => core.alerts.certificate(site, expiresAt),

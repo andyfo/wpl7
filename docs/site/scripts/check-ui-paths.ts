@@ -8,7 +8,8 @@
  *
  * "Exists" means the text is a string literal or JSX text in panel/web/src, or in what it shows
  * from elsewhere: panel/shared (finding kinds, job names, key levels) and the built-in schedule
- * names in panel/src/jobs/schedulers.ts. Compared after collapsing whitespace, ignoring case, a
+ * names in panel/src/jobs/schedulers.ts and the modules' tasks.ts. Compared after collapsing
+ * whitespace, ignoring case, a
  * trailing " →", "…" or ":", and a trailing "(…)" such as a count. The TSX is turned
  * into plain JavaScript with esbuild first (the copy tsx itself depends on), so JSX text arrives
  * as string literals and an apostrophe in it cannot derail the reading.
@@ -173,7 +174,7 @@ export const normalize = (label: string): string =>
     .toLowerCase();
 
 /** Where the interface's words are: the web app, the shared modules it imports, the schedule names the API sends. */
-export const UI_TEXT_SOURCES = ['panel/web/src/**/*.{ts,tsx}', 'panel/shared/**/*.ts', 'panel/src/jobs/schedulers.ts'];
+export const UI_TEXT_SOURCES = ['panel/web/src/**/*.{ts,tsx}', 'panel/shared/**/*.ts', 'panel/src/jobs/schedulers.ts', 'panel/src/modules/*/tasks.ts'];
 
 /** Every text the panel's interface holds, normalized, each also without a trailing "(…)". */
 export async function panelTexts(): Promise<Set<string>> {
