@@ -140,7 +140,7 @@ export const marketing: PanelModule<MarketingRuntime> = {
       settingsKeys: [...SEARCH_CONSOLE_KEYS, ...MARKETING_SETTINGS_KEYS, RANKING_SETTINGS_KEY, REPORT_SENT_KEY],
       // The IndexNow key files and verification files leave the sites with the module, and come back with it.
       switched: async (on) => {
-        const { done, skipped } = await placeSiteFiles(m, on);
+        const [{ done, skipped }] = await Promise.all([placeSiteFiles(m, on), on ? m.noteAllAgain() : null]);
         if (done + skipped > 0) m.log.info(`Marketing: files ${on ? 'put back in' : 'taken out of'} ${done} sites${skipped > 0 ? `, ${skipped} skipped` : ''}`);
       },
       forget: async () => {

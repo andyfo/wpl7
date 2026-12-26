@@ -34,10 +34,7 @@ export function registerMarketingRoutes(app: FastifyInstance, core: CoreServices
     if (req.body.notify === false) m.dropWaiting(site.id);
     // Its robots.txt lines and feed hub follow at the next cron run.
     if (req.body.aiTraining !== undefined || req.body.notify !== undefined) core.siteHooks.forget(site.id);
-    // Whoever turned it on may change a page right after.
-    if (turnedOn && m.sendsSince(site.id) !== null && m.cannotOpen(site) === null && !core.worker.activeSiteJob(site.id)) {
-      await m.noteChanges(site).catch(() => core.siteHooks.forget(site.id));
-    }
+    if (turnedOn) await m.noteAgain(site);
     audit(req, 'marketing', site.slug, 'change', req.body);
     return m.dto(site);
   });

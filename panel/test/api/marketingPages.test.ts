@@ -458,12 +458,33 @@ describe('Marketing: what changed while it was not sent', () => {
     expect([waiting(), m.sitemapsDue.size]).toEqual([[], 0]);
     await cronRun({ overflow: 0 });
     expect([waiting(), m.sitemapsDue.size]).toEqual([[' changed'], 1]);
-    // Of the one site it is in place at once. After Marketing's own switch the next cron runs put it into all.
-    expect(placed).toEqual(how === 'Marketing' ? [] : ['wp-app: notes']);
+    // Its plugin is in place at once, as someone may change a page right after.
+    expect(placed).toEqual(['wp-app: notes']);
   });
 
-  it('has WordPress note its pages from the next cron run on, when the plugin could not be put in place at once', async () => {
-    const { world, site, turn, call, placed } = await setUp('wordpress', 'Send changed pages');
+  it('puts the plugin back in every site that sends its changes, until Marketing is switched off again', async () => {
+    const { world, m, turn, call, placed } = await setUp('wordpress', 'Marketing');
+    for (const slug of ['two', 'three', 'quiet', 'new']) addSite(world, slug, [`${slug}.example.com`]);
+    const id = (slug: string) => world.db.select().from(sites).all().find((s) => s.slug === slug)!.id;
+    for (const slug of ['two', 'three', 'quiet']) m.update(id(slug), { setUpAt: 1, notify: slug !== 'quiet' });
+    await turn(false);
+    await turn(true);
+    expect(placed).toEqual(['wp-app: notes', 'wp-two: notes', 'wp-three: notes']);
+    await turn(false);
+    placed.length = 0;
+    // Off again while the first one is written: the others are left as they are.
+    const { siteFiles } = world.core.servers.handleFor(1);
+    const put = siteFiles.putDropIn;
+    siteFiles.putDropIn = async (...args) => {
+      await call('PUT', '/api/modules/marketing', { enabled: false });
+      return put(...args);
+    };
+    await turn(true);
+    expect(placed).toEqual(['wp-app: notes']);
+  });
+
+  it.each(switches)('has WordPress note its pages from the next cron run on, when the plugin could not be put in place at once: %s', async (how) => {
+    const { world, site, turn, call, placed } = await setUp('wordpress', how);
     const { siteFiles } = world.core.servers.handleFor(1);
     const put = siteFiles.putDropIn;
     siteFiles.putDropIn = async () => {

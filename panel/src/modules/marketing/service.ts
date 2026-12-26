@@ -491,6 +491,23 @@ export class MarketingService {
     if (server.row.status !== 'unreachable') await this.core.siteHooks.ensure(server, site);
   }
 
+  /**
+   * The same once sending is turned on again, for one site or with Marketing for all: someone may change a page
+   * right after. Not while a job works on the site, which may put other files in place.
+   */
+  async noteAgain(site: SiteRow): Promise<void> {
+    if (this.sendsSince(site.id) === null || this.cannotOpen(site) !== null || this.core.worker.activeSiteJob(site.id)) return;
+    await this.noteChanges(site).catch(() => this.core.siteHooks.forget(site.id));
+  }
+
+  /** Marketing was switched on: every site that sends its changes, one after another. */
+  async noteAllAgain(): Promise<void> {
+    for (const { siteId } of this.core.db.select({ siteId: mktSites.siteId }).from(mktSites).where(isNotNull(mktSites.setUpAt)).all()) {
+      const site = this.site(siteId);
+      if (site && this.isOn) await this.noteAgain(site);
+    }
+  }
+
   aiTrainingOf(row: MktSiteRow | undefined): AiTraining {
     return (row?.aiTraining as AiTraining | null) ?? this.settings.get().aiTraining;
   }
