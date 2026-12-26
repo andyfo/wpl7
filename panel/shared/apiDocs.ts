@@ -1145,6 +1145,17 @@ export const API_DOC_GROUPS: ApiDocGroup[] = [
         level: 'manage',
       },
       {
+        method: 'GET',
+        path: '/api/sites/:slug/wp/rest',
+        summary: "List and read the site's content: pages, posts, media, menus, users and settings, drafts included",
+        input:
+          '?route=<a wp/v2 route with its own query, percent-encoded in a URL, e.g. "wp/v2/pages?status=any&per_page=100&_fields=id,slug,status,title", or "wp/v2/pages/5?context=edit&_fields=id,title.raw,content.raw" for the source without rendering the page, which WordPress before 5.3 answers with the id alone>',
+        returns:
+          "{status, total, totalPages, body} - WordPress's answer, whatever its status, body as JSON | 400 for a route outside wp/v2 or one a plugin answers, or an answer over 1 MB",
+        level: 'manage',
+        levelReason: "Reads as the site's administrator: drafts, private pages and users' email addresses",
+      },
+      {
         method: 'POST',
         path: '/api/sites/:slug/wp/rest',
         summary: "Call one of the site's WordPress REST API routes, optionally signed in with an application password",

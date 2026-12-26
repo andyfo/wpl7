@@ -18,6 +18,7 @@ on:
       - panel/src/services/siteSpec.ts
       - panel/src/services/siteStack.ts
       - panel/src/services/wpCachePhp.ts
+      - panel/src/services/wpRest.ts
       - panel/src/jobs/handlers/sites.ts
       - panel/test/engine/phpSite.test.ts
       - panel/test/engine/siteHardening.test.ts

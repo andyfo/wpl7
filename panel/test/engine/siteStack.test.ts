@@ -66,7 +66,7 @@ import {
 import { MAIL_CONTAINER, MARIADB_CONTAINER, TRAEFIK_CONTAINER } from '../../src/services/stack.js';
 import { DEFAULT_PERMALINK_STRUCTURE, WpService } from '../../src/services/wp.js';
 import { renderWpCachePhp } from '../../src/services/wpCachePhp.js';
-import { sendWpRest } from '../../src/services/wpRest.js';
+import { readWpRest, sendWpRest } from '../../src/services/wpRest.js';
 import { makeTestConfig, makeWorld, waitFor as waitUntil, type TestWorld } from '../helpers.js';
 
 const ENABLED = process.env.WPL7_ENGINE_TESTS === '1';
@@ -1843,6 +1843,47 @@ if (strpos($_SERVER['REQUEST_URI'] ?? '', '/t/login-late/') === 0) add_action('t
 
       const created = await sendWpRest(dockerService, SITE, { ...call, method: 'POST', route: 'wp/v2/posts', body: { title: 'By the REST tool', status: 'draft' } });
       expect(created.status, created.body.slice(0, 300)).toBe(201);
+    });
+
+    it('reading content inside WordPress: drafts too, as the administrator, and the database stays as it was', async () => {
+      const read = (route: string, admin: string | null = ADMIN) => readWpRest(new WpService(dockerService), SITE, { route, admin, timeoutMs: 45_000 });
+      const draft = async (title: string, content = '') =>
+        Number(await wp('post', 'create', '--post_type=page', '--post_status=draft', `--post_title=${title}`, `--post_content=${content}`, '--porcelain'));
+      const id = await draft('Quince');
+      expect(await read('wp/v2/pages?status=any&search=Quince&_fields=id,status,title')).toEqual({
+        status: 200,
+        total: 1,
+        totalPages: 1,
+        body: [{ id, status: 'draft', title: { rendered: 'Quince' } }],
+      });
+      // Over HTTP this moves the page to the trash.
+      expect((await read(`wp/v2/pages/${id}?_method=DELETE`)).body).toMatchObject({ id, status: 'draft' });
+      expect(await wp('post', 'get', String(id), '--field=post_status')).toBe('draft');
+      // An administrator the panel does not know: the site's first.
+      expect((await read('wp/v2/users/me?context=edit', null)).body).toMatchObject({ username: ADMIN, roles: ['administrator'] });
+      expect(await read('wp/v2/pages/999999')).toMatchObject({ status: 404, body: { code: 'rest_post_invalid_id' } });
+
+      // An empty Navigation block publishes a menu when it is rendered on a site without one.
+      const menus = () => wp('post', 'list', '--post_type=wp_navigation', '--post_status=any', '--format=count');
+      for (const menu of (await wp('post', 'list', '--post_type=wp_navigation', '--post_status=any', '--format=ids')).split(' ').filter(Boolean)) await wp('post', 'delete', menu, '--force');
+      const page = await draft('Medlar', '<!-- wp:navigation /-->');
+      expect((await read(`wp/v2/pages/${page}?_fields=content`)).body).toMatchObject({ content: { rendered: expect.stringContaining('wp-block-navigation') } });
+      expect(await menus()).toBe('0');
+      await wp('eval', `apply_filters('the_content', get_post(${page})->post_content);`);
+      expect(await menus()).toBe('1');
+    });
+
+    it("only WordPress's own code answers a read, and it answers all of wp/v2", async () => {
+      // Should WordPress ever answer one from elsewhere, reads would refuse it as a plugin's.
+      const others = await wp(
+        'eval',
+        String.raw`$own = dirname((new ReflectionClass('WP_REST_Server'))->getFileName()) . '/';
+foreach (rest_get_server()->get_routes('wp/v2') as $route => $handlers) foreach ($handlers as $h) {
+  if (!empty($h['methods']['GET']) && strpos((new ReflectionClass($h['callback'][0]))->getFileName(), $own) !== 0) echo "$route
+";
+}`,
+      );
+      expect(others).toBe('');
     });
 
     it('PATH_INFO permalinks', async () => {

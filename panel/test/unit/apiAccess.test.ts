@@ -45,6 +45,8 @@ const EXCEPTIONS: Record<string, string> = {
   'GET /api/sites/:slug/godmode/chats': 'manage',
   'GET /api/sites/:slug/godmode/agents': 'manage',
   'GET /api/sites/:slug/godmode/chats/:chatId': 'manage',
+  // The site's content as its administrator sees it: drafts, private pages, users' addresses.
+  'GET /api/sites/:slug/wp/rest': 'manage',
   'GET /api/backups/:id/download': 'manage',
   // A PHP site's cron lines: commands, and what their last runs printed.
   'GET /api/sites/:slug/cron': 'manage',

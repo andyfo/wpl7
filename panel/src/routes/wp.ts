@@ -16,6 +16,7 @@ import {
   wpPluginNameSchema,
   wpResetPasswordBody,
   wpRestBody,
+  wpRestReadQuery,
   wpTestEmailBody,
   wpUpdateOneBody,
   waitsOnGodmode,
@@ -596,4 +597,23 @@ export function registerWpRoutes(app: FastifyInstance, deps: AppDeps): void {
     if (res.status === null) throw badGateway(`The site did not answer: ${res.error ?? 'no answer came back'}`);
     return res;
   });
+
+  /**
+   * The site's own content - pages, posts, media, users, settings - as its administrator reads it,
+   * drafts included. The site's database takes no changes meanwhile (services/wpRest.ts), which is
+   * what lets an AI app list a site's pages without asking, where the POST above and `/wp/cli` run
+   * whatever they are given.
+   */
+  r.get(
+    '/api/sites/:slug/wp/rest',
+    { schema: { params: slugParams, querystring: wpRestReadQuery }, config: { rateLimit: { max: 60, timeWindow: 60_000 } } },
+    async (req) => {
+      const { backend } = await reachableSite(req.params.slug);
+      try {
+        return await backend.readRest(req.query.route, { timeoutMs: 45_000 });
+      } finally {
+        backend.close();
+      }
+    },
+  );
 }

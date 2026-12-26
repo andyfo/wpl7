@@ -359,7 +359,7 @@ same(
     'help without words: a usage line and each command with its summary'
 );
 same(WPL7_Connect_Commands::overview([]), "usage: wp <command> [<args>...]\n\nNo commands are registered with WPL7 Connect.\n", 'help without words, none registered');
-foreach (['commands', 'help', 'run', 'rest'] as $action) {
+foreach (['commands', 'help', 'run', 'rest', 'read'] as $action) {
     same(WPL7_Connect_Server::answers_after_load($action), true, "query transport: $action is answered on wp_loaded");
 }
 foreach (['ping', 'info', 'snapshot', 'update', 'op', 'rollback', 'component', 'login', 'disconnect', 'RUN', 'run ', '', null, ['run']] as $action) {
@@ -425,6 +425,7 @@ foreach ([
     'a core update that goes on' => [['update', ['op' => 'aaaaaaaaaaaaaaaa', 'kind' => 'core', 'version' => '7.1.3'], ['op' => 'aaaaaaaaaaaaaaaa', 'state' => 'running'], true], 'Updating WordPress to 7.1.3'],
     'a core update done' => [['update', ['kind' => 'core', 'version' => '7.1.3'], $done(true, '7.1.2', '7.1.3'), true], 'Updated WordPress 7.1.2 → 7.1.3'],
     'a REST request, without its query or body' => [['rest', ['method' => 'GET', 'route' => '/wp/v2/posts', 'query' => 'search=secret', 'body' => ['a' => 'secret']], ['status' => 200], true], 'REST GET /wp/v2/posts'],
+    'a read, without its query' => [['read', ['route' => '/wp/v2/pages', 'query' => 'search=secret', 'user' => '1'], ['status' => 200], true], 'REST GET /wp/v2/pages'],
     'a command, without its values or stdin' => [['run', ['args' => ['godmode', 'chat', 'send', '--new', '--message=-'], 'stdin' => 'secret'], ['exit_code' => 0], true], 'Command: godmode chat send'],
     'a command\'s free text stays out' => [['run', ['args' => ['hello', 'My Secret Words']], ['exit_code' => 0], true], 'Command: hello'],
     'help' => [['help', ['words' => ['godmode', 'chat']], ['text' => ''], true], 'Help: godmode chat'],
@@ -443,7 +444,7 @@ foreach (['ping', 'op', 'files', 'range', 'bundle', 'tables', 'sql'] as $action)
 same(WPL7_Connect_Server::summary('snapshot', ['op' => 'continue'], [], true), null, 'log: no row for snapshot continue');
 $long = WPL7_Connect_Server::summary('rollback', ['op' => 'a', 'items' => array_fill(0, 40, ['kind' => 'plugin', 'slug' => str_repeat('é', 60)])], [], true);
 same(is_string($long) && preg_match('//u', $long) === 1 && preg_match_all('/./su', $long) <= 255, true, 'log: at most 255 characters, cut on a character');
-same(count(array_diff(WPL7_Connect_Server::ACTIONS, WPL7_Connect_Server::UNLOGGED, ['snapshot'])), 22, 'log: every other action writes a row');
+same(count(array_diff(WPL7_Connect_Server::ACTIONS, WPL7_Connect_Server::UNLOGGED, ['snapshot'])), 23, 'log: every other action writes a row');
 
 // The panel's changes to files and the database: by the path or the count, never the content or the SQL.
 foreach ([

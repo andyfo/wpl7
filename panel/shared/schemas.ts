@@ -1373,6 +1373,34 @@ export const wpRestBody = z
   .refine(noBodyOnGet, noBodyOnGetIssue);
 
 /**
+ * Whether `GET /wp/rest` takes this route: `wp/v2`, where a site's content is, without its
+ * `block-renderer`, which draws any block with any attributes, so it fetches whatever address it is
+ * given (an RSS block's feed). WordPress matches a route whatever its case. What keeps the read from
+ * changing anything, also where a plugin put a route of its own into `wp/v2`, is how it is run
+ * (src/services/wpRest.ts).
+ */
+export function isWpReadRoute(input: string): boolean {
+  const { route } = splitRestRoute(input);
+  return /^\/wp\/v2(\/|$)/.test(route) && !/^\/wp\/v2\/block-renderer(\/|$)/i.test(route);
+}
+
+export const wpRestReadQuery = z
+  .object(
+    {
+      route: wpRestRoute
+        .refine(
+          isWpReadRoute,
+          'only wp/v2 routes are read here, block-renderer aside; send any other request with POST /api/sites/{slug}/wp/rest',
+        )
+        // A slash after the route, which WordPress takes off itself only when it is asked over HTTP.
+        .transform((r) => r.replace(/^([^?]*?)\/+(?=\?|$)/, '$1')),
+    },
+    // `?route=wp/v2/pages&per_page=50`: WordPress would never see the second one.
+    { error: (issue) => (issue.code === 'unrecognized_keys' ? "WordPress's own parameters go inside route: wp/v2/pages?per_page=50, percent-encoded in a URL" : undefined) },
+  )
+  .strict();
+
+/**
  * A WP Godmode chat's id: a UUID, which the plugin writes in lower case - so one pasted in upper
  * case is taken, and lowered before it reaches `wp godmode`.
  */
