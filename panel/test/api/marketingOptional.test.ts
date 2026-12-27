@@ -73,7 +73,7 @@ function opened(t: Panel, home: string): void {
 async function elsewhere(t: Panel, blogPublic: 0 | 1 | null = 1) {
   const files = shopFiles();
   const own = Object.keys(files);
-  const { fake } = await externalWorld({ world: t.world, pluginVersion: '1.1.1', fake: { files } });
+  const { fake } = await externalWorld({ world: t.world, pluginVersion: '1.2.1', fake: { files } });
   fake.blogPublic = blogPublic;
   opened(t, SHOP);
   return { fake, site: siteRow(t.world), written: () => Object.keys(files).filter((path) => !own.includes(path)) };
@@ -520,7 +520,7 @@ describe("Marketing: a connected site's own setting for search engines", () => {
   it.each([
     [1, [[A]], 0],
     [0, [], 0],
-    // WPL7 Connect before 1.1.1 does not say.
+    // WPL7 Connect before 1.2.1 does not say.
     [null, [[A]], 0],
   ] as const)('has its changed pages sent, or dropped: %s', async (blogPublic, sent, left) => {
     const { m, net, site } = await waiting(blogPublic);

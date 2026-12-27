@@ -672,7 +672,7 @@ export class ConnectionsService {
 
   /**
    * Whether the site's WordPress lets search engines in, asked now. Null when the site does not answer, or once
-   * `canceled` says that nobody wants to know any more. A WPL7 Connect before 1.1.1 does not say: that is taken as yes.
+   * `canceled` says that nobody wants to know any more. A WPL7 Connect before 1.2.1 does not say: that is taken as yes.
    */
   async searchEnginesAllowed(site: SiteRow, opts: { canceled?: () => boolean } = {}): Promise<boolean | null> {
     const row = this.findForSite(site.id);

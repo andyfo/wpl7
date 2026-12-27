@@ -8,7 +8,7 @@ import type { WpBulkOpResult } from '../../shared/types.js';
 import type { ServerHandle } from '../servers/registry.js';
 import type { JobContext } from '../jobs/context.js';
 import { probeSite, requireRunning, siteDomains } from '../jobs/handlers/shared.js';
-import { conflict } from '../lib/errors.js';
+import { badGateway, conflict } from '../lib/errors.js';
 import { CONNECT_PLUGIN, isExternal } from '../lib/siteKind.js';
 import type { RunResult } from './docker.js';
 import type { CoreServices } from './index.js';
@@ -16,10 +16,10 @@ import type { PluginChange } from './wp.js';
 import { storedZipPluginFolder } from '../lib/pluginZip.js';
 import type { ScanLog } from './wpInventory.js';
 import { createAdminLoginLink, type AdminLoginLink } from './adminLogin.js';
-import { restTargetOf, sendWpRest, type WpRestResponse } from './wpRest.js';
+import { readRefusal, readWpRest, readingOf, restTargetOf, sendWpRest, type WpRestReading, type WpRestResponse } from './wpRest.js';
 import { PluginSourceError } from './pluginClient.js';
 import { clearPluginLeftovers } from './pluginLeftovers.js';
-import { UnknownCommandError, connectGlobalFlags, type ConnectClient, type Rescue } from './connectClient.js';
+import { CONNECT_READ_VERSION, UnknownCommandError, connectGlobalFlags, type ConnectClient, type Rescue } from './connectClient.js';
 import type { WpRestMethod } from '../../shared/schemas.js';
 
 /** A request to a site's REST API: what `/wp/rest` and a `wp.rest` job carry. */
@@ -87,6 +87,8 @@ export interface SiteBackend {
   /** `wp help <words>`: what a command's help says, exit code and all. */
   help(words: string[]): Promise<RunResult>;
   rest(call: RestCall, opts: { timeoutMs: number; bodyCap: number }): Promise<WpRestResponse>;
+  /** A GET of one of its own REST routes as the site's administrator, run inside WordPress with the database read-only. */
+  readRest(route: string, opts: { timeoutMs: number }): Promise<WpRestReading>;
   loginLink(): Promise<AdminLoginLink>;
   close(): void;
 }
@@ -308,6 +310,10 @@ export class ContainerBackend implements SiteBackend {
     return sendWpRest(this.server.docker, this.site.containerName, { ...call, ...restTargetOf(this.site, this.s.config), ...opts });
   }
 
+  readRest(route: string, opts: { timeoutMs: number }): Promise<WpRestReading> {
+    return readWpRest(this.server.wp, this.site.containerName, { route, admin: this.site.wpAdminUser, ...opts });
+  }
+
   loginLink(): Promise<AdminLoginLink> {
     return createAdminLoginLink(this.server, this.site, this.s.config, this.s.panelFiles);
   }
@@ -392,8 +398,16 @@ export class ConnectorBackend implements SiteBackend {
     return { plugins: answer.plugins, themes: answer.themes, core, partial: answer.partial || core === null };
   }
 
+  /**
+   * The administrator the site acts as, by id. By login the plugin could take another one: digits
+   * for an id, and what looks like an email address for whoever has that address.
+   */
+  private actAs(): string | null {
+    return this.conn.actAsUserId === null ? null : String(this.conn.actAsUserId);
+  }
+
   async actor(): Promise<string | undefined> {
-    return this.conn.actAsLogin ?? undefined;
+    return this.actAs() ?? undefined;
   }
 
   /**
@@ -644,8 +658,28 @@ export class ConnectorBackend implements SiteBackend {
     }
   }
 
+  /** WPL7 Connect's `read` (section 6): a GET inside WordPress with the database read-only, as that administrator. */
+  async readRest(input: string, opts: { timeoutMs: number }): Promise<WpRestReading> {
+    const nobody = () => conflict(`"${this.site.slug}" has no administrator to act as. Choose one on its Settings tab.`);
+    const user = this.actAs();
+    if (!user) throw nobody();
+    const { route, query } = splitRestRoute(input);
+    try {
+      const answer = await this.client().read({ route, ...(query ? { query } : {}), user }, opts.timeoutMs);
+      this.remember();
+      return readingOf(answer);
+    } catch (err) {
+      if (!(err instanceof PluginSourceError)) throw err;
+      const detail = err.details?.detail;
+      if (err.code === 'not_found' && detail === 'action') {
+        throw conflict(`WPL7 Connect on the site is too old for this: update it to ${CONNECT_READ_VERSION} or later`);
+      }
+      throw detail === 'user' ? nobody() : (readRefusal(detail) ?? badGateway(err.message));
+    }
+  }
+
   async loginLink(): Promise<AdminLoginLink> {
-    const link = await this.client().login(this.conn.actAsLogin);
+    const link = await this.client().login(this.actAs());
     this.remember();
     return { url: link.url, user: link.user, expiresInSeconds: link.expiresIn };
   }

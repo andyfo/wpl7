@@ -14,11 +14,13 @@ sources:
   - panel/src/mcp/tools.ts
   - panel/src/routes/files.ts
   - panel/src/services/uploadLinks.ts
+  - panel/src/services/wpRest.ts
   - panel/src/lib/panelUrl.ts
   - panel/shared/oauth.ts
 ---
 
 import Screenshot from '~/components/Screenshot.astro';
+import Since from '~/components/Since.astro';
 
 The panel is an [MCP](/docs/reference/glossary/#mcp) server. An AI app connects to
 `https://panel.example.com/mcp` and works in the panel through the REST API, at the level you
@@ -77,6 +79,27 @@ under `servers`, with `"type": "http"`.
 Apps have the three levels of [API keys](/docs/integrations/api/): **Read only**, **Manage** and
 **Full**. Change an app's level under **Connected apps** at any time, and its next call has the new
 one. An app sees only the [tools](/docs/integrations/mcp-tools/) its level can use.
+
+## Let an app read without asking
+
+An app shows a tool's title while it uses the tool, and may ask you first. The two to know:
+
+| Title | What it covers |
+|---|---|
+| **Read from WPL7** | Looking things up. It changes nothing in the panel or in a site's database |
+| **Run, delete or overwrite in WPL7** | Every WP-CLI and shell command, even one that only lists something. Also deleting, restoring and stopping |
+
+If the app can remember your answer, you can allow **Read from WPL7** for good and let it ask about
+the other one.
+
+<Since v="0.7.0" /> **Read from WPL7** also lists and reads a site's pages, posts, media, menus, users
+and settings. This needs **Manage** or **Full**, because the answer holds drafts, private pages and
+users' email addresses.
+
+When an app reads a page's content, WordPress renders the page, as if you had opened it. A page that
+sends an email or calls another service when it opens does so then too, even a draft. An app can read
+the source alone with `context=edit&_fields=id,title.raw,content.raw`, which renders nothing. WordPress
+before 5.3 answers that with the page's id only.
 
 ## Use several panels in one app
 
@@ -169,6 +192,10 @@ The panel is its own OAuth authorization server, and `/mcp` is its only resource
 
 - Some endpoints are never reachable through MCP, whatever the level: signing in, admin accounts,
   API keys, the activity log, binary downloads, the terminal, and uploads other than a site's files.
+- **Read from WPL7** reads a site's content through WordPress's own `wp/v2` routes, at most 1 MB at a
+  time. A plugin's routes, such as WooCommerce's, go through **Run, delete or overwrite in WPL7**.
+- On a [site hosted elsewhere](/docs/sites/external/), reading its content needs WPL7 Connect 1.2.0 or
+  later.
 - Upload links live in the panel's memory. A restart of the panel ends them, and the app asks for a
   new one.
 - An app or key can have 20 unfinished upload links at once.

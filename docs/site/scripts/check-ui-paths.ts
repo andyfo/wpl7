@@ -8,11 +8,11 @@
  *
  * "Exists" means the text is a string literal or JSX text in panel/web/src, or in what it shows
  * from elsewhere: panel/shared (finding kinds, job names, key levels) and the built-in schedule
- * names in panel/src/jobs/schedulers.ts and the modules' tasks.ts. Compared after collapsing
- * whitespace, ignoring case, a
- * trailing " →", "…" or ":", and a trailing "(…)" such as a count. The TSX is turned
- * into plain JavaScript with esbuild first (the copy tsx itself depends on), so JSX text arrives
- * as string literals and an apostrophe in it cannot derail the reading.
+ * names in panel/src/jobs/schedulers.ts and the modules' tasks.ts, or in panel/src/mcp/tools.ts,
+ * whose tool titles an AI app shows. Compared after collapsing whitespace, ignoring case, a trailing
+ * " →", "…" or ":", and a trailing "(…)" such as a count. The TSX is turned into plain JavaScript with
+ * esbuild first (the copy tsx itself depends on), so JSX text arrives as string literals and an
+ * apostrophe in it cannot derail the reading.
  *
  * Labels that belong to other software, and bold words that are emphasis, go in IGNORE below.
  * Generated pages are not checked. Prints a Markdown report and always exits 0.
@@ -173,8 +173,8 @@ export const normalize = (label: string): string =>
     .trim()
     .toLowerCase();
 
-/** Where the interface's words are: the web app, the shared modules it imports, the schedule names the API sends. */
-export const UI_TEXT_SOURCES = ['panel/web/src/**/*.{ts,tsx}', 'panel/shared/**/*.ts', 'panel/src/jobs/schedulers.ts', 'panel/src/modules/*/tasks.ts'];
+/** Where the interface's words are: the web app, the shared modules it imports, the schedule names the API sends, the MCP tools' titles. */
+export const UI_TEXT_SOURCES = ['panel/web/src/**/*.{ts,tsx}', 'panel/shared/**/*.ts', 'panel/src/jobs/schedulers.ts', 'panel/src/modules/*/tasks.ts', 'panel/src/mcp/tools.ts'];
 
 /** Every text the panel's interface holds, normalized, each also without a trailing "(…)". */
 export async function panelTexts(): Promise<Set<string>> {
@@ -271,7 +271,7 @@ export async function checkUiPaths(): Promise<UiPathReport> {
       : [
           '### UI labels',
           '',
-          `${missing.length} of ${checked} UI labels and path steps were not found in the panel's own text (\`panel/web/src\`, \`panel/shared\`, the schedule names). ` +
+          `${missing.length} of ${checked} UI labels and path steps were not found in the panel's own text (\`panel/web/src\`, \`panel/shared\`, the schedule names, the MCP tools). ` +
             'Fix the page, or the panel if its label is wrong. Labels of other software go in IGNORE in `docs/site/scripts/check-ui-paths.ts`.',
           '',
           ...(missing.length > 10 ? [`<details><summary>The ${missing.length} labels</summary>`, ''] : []),

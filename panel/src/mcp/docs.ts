@@ -64,6 +64,7 @@ export function docsOverview(access: AccessLevel) {
       'Anything slow answers 202 with {job}: call wpl7_wait_for_job with its id until done is true. The job\'s result and log say what happened.',
       'One job per site at a time: a second change while one runs answers 409 job_conflict naming the running job. Wait for it, then retry.',
       'Errors are {code, message, details}. validation_error comes with details saying which field; ask this tool for the endpoint\'s schema.',
+      "A site's pages, posts, media, menus, users and settings are read with GET /api/sites/:slug/wp/rest, drafts included. It is a read, where WP-CLI is always a wpl7_api_dangerous call, even to list.",
       'Running commands, deleting, restoring, stopping and saving over files go through wpl7_api_dangerous, and much of it cannot be undone. Say what you are about to do before you do it.',
     ],
     groups: API_DOC_GROUPS.map((g) => ({

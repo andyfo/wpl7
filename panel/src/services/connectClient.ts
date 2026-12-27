@@ -82,7 +82,7 @@ export interface ConnectPing extends PingAnswer {
   loader?: boolean;
   fs_method?: string;
   file_mods?: boolean;
-  /** 1 while WordPress lets search engines in, else 0. Not there before 1.1.1. */
+  /** 1 while WordPress lets search engines in, else 0. Not there before 1.2.1. */
   blog_public?: number;
   offer_seen?: string | null;
 }
@@ -116,6 +116,19 @@ export interface RestAnswer {
   headers: Record<string, string>;
   body: string;
   truncated: boolean;
+}
+
+/** The first WPL7 Connect with `read`. */
+export const CONNECT_READ_VERSION = '1.2.0';
+
+function restAnswer(answer: Answer): RestAnswer {
+  const json = answer.json as Partial<RestAnswer> | null;
+  return {
+    status: Number(json?.status ?? 0),
+    headers: (json?.headers ?? {}) as Record<string, string>,
+    body: typeof json?.body === 'string' ? json.body : '',
+    truncated: json?.truncated === true,
+  };
 }
 
 export interface RunAnswer {
@@ -351,14 +364,12 @@ export class ConnectClient extends PluginClient {
   }
 
   async rest(params: { method: string; route: string; query?: string; body?: unknown; user?: string }, timeoutMs = 50_000): Promise<RestAnswer> {
-    const answer = await this.call('rest', params, { attempts: 1, timeoutMs });
-    const json = answer.json as Partial<RestAnswer> | null;
-    return {
-      status: Number(json?.status ?? 0),
-      headers: (json?.headers ?? {}) as Record<string, string>,
-      body: typeof json?.body === 'string' ? json.body : '',
-      truncated: json?.truncated === true,
-    };
+    return restAnswer(await this.call('rest', params, { attempts: 1, timeoutMs }));
+  }
+
+  /** A GET with the site's database read-only (section 6, read). CONNECT_READ_VERSION or later has it. */
+  async read(params: { route: string; query?: string; user: string }, timeoutMs = 50_000): Promise<RestAnswer> {
+    return restAnswer(await this.call('read', params, { attempts: 1, timeoutMs }));
   }
 
   async commands(): Promise<{ name: string; summary: string }[]> {

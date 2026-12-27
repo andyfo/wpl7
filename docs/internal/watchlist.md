@@ -70,6 +70,7 @@ for a reason; remove one once there is nothing left to watch.
 | [WordPress's shutdown, as WPL7 Connect answers an activation that ended PHP](#wordpresss-shutdown-as-wpl7-connect-answers-an-activation-that-ended-php) | Medium | 2026-12-20 07:50 UTC | WordPress 7.2.0 and trunk hold every line relied on; the one commit since (r66011) only adds a `require` to wp-settings.php; Docker test not run at this check |
 | [WP-CLI: a plugin's status after a failed install or activation](#wp-cli-a-plugins-status-after-a-failed-install-or-activation) | Low | 2026-11-20 09:58 UTC | WP-CLI 2.12.0: `--skip-plugins` lets go of `active_plugins` at `plugins_loaded`, so the listing has each plugin's real status; an activation that fails during `install --activate` is only a warning |
 | [WordPress 7.2: sudo mode and Application Passwords](#wordpress-72-sudo-mode-and-application-passwords) | Medium | 2026-12-08 19:26 UTC | 7.2.0 out 2026-12-08 without sudo mode; Application Passwords authenticate as in 7.1.5; tests not run at this check; retarget to 7.3 or remove, proposed |
+| [WordPress's REST API: reading with a read-only database](#wordpresss-rest-api-reading-with-a-read-only-database) | Medium | 2026-12-26 08:35 UTC | 7.2 is the latest: its 108 own handlers for a GET in `wp/v2` are all in `wp-includes/rest-api/`, and looked up through `rest_endpoints`; only `block-renderer`, which the panel refuses, fetches an address it is given; only `delete_option()` changes the object cache after a refused write; engine test not run at this check |
 | [WP Godmode's `godmode` command on WPL7 Connect](#wp-godmodes-godmode-command-on-wpl7-connect) | Medium | 2026-12-04 10:37 UTC | 2.0.3 registers it but is not released; 2.0.2 is the latest. The panel's calls pass in a Docker test; no chat ran. The docs name 2.0.3 |
 | [WordPress's answer to a fatal error](#wordpresss-answer-to-a-fatal-error) | Low | 2026-10-09 15:55 UTC | 500, as relied on |
 | [WordPress's default From address](#wordpresss-default-from-address) | Medium | 2026-12-14 19:13 UTC | `wordpress@` and the home URL's host without `www.`, on 7.2.0 and trunk; r65744 changes only comment notifications' header values |
@@ -1510,6 +1511,46 @@ for a reason; remove one once there is nothing left to watch.
   pass it (a filter, or the session's own) and tell the user before 7.2 is out. If Application
   Passwords change, check the panel's REST bridge and the docs that describe it.
 
+## WordPress's REST API: reading with a read-only database
+
+- **Priority:** Medium
+- **Last checked:** 2026-12-26 08:35 UTC. 7.2 is the latest release; trunk has the same files in
+  `wp-includes/rest-api/` and the same `class-wp-rest-server.php`. On 5.2, 5.3, 5.8, 5.9 and 7.2,
+  every handler WordPress itself has for a GET in `wp/v2` is a method of a class in that folder (47
+  in 5.2, 108 in 7.2), and nothing reads the stored routes without the `rest_endpoints` filter (6.9
+  looked at too). With the guard on, on 5.2, 5.8 and 7.2, neither a page that writes as it is
+  rendered nor a plugin's own route in `wp/v2` changed the database, and none of that route's
+  callbacks ran. On a plain 7.2, of 258 GETs over every core route as an administrator, only
+  `block-renderer` in `wp/v2` fetched an address it was given; `pattern-directory`, `block-patterns`
+  and `font-collections` fetch from api.wordpress.org and s.w.org. `delete_option()` notes an option
+  as gone in the object cache also when the database refused (since 6.7), and no other option
+  function does. Cron starts in the `shutdown` action (since 6.9). The engine test was not run at
+  this check; its steps were, by hand.
+- **What we rely on:** `GET /api/sites/:slug/wp/rest` reads as the site's administrator, and AI apps
+  reach it with the MCP tool that reads, which may run without asking anyone. So nothing in the
+  database may change, and no route of a plugin's may run. The guard is `READ_PHP` in
+  `panel/src/services/wpRest.ts` and `read()` in WPL7 Connect's `class-wpl7-connect-rest.php`, and it
+  counts on this:
+  - WordPress finds a route's handlers through the `rest_endpoints` filter every time, before it
+    calls any of them, and its own are in `wp-includes/rest-api/`. One that moves elsewhere is
+    refused, which shows. `rest_request_before_callbacks` and `rest_request_after_callbacks` go
+    around every handler.
+  - `wpdb` has one connection and opens no other with `reconnect_retries` at 0. That the database
+    refuses a change is tried on every read.
+  - What code puts off until the request ends runs in `shutdown` or after it.
+  - A refused change leaves nothing wrong in the object cache but `alloptions` and `notoptions`.
+  - No route in `wp/v2` but `block-renderer` fetches an address it is given (`isWpReadRoute` in
+    `panel/shared/schemas.ts`).
+- **Check:** for a WordPress release since the last check, whether `src/wp-includes/rest-api/`,
+  `class-wpdb.php`, `option.php` or `wp_cron()` in `cron.php` changed in wordpress-develop. For a new
+  GET route in `wp/v2`, whether it fetches an address it is given: run it with `rest_do_request()`
+  on a throwaway install, with `url` and `attributes[feedURL]`, and log requests with
+  `pre_http_request`, which also stops them. Then the engine test (`siteStack.test.ts`, the two about
+  reading content), on the site image's WordPress.
+- **When it changes:** fix both copies of the guard in the same change, with a case in
+  `panel/test/unit/wpRest.test.ts`, which runs both. A route that fetches what it is given is refused
+  in `isWpReadRoute`, as `block-renderer` is. "Reading a site's content" in docs/mcp.md describes it.
+
 ## WP Godmode's `godmode` command on WPL7 Connect
 
 - **Priority:** Medium
@@ -2542,7 +2583,7 @@ for a reason; remove one once there is nothing left to watch.
   (`searchEnginesAllowed` in `panel/src/services/wp.ts`). Any other value leaves the site to a
   person. The site drop-in notes changed pages only while the option is `1`, and the panel asks for
   it again before it sends any. A site hosted elsewhere answers through WPL7 Connect's `ping`
-  (`blog_public`, since 1.1.1), which says 1 for `1` and 0 for anything else. The `noindex` check
+  (`blog_public`, since 1.2.1), which says 1 for `1` and 0 for anything else. The `noindex` check
   reads the home page's meta tag, not robots.txt. The site drop-in's `robots_txt` filter adds the
   panel's lines. When the text ends in a `User-agent:` line with no rule, it adds `Disallow:` first,
   so the panel's lines never join that group. When robots.txt names no sitemap, the sitemap reader
