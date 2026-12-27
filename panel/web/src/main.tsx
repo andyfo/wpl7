@@ -39,6 +39,7 @@ import { Mail } from './pages/Mail';
 import { About } from './pages/About';
 import { Support } from './pages/Support';
 import { WpGodmode } from './pages/WpGodmode';
+import { MODULE_UI } from './modules';
 import { AppError, NOT_FOUND_ROUTE, NotFound, PageError } from './pages/ErrorPages';
 
 const queryClient = new QueryClient({
@@ -70,6 +71,8 @@ const pages: RouteObject[] = [
   { path: 'sites/import', element: <ImportSite /> },
   // And "connect".
   { path: 'sites/connect', element: <ConnectSite /> },
+  // The modules' pages (web/src/modules).
+  ...MODULE_UI.flatMap((ui) => ui.pages ?? []),
   { path: 'sites/:slug', element: <SiteDetail /> },
   { path: 'plugins', element: <Plugins /> },
   { path: 'plugins/recipes', element: <Recipes /> },

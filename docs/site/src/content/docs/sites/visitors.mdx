@@ -5,6 +5,7 @@ sidebar:
   order: 12
 sources:
   - panel/web/src/pages/SiteDetail.tsx
+  - panel/shared/referrerSources.ts
   - panel/web/src/components/visitors/NotCounted.tsx
   - panel/web/src/pages/Settings.tsx
   - panel/src/services/traffic.ts
@@ -35,15 +36,49 @@ minute.
 | **Crawlers** | Requests from crawlers, and the server errors in the period. |
 | **Visitors per hour**, **Visitors per day** | The chart: by hour over 24 hours, by day otherwise. |
 | **Top pages** | The most viewed pages. Each one links to the page. |
-| **Where visitors came from** | The sites that sent visitors, by referrer. |
+| **Where visitors came from** | The sites that sent visitors, by referrer, and the kinds of site they are. |
 | **Countries** | Visitors by the registered country of their address block. |
+| **Missing pages** | Pages that answered "not found", and where the links to them are. |
 | **Busiest addresses** | The addresses with the most requests, crawlers included. |
 
 ## Crawlers are kept apart
 
 A request whose user agent names a crawler, such as Googlebot or Bingbot, never counts as a
-visitor or a page view. The **Crawlers** card lists crawlers by name, as requests. The panel's
-own uptime check is among them, as `wpl7-probe`.
+visitor or a page view. The **Crawlers** card lists crawlers by name, as requests. The panel's own
+checks, whose user agent is `wpl7-probe`, are counted nowhere.
+
+<Since v="0.7.0" /> Beside a crawler, the card counts the requests that went wrong for it: not
+found is a 404, refused is a 401, 403 or 429, and failed is a server error. A search engine that
+is refused cannot read the site.
+
+## See where visits come from
+
+<Since v="0.7.0" /> **Where visitors came from** starts with a bar of the page views by the kind of
+site that sent them:
+
+| Kind | What it is |
+|---|---|
+| **Search engines** | Google, Bing, DuckDuckGo and other search engines |
+| **AI assistants** | ChatGPT, Perplexity, Claude, Gemini, Copilot and other assistants |
+| **Social sites** | Facebook, X, LinkedIn, Reddit and other social sites |
+| **Other sites** | Every other site that links to this one |
+| **No referrer** | Typed in, a bookmark, or an app that does not say where it came from |
+
+An assistant that sends no referrer may still name itself in the link, as
+`?utm_source=chatgpt.com`. Such a visit counts for the site it names. A click from one of the
+site's pages to another counts for none of them.
+
+## Fix missing pages
+
+<Since v="0.7.0" /> **Missing pages** lists the pages that answered "not found" in the period, the
+most asked first. Each row shows how often it was asked, how often by crawlers, a site that
+linked to it, and when it was last asked.
+
+Fix the link where it is, or add a redirect to the page that replaced it. An old address that
+search engines still ask for is worth a redirect.
+
+Files, such as images and scripts, are not listed, and neither are the admin, the login page and
+hidden folders such as `/.git/`. Those are what scanners ask for, not broken links.
 
 ## Act on a busy address
 
@@ -99,6 +134,10 @@ every week. Each lookup happens on your server, so no address leaves it.
   about a minute later. Visits counted before stay, and visits left out are not filled in later.
 - A request for a path a [container app](/docs/sites/container/) takes of another site's domain
   counts for the app, not for that site.
+- The kinds of site are told apart by the referrer's domain. An unknown search engine or assistant
+  counts as another site.
+- Each site keeps 200 missing pages a day. Past that, only the pages already listed that day keep
+  counting.
 
 ## Related
 
@@ -107,3 +146,4 @@ every week. Each lookup happens on your server, so no address leaves it.
 - [The Sites list](/docs/sites/overview/)
 - [What leaves your server](/docs/security/privacy/)
 - [Google Search Console](/docs/integrations/search-console/)
+- [AI answers](/docs/marketing/ai/)

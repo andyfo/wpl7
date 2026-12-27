@@ -25,13 +25,14 @@ import { pluginFolderZip, pluginHeaderVersion } from '../lib/zipWriter.js';
 import { OutboundRefusedError, assertAllowedSource, type LookupFn } from '../lib/outboundGuard.js';
 import { probeExternal, type ExternalProbe } from '../lib/httpProbe.js';
 import type { JobWorker } from '../jobs/worker.js';
+import type { Hooks } from '../modules/hooks.js';
 import type { ServerRegistry } from '../servers/registry.js';
 import type { SettingsService } from './settings.js';
 import type { Logger } from './index.js';
 import { assertDomainsFree } from './domainGuard.js';
 import { resolveTargetServer } from './sites.js';
 import { PluginRefusal, phpString } from './imports.js';
-import { PluginSourceError, type PullTransport } from './pluginClient.js';
+import { PluginSourceError, PullCanceledError, type PullTransport } from './pluginClient.js';
 import { CONNECT_PROTOCOL, ConnectClient, connectKeyPair, type ConnectPing } from './connectClient.js';
 import {
   blockingReason,
@@ -89,9 +90,12 @@ export interface HeartbeatResult {
   failed: number;
 }
 
-/** What the alerts need to hear from the hourly check (services/alerts.ts). */
+/** Who hears what happens to a connected site. */
 export interface ConnectionEvents {
+  /** The alerts, of each hourly check (services/alerts.ts). */
   checked(site: SiteRow, conn: SiteConnectionRow): Promise<void>;
+  /** The modules, of a new address (src/modules/hooks.ts). */
+  hooks: Pick<Hooks, 'emit'>;
 }
 
 export class ConnectionsService {
@@ -602,7 +606,12 @@ export class ConnectionsService {
       if (Object.keys(patch).length > 0) this.mark(row.id, patch);
       if (Object.keys(sitePatch).length > 0) this.db.update(sites).set({ ...sitePatch, updatedAt: now }).where(eq(sites.id, site.id)).run();
     });
-    return this.db.select().from(sites).where(eq(sites.id, site.id)).get()!;
+    const updated = this.db.select().from(sites).where(eq(sites.id, site.id)).get()!;
+    if (body.useNewHome) {
+      const domainsOf = (s: SiteRow) => JSON.parse(s.domains) as string[];
+      this.events?.hooks.emit('site.domainsChanged', { siteId: site.id, slug: site.slug, before: domainsOf(site), after: domainsOf(updated) });
+    }
+    return updated;
   }
 
   /** The address the site says it has now, when it is not the bound one. */
@@ -659,6 +668,27 @@ export class ConnectionsService {
         ? { lastContactAt: Date.now(), lastError: null, lastErrorAt: null }
         : { lastError: (outcome.error ?? 'No answer').slice(0, 1000), lastErrorAt: Date.now() }),
     });
+  }
+
+  /**
+   * Whether the site's WordPress lets search engines in, asked now. Null when the site does not answer, or once
+   * `canceled` says that nobody wants to know any more. A WPL7 Connect before 1.2.1 does not say: that is taken as yes.
+   */
+  async searchEnginesAllowed(site: SiteRow, opts: { canceled?: () => boolean } = {}): Promise<boolean | null> {
+    const row = this.findForSite(site.id);
+    if (!row?.privateKey || row.status !== 'active' || site.status !== 'connected') return null;
+    const client = this.clientFor(row, { attempts: 2, timeoutMs: 15_000, ...opts });
+    try {
+      const ping: ConnectPing = await client.ping();
+      this.remember(site, client);
+      return ping.blog_public === undefined || ping.blog_public === 1;
+    } catch (err) {
+      // One that was not asked again has not failed.
+      if (!(err instanceof PullCanceledError)) this.remember(site, client, { ok: false, error: errMsg(err) });
+      return null;
+    } finally {
+      client.close();
+    }
   }
 
   /** The update offer a ping carries: the WPL7 Connect this panel ships, when the site runs a lower version. */

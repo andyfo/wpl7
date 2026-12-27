@@ -3,7 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 import { backupCopies, backupDestinations, backups, jobs, moveCleanups, servers, siteDatabases, sites, type SiteRow } from '../../src/db/schema.js';
-import { addContainerApp, addPhpSite, fakeExecOk, FakeDnsProvider, makeApp, makeWorld, waitFor, type FakeServerPorts, type TestWorld } from '../helpers.js';
+import { addContainerApp, addPhpSite, domainsHeard, FakeDnsProvider, fakeExecOk, makeApp, makeWorld, waitFor, type FakeServerPorts, type TestWorld } from '../helpers.js';
 import { sitePaths } from '../../src/services/siteSpec.js';
 import { hostExec, type ExecPort } from '../../src/lib/exec.js';
 import { externalWorld } from '../connectWorld.js';
@@ -1330,8 +1330,28 @@ describe('recovery', () => {
     dns.records.set('bakery.example', '192.0.2.80');
     w.db.update(servers).set({ publicIp: '198.51.100.7' }).where(eq(servers.id, 1)).run();
 
+    const heard = domainsHeard(w);
     const done = await runJob(w, (await queueDeletedSiteRestore(w.core, backup.id, 1)).id);
     expect(done.error).toBeNull();
+    // On domains of its own again: the modules hear of it, and that it is a deleted site made again.
+    await waitFor(() => heard.length > 0);
+    expect(heard).toEqual(['bakery live again: bakery.example']);
+    // It is live from its cutover on, whatever a step after that does.
+    w.db.delete(sites).where(eq(sites.id, w.db.select().from(sites).where(eq(sites.slug, 'bakery')).get()!.id)).run();
+    w.dbAdmin.databases.delete(site.dbName);
+    w.dbAdmin.users.delete(site.dbUser);
+    w.docker.containers.delete(site.containerName);
+    fs.rmSync(sitePaths(w.config, site.slug).root, { recursive: true, force: true });
+    const { kick } = w.core.security;
+    w.core.security.kick = async (id) => {
+      if (w.db.select().from(sites).where(eq(sites.slug, 'bakery')).get()?.status === 'running') throw new Error('No space left on device');
+      return kick.call(w.core.security, id);
+    };
+    const failed = await runJob(w, (await queueDeletedSiteRestore(w.core, backup.id, 1)).id);
+    w.core.security.kick = kick;
+    expect(failed.error).toBe('No space left on device');
+    await waitFor(() => heard.length > 1);
+    expect(heard).toEqual(['bakery live again: bakery.example', 'bakery live again: bakery.example']);
     expect(dns.records.get('bakery.example')).toBe('192.0.2.80');
     expect(dns.calls.filter((c) => c.fqdn === 'bakery.example' && c.method !== 'findZone')).toEqual([]);
     expect(await logOf(w, done.id)).toContain('DNS records are left as they were. For the site to answer on these here, point them at 198.51.100.7: bakery.example');

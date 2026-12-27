@@ -1,0 +1,110 @@
+---
+title: Searches and pages in Google
+description: "Follow searches, find the ones close to page one, see which pages Google has, and what happened on each day of the chart."
+sidebar:
+  order: 3
+  label: Google
+since: 0.7.0
+sources:
+  - panel/src/modules/marketing/google/extras.ts
+  - panel/src/modules/marketing/google/inspect.ts
+  - panel/src/modules/marketing/google/inspection.ts
+  - panel/src/modules/marketing/google/statusFeed.ts
+  - panel/src/modules/marketing/marks.ts
+  - panel/src/modules/marketing/siteRoutes.ts
+  - panel/web/src/modules/marketing/google/GoogleMore.tsx
+  - panel/web/src/modules/marketing/google/SiteSearchConsole.tsx
+---
+
+import Screenshot from '~/components/Screenshot.astro';
+
+The **Google** view of a site's **Marketing** tab shows the site's numbers from Google Search
+Console. Beyond the clicks and the top searches, it marks what happened on the chart, follows the
+searches you choose, and asks Google which of the site's pages it has.
+
+The view needs the site linked to a Search Console property. See
+[Google Search Console](/docs/integrations/search-console/), which also explains the numbers at
+the top.
+
+<Screenshot name="site-search-console" alt="A site's Google view: clicks, impressions, CTR and average position, clicks per day with marks, and the top searches and pages" />
+
+## Read the marks on the chart
+
+Marks on **Clicks per day** line the clicks up with what happened. Point at a day to see its marks.
+
+| Mark | When |
+|---|---|
+| **Went live, domains** | The site went live, or its domains changed |
+| **Update** | WordPress, a plugin or a theme was updated, or the PHP version changed |
+| **Pages sent** | 20 pages or more went to search engines at once, as at setup |
+| **Down** | The uptime check found the site down. A band, for as long as it lasted |
+| **Google ranking update** | One of Google's ranking updates was rolling out. A band |
+
+The site's own marks are kept while Marketing is on. Google's ranking updates come from its Search
+Status Dashboard, once a day.
+
+## See more of Google
+
+**More of Google** shows the results beyond web search, each with its clicks and impressions:
+**AI Overviews, AI Mode**, **Images**, **Videos**, **News tab**, **Discover** and **Google News**.
+Each shows once the site had impressions in it. **Searches for the site's name** is the share of
+clicks from searches for the site's name.
+
+## Follow a search
+
+Choose the star beside a search in **Top searches** or **Close to page one**. Or type a search
+under **Followed searches**, and choose **Follow**. The panel fetches its last 16 months at once.
+
+**Followed searches** shows each search's position, clicks and impressions in the period.
+**Change** compares the position with the period before. **Unfollow** stops following it. Its numbers are kept: follow it again and they are back.
+
+## Find searches close to page one
+
+**Close to page one** lists the searches the site ranked 8 to 20 for over the last 28 days, the
+most shown first. A better page for one of them can bring clicks soon.
+
+## See which pages Google has
+
+**Pages in Google** asks Google, page by page, whether the site's pages are in its index. The pages
+come from the site's sitemaps, so the site must be [set up](/docs/marketing/overview/) first.
+
+<Screenshot name="site-marketing-google-pages" alt="Close to page one with follow stars, and Pages in Google with its counts and a list of pages" />
+
+| State | Meaning |
+|---|---|
+| **In Google** | Google has the page in its index |
+| **Not in Google** | Google crawled or found the page, and left it out. Its reason, in Google's words, is under it |
+| **Unknown to Google** | Google has not found the page yet |
+| **Not checked yet** | The panel has not asked about the page yet |
+
+**Google picked another page** means Google treats another address as the original of this one.
+**In Search Console** opens Google's own inspection of the page.
+
+The panel first asks about the pages sent to search engines a day ago or more, then about the
+pages it never asked about. It asks again after 30 days about a page in Google, and after 7 days
+about the rest. A page Google gives no answer about waits for its turn the same way, with Google's
+words under it. After three such pages in a row, the site's pages wait for the next day.
+
+**Pages checked in Google a day**, in **Settings → Marketing**, sets how many pages of each site
+it asks about. The default is 200, spread over the day. Google allows 2,000 a day for each
+property. 0 turns the checks off.
+
+When the pages in Google drop by more than a fifth from their high of the four weeks before,
+Marketing emails an [alert](/docs/marketing/alerts/). Sites with fewer than 20 pages in Google
+are left out.
+
+## Limits
+
+- A site follows 20 searches at most.
+- Google's numbers for AI Overviews and AI Mode start on May 18, 2026.
+- Google says whether it has a page as it indexed it, not as the page is now.
+- Only the pages in the site's sitemaps are asked about.
+- The list shows 200 pages at a time. Narrow it with the filter, or with part of the address.
+
+## Related
+
+- [Google Search Console](/docs/integrations/search-console/)
+- [Marketing](/docs/marketing/overview/)
+- [Bing](/docs/marketing/bing/)
+- [AI answers](/docs/marketing/ai/)
+- [Visitor statistics](/docs/sites/visitors/)

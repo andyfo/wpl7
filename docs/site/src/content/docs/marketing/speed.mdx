@@ -1,0 +1,88 @@
+---
+title: Site speed
+description: "See how fast a site is for real visitors in Chrome, test its home page at Google, and hear when it turns slow."
+sidebar:
+  order: 6
+since: 0.7.0
+sources:
+  - panel/src/modules/marketing/speed.ts
+  - panel/src/modules/marketing/google/crux.ts
+  - panel/src/modules/marketing/google/pagespeed.ts
+  - panel/src/modules/marketing/siteRoutes.ts
+  - panel/web/src/modules/marketing/speed/SiteSpeed.tsx
+---
+
+import Screenshot from '~/components/Screenshot.astro';
+
+The **Speed** view of a site's **Marketing** tab shows how fast the site was for real visitors, as
+Chrome measured it. It also tests the home page at Google. Both are free, with a Google API key.
+
+<Screenshot name="site-marketing-speed" alt="A site's Speed view: Core Web Vitals for phones from real visitors, the last weeks, and Google's test of the home page" />
+
+## Before you start
+
+- A Google API key, saved under **Google API key** in **Settings → Marketing → API keys**. In its
+  Google Cloud project, turn on the Chrome UX Report API and the PageSpeed Insights API.
+- The site live on its own domain. Google measures a site at its own address.
+
+## Read the speed of real visitors
+
+**Real visitors** shows the Chrome UX Report: how fast the site was for visits by Chrome's users,
+over the last 28 days. It covers the whole site at its address, not one page. Choose **Phones** or
+**Desktops**.
+
+| Measure | Good up to | Poor from |
+|---|---|---|
+| Largest Contentful Paint | 2.5 s | 4 s |
+| Interaction to Next Paint | 200 ms | 500 ms |
+| Cumulative Layout Shift | 0.1 | 0.25 |
+| First Contentful Paint | 1.8 s | 3 s |
+| Time to First Byte | 0.8 s | 1.8 s |
+
+Each value is what 75% of visits were at or under. The bar beside it shows the share of good and
+poor visits. **Core Web Vitals** is Google's rating of the first three, for phones when Google has
+them. Below them, the last weeks show how the first three moved.
+
+The panel fetches the numbers once a day for each [set-up](/docs/marketing/overview/) site, and
+the weeks once a week. **Fetch now** fetches them at once, for any live site.
+
+## Test the home page at Google
+
+**Test now** runs PageSpeed Insights on the home page, as a phone and as a desktop. It takes about a
+minute, as a **Test speed** job. Canceling the job keeps the results from before.
+
+| Result | What it is |
+|---|---|
+| The score | Performance, out of 100. 90 or more is good, under 50 is poor |
+| Lab numbers | Largest Contentful Paint, Total Blocking Time, Cumulative Layout Shift and First Contentful Paint |
+| **AI agents** | How well an AI agent can read and use the page, as checks passed, such as 5 of 7. Those that failed are under **To fix** |
+
+The test is one load, from Google's servers. Google's rating comes from real visitors, not from the
+test.
+
+## Hear when the site turns slow
+
+When Google's rating of a set-up site turns **Poor** from **Good** or **Needs improvement**,
+Marketing emails an alert. The rating on phones counts. The one on desktops counts for a site Google
+has no numbers on phones for.
+
+A second email says when the site is no longer slow. It waits until each of the three measures is a
+tenth below where Poor starts. A site around the line is then not emailed about again and again.
+Alerts go to the alert address in **Settings → Monitoring**, while **Email alerts** in
+**Settings → Marketing** is on.
+
+## Limits
+
+- Chrome's numbers come from Chrome users who share usage statistics with Google, not from every
+  visitor.
+- A site with too few such visits has no numbers, for phones, desktops or both. Smaller sites often
+  have none.
+- The checks for AI agents are an experimental part of Google's Lighthouse. They may change.
+- **Test now** tests the home page only.
+
+## Related
+
+- [Marketing](/docs/marketing/overview/)
+- [Caching](/docs/sites/caching/)
+- [Visitor statistics](/docs/sites/visitors/)
+- [What leaves your server](/docs/security/privacy/)

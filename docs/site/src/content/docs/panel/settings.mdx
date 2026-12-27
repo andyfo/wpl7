@@ -1,13 +1,14 @@
 ---
 title: Settings
-description: "Every Settings tab: defaults for new sites, backups, security, mail, DNS, Search Console, monitoring and updates."
+description: "Every Settings tab: defaults for new sites, backups, security, mail, DNS, Marketing, monitoring and updates."
 sidebar:
   order: 1
 sources:
   - panel/web/src/pages/Settings.tsx
   - panel/web/src/components/backups/BackupSettingsFields.tsx
   - panel/web/src/components/settings/DnsTab.tsx
-  - panel/web/src/components/settings/SearchConsoleTab.tsx
+  - panel/web/src/modules/marketing/settings/GoogleSettings.tsx
+  - panel/web/src/modules/marketing/settings/MarketingSettings.tsx
   - panel/web/src/components/security/SettingsCards.tsx
   - panel/web/src/components/UpdatesCard.tsx
   - panel/src/services/settings.ts
@@ -20,7 +21,7 @@ import Since from '~/components/Since.astro';
 
 <Since v="0.3.0-beta.2" /> **Settings** holds what applies to the whole panel, in eight tabs. Five
 of them are one form. **Save settings** saves the changes on every tab at once, and a dot marks a
-tab with changes not saved yet. **DNS**, **Search Console** and **Updates** act at once, with
+tab with changes not saved yet. **DNS**, **Marketing** and **Updates** act at once, with
 buttons of their own.
 
 On the stable channel, the same settings are cards on one long page, without the DNS tab.
@@ -110,11 +111,13 @@ The mail relay itself is set in `deploy/.env`, as [How mail works](/docs/mail/ov
 <Since v="0.3.0-beta.2" /> This tab holds the Cloudflare token and each server's wildcard
 certificate, as [Cloudflare DNS](/docs/integrations/cloudflare/) describes.
 
-## Search Console
+## Marketing
 
-<Since v="0.7.0" /> This tab holds the Google client and the Google account the panel reads each
-site's search numbers with, as [Google Search Console](/docs/integrations/search-console/)
-describes.
+<Since v="0.7.0" /> This tab holds the switch of [Marketing](/docs/marketing/overview/), and while
+it is on, its defaults, its alerts and reports, and the keys of the services it uses. Its
+**Google Search Console** card holds the Google client and the Google account, as
+[Google Search Console](/docs/integrations/search-console/) describes. The tab is there while
+Marketing is off too, to switch it on.
 
 ## Monitoring
 
@@ -147,6 +150,9 @@ free, and fine again at 15%. Five switches, all on by default, add these:
 | **Failed backups** | A backup fails, at most once a day per site |
 | **External sites: WPL7 Connect not answering, certificate expiring** | The plugin of a [site hosted elsewhere](/docs/sites/external/) misses three hourly checks, and a week before that site's certificate expires |
 | **Container apps: a deploy that failed** | A [container app](/docs/sites/container/)'s new image does not go in, once per image |
+
+<Since v="0.7.0" /> [Marketing's alerts](/docs/marketing/alerts/) and its monthly report
+go to the same address, with their switches in **Settings → Marketing**.
 
 Each alert is sent once, and kept track of across restarts. One the mail relay does not take is
 tried again at the next check, ten minutes later at the earliest. A site that is back up, or a

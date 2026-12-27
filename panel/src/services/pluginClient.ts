@@ -311,6 +311,7 @@ export interface PluginClientOptions {
   transport?: PullTransport;
   lookup?: LookupFn;
   state?: Partial<PullState>;
+  /** Asked before each request, and each second of the wait before a next try: whether to stop (PullCanceledError). */
   canceled?: () => boolean;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -321,7 +322,7 @@ export interface PluginClientOptions {
   timeoutMs?: number;
 }
 
-/** Thrown when a sleep between retries notices the job was asked to stop. */
+/** Thrown once `canceled` says so, before the next request. The one before it may have got there all the same. */
 export class PullCanceledError extends Error {
   constructor() {
     super('Stopped');
@@ -622,7 +623,6 @@ export class PluginClient {
     let fixedClock = false;
     let problem = 'no answer';
     for (let attempt = 1; attempt <= attempts; ) {
-      if (this.opts.canceled?.()) throw new PullCanceledError();
       const outcome = await this.once(action, this.bodyOf(action, params), maxBytes, timeoutMs, opts);
       if (outcome.kind === 'answer') return outcome.answer;
       if (outcome.kind === 'clock') {
@@ -679,6 +679,7 @@ export class PluginClient {
     const words = this.protocol.words;
     let foreign: Answer | null = null;
     for (const transport of order) {
+      if (this.opts.canceled?.()) throw new PullCanceledError();
       let answer: Answer;
       try {
         answer = await this.send(transport, action, body, maxBytes, timeoutMs);

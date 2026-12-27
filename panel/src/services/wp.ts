@@ -163,12 +163,24 @@ export class WpService {
   }
 
   /**
-   * WordPress's "Search engine visibility" (Settings -> Reading). `blog_public = 0` serves a
-   * disallow-all robots.txt and a `noindex` robots meta tag - a request crawlers are free to
-   * ignore, not a fence. `core install` has no flag for it, hence a plain option update.
+   * WordPress's "Search engine visibility" (Settings -> Reading). `blog_public = 0` puts a
+   * `noindex` robots meta tag in every page; since WordPress 5.3 its robots.txt stays as it was. A
+   * request crawlers are free to ignore, not a fence. `core install` has no flag for it, hence a
+   * plain option update.
    */
   searchEngineVisibility(container: string, visible: boolean): Promise<void> {
     return this.optionUpdate(container, 'blog_public', visible ? '1' : '0');
+  }
+
+  /**
+   * Whether WordPress lets search engines in; null when it does not answer. Only 1 does, and it is
+   * read with the site's plugins loaded: Restricted Site Access stores 2 for "signed-in visitors
+   * only", and wp-config.php can have it say so whatever the option is.
+   */
+  async searchEnginesAllowed(container: string): Promise<boolean | null> {
+    const value = await this.optionGet(container, 'blog_public');
+    // The last line: plugins may print notices before it.
+    return value === null ? null : value.split('\n').at(-1)!.trim() === '1';
   }
 
   installLocale(container: string, locale: string): Promise<RunResult> {

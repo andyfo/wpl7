@@ -366,6 +366,9 @@ function localName(file: SourceFile, definer: SourceFile, name: string): string 
   return null;
 }
 
+const MODULE_ROUTES = /^panel\/src\/modules\/[^/]+\/(?:[^/]+\/)*\w*[rR]outes\.ts$/;
+const MODULE_TASKS = /^panel\/src\/modules\/[^/]+\/tasks\.ts$/;
+
 function startersAt(
   files: SourceFile[],
   handlers: Map<string, string>,
@@ -376,9 +379,15 @@ function startersAt(
   type?: string,
 ): Starter[] {
   const rel = file.rel;
-  if (rel.startsWith('panel/src/routes/')) return routeStarters(file, at, type);
+  // A module's routes (panel/src/modules/<id>/…routes.ts) are the API like the core's.
+  if (rel.startsWith('panel/src/routes/') || MODULE_ROUTES.test(rel)) return routeStarters(file, at, type);
   if (rel === 'panel/src/jobs/actions.ts') return []; // custom schedules: SCHEDULE_ACTION_INFO
   if (rel === 'panel/src/jobs/schedulers.ts') return scheduleStarter(file, at);
+  // A module's tasks are built-in schedules too, each named in its own `name:`.
+  if (MODULE_TASKS.test(rel)) {
+    const name = lastMatch(/\bname:\s*'([^']+)'/g, file.text.slice(0, at));
+    return name ? [{ kind: 'schedule', text: name[1]! }] : [];
+  }
   const method = methodAt(file, at);
   const name = method ?? topLevelAt(file, at);
   if (!name) return [];

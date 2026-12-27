@@ -259,6 +259,34 @@ describe('alerts', () => {
     expect(site.id).toBe(siteRow(w).id);
   });
 
+  it("keeps a module's alert ended that was ended while its email was on the way, and says it again later", async () => {
+    const w = await makeWorld();
+    const sent = capture(w);
+    const site = hostedSite(w);
+    const key = `shop:stock:${site.id}`;
+    const raise = () => w.core.alerts.raise(key, site.id, true, () => ['Out of stock', ['No more widgets.']]);
+    const { notifyOperator } = w.core.mail;
+    w.core.mail.notifyOperator = async (...mail) => {
+      expect(await w.core.alerts.clear(key, false)).toBe(true);
+      return notifyOperator(...mail);
+    };
+    await raise();
+    expect([sent.length, w.core.alerts.standing(key)]).toEqual([1, null]);
+    // Ended, and up again by the time that email is gone: the newer one stands as it is.
+    w.core.mail.notifyOperator = async (...mail) => {
+      w.core.mail.notifyOperator = notifyOperator;
+      await w.core.alerts.clear(key, false);
+      later(1000);
+      await raise();
+      return notifyOperator(...mail);
+    };
+    await raise();
+    const stands = w.core.alerts.standing(key);
+    await raise();
+    expect([sent.length, w.core.alerts.standing(key)]).toEqual([3, stands]);
+    expect(stands!.since).toBe(Date.now());
+  });
+
   it("says a server is running out of disk, whatever the switches say, and once it has room again", async () => {
     const w = await makeWorld();
     const sent = capture(w);

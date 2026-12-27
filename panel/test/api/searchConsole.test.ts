@@ -3,9 +3,12 @@
  * callback, who may do what, and a site added to Search Console by the job.
  */
 import { eq } from 'drizzle-orm';
+import { marketingOf } from '../../src/modules/marketing/runtime.js';
+import { inspectDue } from '../../src/modules/marketing/google/inspect.js';
 import { describe, expect, it } from 'vitest';
-import { jobs, siteSearchConsole, sites } from '../../src/db/schema.js';
-import { SCOPE_SEARCH_CONSOLE, SCOPE_VERIFY } from '../../src/services/searchConsole.js';
+import { jobs, sites } from '../../src/db/schema.js';
+import { mktGoogleDaily, mktIndexDaily, mktPages, mktTracked, mktTrackedDaily, siteSearchConsole } from '../../src/modules/marketing/schema.js';
+import { SCOPE_SEARCH_CONSOLE, SCOPE_VERIFY } from '../../src/modules/marketing/google/searchConsole.js';
 import type { AccessLevel } from '../../shared/access.js';
 import type { SiteSearchConsoleDto } from '../../shared/types.js';
 import { FAKE_CLIENT_ID, FAKE_CLIENT_SECRET, FakeGoogle } from '../googleFake.js';
@@ -16,7 +19,7 @@ const ALL_SCOPES = ['openid', 'email', SCOPE_SEARCH_CONSOLE, SCOPE_VERIFY];
 async function panel() {
   const google = new FakeGoogle();
   const dns = new FakeDnsProvider();
-  const world = await makeWorld({ googleFetch: google.fetch, dnsProvider: dns, env: { TLS_MODE: 'letsencrypt' } });
+  const world = await makeWorld({ moduleFetch: google.fetch, dnsProvider: dns, env: { TLS_MODE: 'letsencrypt' } });
   const { app } = await makeApp(world);
   // With TLS the session cookie is Secure: it is only set on a request that came over HTTPS.
   const login = await app.inject({
@@ -77,7 +80,7 @@ describe('Search Console: the Google account', () => {
     const { call, connect } = await panel();
     const back = await connect();
     expect(back.statusCode).toBe(302);
-    expect(back.headers.location).toBe('/settings?tab=search-console&google=connected');
+    expect(back.headers.location).toBe('/settings?tab=marketing&google=connected');
 
     const status = await call('GET', '/api/search-console');
     expect(status.json()).toMatchObject({ secretSet: true, account: { email: 'owner@example.com', connectedBy: 'admin' }, problem: null });
@@ -87,7 +90,7 @@ describe('Search Console: the Google account', () => {
     }
     // A link made up, or used once already, signs nobody in.
     const replay = await call('GET', '/api/search-console/callback?state=nope&code=whatever', undefined, {});
-    expect(replay.headers.location).toBe('/settings?tab=search-console&google=expired');
+    expect(replay.headers.location).toBe('/settings?tab=marketing&google=expired');
   });
 
   it('keeps the client and the sign-in to Full, and away from MCP', async () => {
@@ -124,8 +127,25 @@ describe("Search Console: a site's link", () => {
     expect(linked.json()).toMatchObject({ property: 'sc-domain:example.com', linkedBy: 'API key "key-manage"' });
     expect((await call('GET', '/api/sites/acme/search-console/report?period=28d')).json()).toMatchObject({ property: 'sc-domain:example.com' });
 
+    // What came from the property, and the searches the site follows.
+    const siteId = world.db.select().from(sites).where(eq(sites.slug, 'acme')).get()!.id;
+    world.db.insert(mktGoogleDaily).values({ siteId, day: '2026-11-01', kind: 'ai', clicks: 3, impressions: 40 }).run();
+    world.db.insert(mktTracked).values({ siteId, query: 'acme widgets', addedAt: 1 }).run();
+    world.db.insert(mktTrackedDaily).values({ siteId, query: 'acme widgets', day: '2026-11-01', clicks: 1, impressions: 9, position: 4.2 }).run();
+    world.db.insert(mktIndexDaily).values({ siteId, day: '2026-11-01', indexed: 5, notIndexed: 1, unchecked: 0 }).run();
+    world.db
+      .insert(mktPages)
+      .values({ siteId, url: 'https://example.com/', firstSeenAt: 1, indexState: 'indexed', indexDetail: 'Submitted and indexed', inspectedAt: 1 })
+      .run();
+
     expect((await call('DELETE', '/api/sites/acme/search-console')).statusCode).toBe(204);
     expect(world.db.select().from(siteSearchConsole).all()).toEqual([]);
+    expect(world.db.select().from(mktGoogleDaily).all()).toEqual([]);
+    expect(world.db.select().from(mktTrackedDaily).all()).toEqual([]);
+    expect(world.db.select().from(mktIndexDaily).all()).toEqual([]);
+    expect(world.db.select().from(mktPages).all()).toMatchObject([{ url: 'https://example.com/', indexState: null, inspectedAt: null }]);
+    // Which searches it follows is the user's choice, not Google's numbers: it stays.
+    expect(world.db.select().from(mktTracked).all()).toMatchObject([{ query: 'acme widgets' }]);
   });
 
   it('adds a site by a TXT record in Cloudflare, verifies it when Google sees it, and links it', async () => {
@@ -187,5 +207,89 @@ describe("Search Console: a site's link", () => {
     const res = await call('POST', '/api/sites/acme/search-console/add', { method: 'dns' });
     expect(res.statusCode).toBe(409);
     expect(res.json().error.message).toBe('example.com is not in your Cloudflare account.');
+  });
+});
+
+describe("Search Console: pages in Google", () => {
+  it('passes over a page Google will not answer about, and one outside the property', async () => {
+    const { world, google, call, connect } = await panel();
+    await connect();
+    google.properties.set('sc-domain:example.com', { permission: 'siteOwner' });
+    const siteId = addSite(world, 'acme', ['example.com']);
+    expect((await call('PUT', '/api/sites/acme/search-console', { property: 'sc-domain:example.com' })).statusCode).toBe(200);
+    const { marketing: m, searchConsole: sc } = marketingOf(world.core);
+    m.ensureRow(siteId);
+    m.update(siteId, { setUpAt: Date.now() });
+    const now = Date.now();
+    const urls = ['https://example.com/broken/', 'https://other.example.net/x/', 'https://example.com/a/', 'https://example.com/b/'];
+    world.db.insert(mktPages).values(urls.map((url, i) => ({ siteId, url, firstSeenAt: now + i }))).run();
+    google.inspections.set('https://example.com/broken/', { error: 400, message: 'Invalid URL.' });
+
+    expect(await inspectDue(m, sc, { manual: true })).toEqual({ asked: 2, failed: 1 });
+    // Asked about the property's pages only, and the one that failed held up none of the others.
+    expect(google.bodiesOf('urlInspection').map((b) => b.inspectionUrl)).toEqual(['https://example.com/broken/', 'https://example.com/a/', 'https://example.com/b/']);
+    const by = new Map(world.db.select().from(mktPages).where(eq(mktPages.siteId, siteId)).all().map((r) => [r.url, r]));
+    expect(by.get('https://example.com/a/')).toMatchObject({ indexState: 'indexed', indexDetail: 'Submitted and indexed' });
+    expect(by.get('https://example.com/broken/')).toMatchObject({ indexState: null, indexDetail: expect.stringContaining('Google could not check it') });
+    expect(by.get('https://example.com/broken/')!.inspectedAt).not.toBeNull();
+    expect(by.get('https://other.example.net/x/')).toMatchObject({ indexState: null, indexDetail: 'Not in the linked Search Console property.' });
+    // Each waits for its next turn.
+    expect(await inspectDue(m, sc, { manual: true })).toEqual({ asked: 0, failed: 0 });
+  });
+
+  it('keeps nothing Google says of a site that was unlinked while it was asked', async () => {
+    const { world, google, call, connect } = await panel();
+    await connect();
+    for (const property of ['sc-domain:example.com', 'https://example.com/']) google.properties.set(property, { permission: 'siteOwner' });
+    google.daily.set('https://example.com/', [{ keys: ['2026-12-01'], clicks: 3, impressions: 30, ctr: 0.1, position: 4 }]);
+    const siteId = addSite(world, 'acme', ['example.com']);
+    const link = (property: string) => call('PUT', '/api/sites/acme/search-console', { property });
+    await link('sc-domain:example.com');
+    const { marketing: m, searchConsole: sc } = marketingOf(world.core);
+    m.update(siteId, { setUpAt: 1 });
+    world.db.insert(mktPages).values(['a', 'b', 'c'].map((p, i) => ({ siteId, url: `https://example.com/${p}/`, firstSeenAt: i }))).run();
+    /** Do something while Google's first answer to `part` is on its way. */
+    const during = async (part: string, begin: () => Promise<unknown>, meanwhile: () => Promise<unknown>) => {
+      let release = () => undefined as void;
+      let arrived = () => undefined as void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      const reached = new Promise<void>((resolve) => (arrived = resolve));
+      google.hold = async (url) => {
+        if (!url.includes(part)) return;
+        google.hold = null;
+        arrived();
+        await held;
+      };
+      const run = begin();
+      await reached;
+      await meanwhile();
+      release();
+      return run;
+    };
+
+    // Its pages: one was asked about, and the others are not any more.
+    expect(await during('urlInspection', () => inspectDue(m, sc, { manual: true }), () => call('DELETE', '/api/sites/acme/search-console'))).toEqual({ asked: 0, failed: 0 });
+    expect(google.bodiesOf('urlInspection')).toHaveLength(1);
+    const untouched = () => world.db.select().from(mktPages).all().every((p) => p.indexState === null && p.inspectedAt === null);
+    expect(untouched()).toBe(true);
+    expect(world.db.select().from(mktIndexDaily).all()).toEqual([]);
+
+    // Linked to another property meanwhile: not what the old one says either.
+    await link('sc-domain:example.com');
+    await during(
+      'urlInspection',
+      () => inspectDue(m, sc, { manual: true }),
+      async () => {
+        await call('DELETE', '/api/sites/acme/search-console');
+        await link('https://example.com/');
+      },
+    );
+    expect(untouched()).toBe(true);
+
+    // A search it follows from now on, whose past days are on their way.
+    const follow = () => call('POST', '/api/sites/acme/marketing/google/tracked', { query: 'acme widgets' });
+    await during('searchAnalytics', follow, () => call('DELETE', '/api/sites/acme/search-console'));
+    expect(world.db.select().from(mktTracked).all()).toMatchObject([{ query: 'acme widgets', fetchedDay: null }]);
+    expect(world.db.select().from(mktTrackedDaily).all()).toEqual([]);
   });
 });

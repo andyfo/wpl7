@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { and, eq } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
-import { siteCreateBody } from '../../shared/schemas.js';
+import { appRoutesBody, siteCreateBody } from '../../shared/schemas.js';
 import { appDeploys, appSettings, jobLogs, jobs, sites } from '../../src/db/schema.js';
 import { TarWriter } from '../../src/lib/tarWriter.js';
 import { PROBE_LABEL } from '../../src/services/appProbe.js';
@@ -15,7 +15,7 @@ import { appLabels, appPaths } from '../../src/services/appSpec.js';
 import { appRoutesFileName } from '../../src/services/appRoutes.js';
 import { TRAEFIK_CONTAINER } from '../../src/services/stack.js';
 import type { EphemeralOpts, SiteContainerSpec } from '../../src/services/docker.js';
-import { addPhpSite, makeApp, makeWorld, waitFor, type TestWorld } from '../helpers.js';
+import { addPhpSite, domainsHeard, makeApp, makeWorld, waitFor, type TestWorld } from '../helpers.js';
 
 const REF = 'ghcr.io/example/shop:stable';
 const REPO = 'ghcr.io/example/shop';
@@ -155,6 +155,34 @@ describe('creating a container app', () => {
     expect(started.status, started.error ?? '').toBe('succeeded');
     expect(w.docker.containers.get('wp-shop')).toBe('running');
     expect(fs.readFileSync(routesFile(w), 'utf8')).toContain('url: "http://wp-shop:8000"');
+  });
+
+  it('tells the modules when it goes live, by its create or by a route, and when its hosts change', async () => {
+    const made = await world();
+    const atOnce = domainsHeard(made);
+    await createShop(made);
+    await waitFor(() => atOnce.length > 0);
+    expect(atOnce).toEqual(['shop live: shop.example.com']);
+
+    const w = await world();
+    const heard = domainsHeard(w);
+    const routes = (...hosts: string[]) =>
+      w.core.apps.setRoutes('shop', appRoutesBody.parse({ routes: hosts.map((host) => ({ host })) }).routes, { own: () => undefined, borrowed: () => undefined });
+    await createShop(w, { ...shopBody, routes: [{ host: 'shop.dev.example.test' }] });
+    // Its dev address is not one of its own. Saved again as they were, its hosts did not change.
+    await routes('shop.example.com', 'shop.dev.example.test');
+    await routes('shop.example.com', 'shop.dev.example.test');
+    await routes('www.example.com', 'shop.example.com');
+    await routes('shop.dev.example.test');
+    await waitFor(() => heard.length >= 2);
+    expect(heard).toEqual(['shop live: shop.example.com', 'shop moved: shop.example.com -> www.example.com shop.example.com']);
+    // The hosts are saved before Traefik hears of them: told also when that fails.
+    w.core.appRoutes.kick = async () => {
+      throw new Error('No space left on device');
+    };
+    await expect(routes('later.example.com', 'shop.dev.example.test')).rejects.toThrow('No space left on device');
+    await waitFor(() => heard.length >= 3);
+    expect(heard[2]).toBe('shop live: later.example.com');
   });
 
   it('never gives a secret back, nor puts one in a job', async () => {

@@ -56,6 +56,7 @@ import { appOwner, appPaths, containerPathProblem, dataDirFor, envProblem, parse
 import { registryAuthFor, registryOf, repositoryKey, resolveDigest } from './appImages.js';
 import { queueReconcile, type HardeningSweep } from './siteHardening.js';
 import { containerOfAside } from './siteSpec.js';
+import { tellDomains } from '../modules/hooks.js';
 
 /** The deploy hook's header: never the path, which every log writes down (docs/security.md). */
 export const DEPLOY_TOKEN_HEADER = 'x-wpl7-deploy-token';
@@ -677,6 +678,8 @@ export class AppsService {
       this.writeRoutes(site.id, plan.routes, Date.now());
       this.db.update(sites).set({ domains: JSON.stringify(domains), isLive: domains.some((d) => d !== site.devHostname) ? 1 : 0, updatedAt: Date.now() }).where(eq(sites.id, site.id)).run();
     });
+    // An app is live with its first host of its own: its routes are how it goes live, and how its domains change.
+    tellDomains(this.s.hooks, site, { live: site.isLive === 1, domains: held }, { live: domains.some((d) => d !== site.devHostname), domains });
     await this.s.appRoutes.kick(site.serverId);
     // Its own hosts are its sender domains.
     if (before !== JSON.stringify(domains)) await this.s.mail.syncMailAuthEverywhere().catch(() => undefined);

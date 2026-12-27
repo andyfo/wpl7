@@ -22,6 +22,7 @@ import { actorName, audit } from '../lib/audit.js';
 import { jobToDto, viewerOf } from '../lib/dto.js';
 import { MU_PLUGIN_PATH, ensureMuPlugin } from '../services/adminLogin.js';
 import { LICENSES_MU_PLUGIN_PATH } from '../services/licenses.js';
+import { HOOKS_MU_PLUGIN_PATH } from '../services/siteHooks.js';
 import { QuarantineService } from '../services/quarantine.js';
 import { canPutBack, canReinstall, manualQuarantineProblem } from '../services/scanPolicy.js';
 import {
@@ -197,6 +198,8 @@ export function registerSecurityRoutes(app: FastifyInstance, deps: AppDeps): voi
       await ensureMuPlugin(server, site, deps.panelFiles);
     } else if (row.path === LICENSES_MU_PLUGIN_PATH) {
       await deps.licenses.rewriteDropIn(server, site, { info: () => undefined, warn: () => undefined });
+    } else if (row.path === HOOKS_MU_PLUGIN_PATH) {
+      await deps.siteHooks.ensure(server, site, { force: true });
     } else {
       throw badRequest('The panel no longer writes that file; remove it in the Files tab');
     }

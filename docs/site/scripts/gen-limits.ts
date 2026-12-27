@@ -19,6 +19,7 @@ const GROUPS: [dir: string, label: string][] = [
   ['backups', 'Backups'],
   ['mail', 'Mail'],
   ['security', 'Security'],
+  ['marketing', 'Marketing'],
   ['automations', 'Automations'],
   ['integrations', 'Integrations'],
   ['panel', 'Panel'],
@@ -55,6 +56,8 @@ const order = (p: Page): number => {
 
 export async function generateLimits(): Promise<string[]> {
   const pages = (await listPages()).filter((p) => !p.generated && p.slug !== 'reference/limits' && p.slug !== '404');
+  const missing = pages.filter((p) => p.slug !== '' && !GROUPS.some(([dir]) => dir === p.group) && limitsOf(p));
+  if (missing.length) throw new Error(`${SCRIPT}: GROUPS has no group for ${missing.map((p) => p.file).join(', ')}`);
   const sections: string[] = [];
   for (const [dir, label] of GROUPS) {
     const inGroup = pages

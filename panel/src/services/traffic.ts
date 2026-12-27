@@ -5,6 +5,7 @@ import {
   siteTraffic,
   siteTrafficCrawlers,
   siteTrafficIps,
+  siteTrafficMissing,
   siteTrafficPaths,
   siteTrafficReferrers,
   siteVisitors,
@@ -17,6 +18,7 @@ import { badRequest, conflict, notFound } from '../lib/errors.js';
 import {
   crawlerName,
   isBotUserAgent,
+  isMissingPage,
   isPageView,
   normalizePath,
   parseAccessLog,
@@ -30,6 +32,7 @@ import { TRAEFIK_CONTAINER } from './stack.js';
 import type { SettingsService } from './settings.js';
 import type { Logger } from './index.js';
 import type { SiteTrafficDto, SiteTrafficPoint, TrafficExclusionDto } from '../../shared/types.js';
+import { REFERRER_SOURCES, referrerSource, type ReferrerSource } from '../../shared/referrerSources.js';
 
 const HOUR_MS = 3600_000;
 const DAY_MS = 24 * HOUR_MS;
@@ -47,6 +50,8 @@ const INGEST_MAX_LINES = 50_000;
 const MAX_PATHS_PER_DAY = 500;
 const MAX_REFERRERS_PER_DAY = 200;
 const MAX_CRAWLERS_PER_DAY = 200;
+/** Missing pages kept per site per day: past it only the ones already listed keep counting. */
+const MAX_MISSING_PER_DAY = 200;
 /**
  * Distinct addresses kept per site per day. Higher than the other ceilings because the
  * list's whole purpose is spotting an address that stands out, and a botnet spraying from
@@ -55,6 +60,27 @@ const MAX_CRAWLERS_PER_DAY = 200;
 const MAX_IPS_PER_DAY = 2_000;
 
 const floorTo = (ts: number, size: number) => Math.floor(ts / size) * size;
+
+interface CrawlerRow {
+  siteId: number;
+  day: number;
+  crawler: string;
+  requests: number;
+  lastSeenAt: number;
+  missing: number;
+  refused: number;
+  failed: number;
+}
+
+interface MissingRow {
+  siteId: number;
+  day: number;
+  path: string;
+  requests: number;
+  crawlerRequests: number;
+  lastSeenAt: number;
+  referrer: string | null;
+}
 
 interface IpRow {
   siteId: number;
@@ -279,7 +305,8 @@ export class TrafficService {
     const visitors = new Map<string, { siteId: number; ts: number; visitor: string; country: string | null }>();
     const paths = new Map<string, { siteId: number; day: number; path: string; views: number }>();
     const referrers = new Map<string, { siteId: number; day: number; referrer: string; views: number }>();
-    const crawlers = new Map<string, { siteId: number; day: number; crawler: string; requests: number; lastSeenAt: number }>();
+    const crawlers = new Map<string, CrawlerRow>();
+    const missing = new Map<string, MissingRow>();
     const ips = new Map<string, IpRow>();
     const storeIps = this.storeIps;
     const excluded = this.excludedMatcher();
@@ -328,17 +355,36 @@ export class TrafficService {
         if (event.ts > row.lastSeenAt) row.lastSeenAt = event.ts;
       }
 
+      if (isMissingPage(event)) {
+        const path = normalizePath(event.path);
+        const missingKey = `${siteId}:${day}:${path}`;
+        let row = missing.get(missingKey);
+        if (!row) {
+          row = { siteId, day, path, requests: 0, crawlerRequests: 0, lastSeenAt: 0, referrer: null };
+          missing.set(missingKey, row);
+        }
+        row.requests++;
+        if (bot) row.crawlerRequests++;
+        if (event.ts >= row.lastSeenAt) {
+          row.lastSeenAt = event.ts;
+          if (event.referrerHost) row.referrer = event.referrerHost;
+        }
+      }
+
       if (bot) {
         bucket.botRequests++;
         const name = crawlerName(event.userAgent);
         const crawlerKey = `${siteId}:${day}:${name}`;
-        const row = crawlers.get(crawlerKey);
-        if (row) {
-          row.requests++;
-          if (event.ts > row.lastSeenAt) row.lastSeenAt = event.ts;
-        } else {
-          crawlers.set(crawlerKey, { siteId, day, crawler: name, requests: 1, lastSeenAt: event.ts });
+        let row = crawlers.get(crawlerKey);
+        if (!row) {
+          row = { siteId, day, crawler: name, requests: 0, lastSeenAt: 0, missing: 0, refused: 0, failed: 0 };
+          crawlers.set(crawlerKey, row);
         }
+        row.requests++;
+        if (event.ts > row.lastSeenAt) row.lastSeenAt = event.ts;
+        if (event.status === 404) row.missing++;
+        else if (event.status === 401 || event.status === 403 || event.status === 429) row.refused++;
+        else if (event.status >= 500) row.failed++;
         continue; // a crawler is not a visitor, a page view or a referral
       }
       if (!page) continue;
@@ -355,6 +401,9 @@ export class TrafficService {
       if (pathRow) pathRow.views++;
       else paths.set(pathKey, { siteId, day, path: normalizePath(event.path), views: 1 });
 
+      // A click from one of the site's pages to another came from nowhere new: kept out, or "No
+      // referrer" (the '' row: typed in, a bookmark) would grow with every page a visitor reads.
+      if (event.internal && !event.referrerHost) continue;
       const refKey = `${siteId}:${day}:${event.referrerHost}`;
       const refRow = referrers.get(refKey);
       if (refRow) refRow.views++;
@@ -387,12 +436,45 @@ export class TrafficService {
       this.applyPaths([...paths.values()]);
       this.applyReferrers([...referrers.values()]);
       this.applyCrawlers([...crawlers.values()]);
+      this.applyMissing([...missing.values()]);
       this.applyIps([...ips.values()]);
     });
   }
 
+  /** Same ceiling rule as `applyPaths`, for missing pages. */
+  private applyMissing(rows: MissingRow[]): void {
+    const known = this.knownKeys(rows, (siteId, day) =>
+      this.db
+        .select({ path: siteTrafficMissing.path })
+        .from(siteTrafficMissing)
+        .where(and(eq(siteTrafficMissing.siteId, siteId), eq(siteTrafficMissing.day, day)))
+        .all()
+        .map((r) => r.path),
+    );
+    for (const row of rows) {
+      const seen = known.get(`${row.siteId}:${row.day}`)!;
+      if (!seen.has(row.path)) {
+        if (seen.size >= MAX_MISSING_PER_DAY) continue;
+        seen.add(row.path);
+      }
+      this.db
+        .insert(siteTrafficMissing)
+        .values(row)
+        .onConflictDoUpdate({
+          target: [siteTrafficMissing.siteId, siteTrafficMissing.day, siteTrafficMissing.path],
+          set: {
+            requests: sql`${siteTrafficMissing.requests} + ${row.requests}`,
+            crawlerRequests: sql`${siteTrafficMissing.crawlerRequests} + ${row.crawlerRequests}`,
+            lastSeenAt: sql`max(${siteTrafficMissing.lastSeenAt}, ${row.lastSeenAt})`,
+            referrer: sql`coalesce(${row.referrer}, ${siteTrafficMissing.referrer})`,
+          },
+        })
+        .run();
+    }
+  }
+
   /** Same ceiling rule as `applyPaths`, for crawler names. */
-  private applyCrawlers(rows: { siteId: number; day: number; crawler: string; requests: number; lastSeenAt: number }[]): void {
+  private applyCrawlers(rows: CrawlerRow[]): void {
     const known = this.knownKeys(rows, (siteId, day) =>
       this.db
         .select({ crawler: siteTrafficCrawlers.crawler })
@@ -415,6 +497,9 @@ export class TrafficService {
           set: {
             requests: sql`${siteTrafficCrawlers.requests} + ${row.requests}`,
             lastSeenAt: sql`max(${siteTrafficCrawlers.lastSeenAt}, ${row.lastSeenAt})`,
+            missing: sql`${siteTrafficCrawlers.missing} + ${row.missing}`,
+            refused: sql`${siteTrafficCrawlers.refused} + ${row.refused}`,
+            failed: sql`${siteTrafficCrawlers.failed} + ${row.failed}`,
           },
         })
         .run();
@@ -631,12 +716,30 @@ export class TrafficService {
         .orderBy(desc(sql`sum(${siteTrafficReferrers.views})`))
         .limit(10)
         .all(),
+      sources: this.sources(siteId, sinceDay),
+      missingPages: this.db
+        .select({
+          path: siteTrafficMissing.path,
+          requests: sql<number>`sum(${siteTrafficMissing.requests})`,
+          crawlerRequests: sql<number>`sum(${siteTrafficMissing.crawlerRequests})`,
+          lastSeenAt: sql<number>`max(${siteTrafficMissing.lastSeenAt})`,
+          referrer: sql<string | null>`max(${siteTrafficMissing.referrer})`,
+        })
+        .from(siteTrafficMissing)
+        .where(and(eq(siteTrafficMissing.siteId, siteId), gte(siteTrafficMissing.day, sinceDay)))
+        .groupBy(siteTrafficMissing.path)
+        .orderBy(desc(sql`sum(${siteTrafficMissing.requests})`))
+        .limit(25)
+        .all(),
       topCountries: this.topCountries(siteId, since),
       topCrawlers: this.db
         .select({
           crawler: siteTrafficCrawlers.crawler,
           requests: sql<number>`sum(${siteTrafficCrawlers.requests})`,
           lastSeenAt: sql<number>`max(${siteTrafficCrawlers.lastSeenAt})`,
+          missing: sql<number>`sum(${siteTrafficCrawlers.missing})`,
+          refused: sql<number>`sum(${siteTrafficCrawlers.refused})`,
+          failed: sql<number>`sum(${siteTrafficCrawlers.failed})`,
         })
         .from(siteTrafficCrawlers)
         .where(and(eq(siteTrafficCrawlers.siteId, siteId), gte(siteTrafficCrawlers.day, sinceDay)))
@@ -666,6 +769,19 @@ export class TrafficService {
       ipRetentionDays: this.settings.get('trafficIpRetentionDays') || 7,
       countryData: this.geoip.status().available,
     };
+  }
+
+  /** Page views by the kind of site that sent them (shared/referrerSources.ts), over every referrer kept. */
+  private sources(siteId: number, sinceDay: number): Record<ReferrerSource, number> {
+    const out = Object.fromEntries(REFERRER_SOURCES.map((k) => [k, 0])) as Record<ReferrerSource, number>;
+    const rows = this.db
+      .select({ referrer: siteTrafficReferrers.referrer, views: sql<number>`sum(${siteTrafficReferrers.views})` })
+      .from(siteTrafficReferrers)
+      .where(and(eq(siteTrafficReferrers.siteId, siteId), gte(siteTrafficReferrers.day, sinceDay)))
+      .groupBy(siteTrafficReferrers.referrer)
+      .all();
+    for (const row of rows) out[referrerSource(row.referrer)] += Number(row.views);
+    return out;
   }
 
   /**
@@ -763,6 +879,7 @@ export class TrafficService {
     removed += this.db.delete(siteTrafficPaths).where(lt(siteTrafficPaths.day, dayCutoff)).run().changes;
     removed += this.db.delete(siteTrafficReferrers).where(lt(siteTrafficReferrers.day, dayCutoff)).run().changes;
     removed += this.db.delete(siteTrafficCrawlers).where(lt(siteTrafficCrawlers.day, dayCutoff)).run().changes;
+    removed += this.db.delete(siteTrafficMissing).where(lt(siteTrafficMissing.day, dayCutoff)).run().changes;
     removed += this.db.delete(siteTrafficIps).where(lt(siteTrafficIps.day, ipCutoff)).run().changes;
     return removed;
   }

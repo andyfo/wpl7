@@ -1,0 +1,65 @@
+---
+title: Verify a site for other services
+description: "Put the meta tag, file or DNS record another service asks for in place, to prove a site is yours."
+sidebar:
+  order: 2.2
+since: 0.7.0
+sources:
+  - panel/src/modules/marketing/verify.ts
+  - panel/src/modules/marketing/siteFiles.ts
+  - panel/src/modules/marketing/siteRoutes.ts
+  - panel/web/src/modules/marketing/site/OverviewMore.tsx
+---
+
+Yandex, Pinterest, Baidu and other services ask for proof that a site is yours. **Verify for other
+services**, on a site's **Marketing** tab, puts it in place and keeps it until you remove it.
+
+## Add a proof
+
+1. Choose what the service gave you: **Meta tag**, **File** or **TXT record**.
+2. Paste its name and its value. **For** notes which service it is for.
+3. Choose **Add**, then ask the service to check.
+
+| Proof | Goes into | For |
+|---|---|---|
+| **Meta tag** | Every page's head, within about 5 minutes | WordPress sites hosted here |
+| **File** | The web root | Sites hosted here, and connected sites hosted elsewhere |
+| **TXT record** | DNS, under the site's first domain without its `www` | Sites hosted here whose domain is in the DNS account of **Settings → DNS** |
+
+A file name ends in `.html`, `.htm`, `.txt` or `.xml`. The panel writes the file only where the
+site has no file of that name, so none of the site's own files is replaced. It refuses the names
+of files a site keeps for itself, such as `robots.txt`, `index.html`, sitemaps, `ads.txt`,
+`llms.txt`, `security.txt` and `humans.txt`.
+
+Adding or removing a TXT record needs a [Full](/docs/integrations/api/#create-a-key) API key, as other
+DNS changes do. The panel refuses the names and values of certificate and mail records, such as
+`_acme-challenge`, `_dmarc`, `_domainkey` and `v=spf1`.
+
+## Remove a proof
+
+Choose **Remove** next to it. The tag, file or record goes, and the service may stop treating the
+site as yours. A TXT record goes from the domain it was added at, also after the site has moved.
+
+A file the site has changed since is the site's own, and stays. A TXT record stays when its domain is
+not in the DNS account any more. The proof leaves the list either way, and the panel says what is
+left for you to delete.
+
+## What happens when Marketing is off
+
+Switching [Marketing](/docs/marketing/overview/) off takes the meta tags out of the pages and the
+files out of the sites. Switching it on puts them back. A file the site has changed or replaced
+since is left as it is. TXT records stay in DNS either way.
+
+## Limits
+
+- A [container app](/docs/reference/glossary/#container-app) takes no file. Add it to the app.
+- A site hosted elsewhere takes no meta tag and no TXT record. Add them in WordPress, or at its DNS
+  host. It takes no file either when its WordPress folder has an address of its own, such as `/wp/`.
+- A stopped site takes no file. Start it first.
+- A TXT record needs a domain of the site's own. On its dev address, a site takes a meta tag or a file.
+
+## Related
+
+- [A site's Marketing tab](/docs/marketing/site/)
+- [Cloudflare DNS](/docs/integrations/cloudflare/)
+- [Google Search Console](/docs/integrations/search-console/)

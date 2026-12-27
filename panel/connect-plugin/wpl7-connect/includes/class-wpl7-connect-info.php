@@ -42,7 +42,7 @@ final class WPL7_Connect_Info
             'locale' => self::text(get_locale()),
             'charset' => self::text($wpdb->charset),
             'collation' => self::text($wpdb->collate),
-            'blog_public' => (int) get_option('blog_public') === 1 ? 1 : 0,
+            'blog_public' => self::blog_public(),
             'admin_email' => self::text(get_option('admin_email')),
             'title' => self::text(get_option('blogname')),
             'https' => strtolower((string) wp_parse_url($home, PHP_URL_SCHEME)) === 'https',
@@ -58,6 +58,12 @@ final class WPL7_Connect_Info
         $report['files'] = WPL7_Connect_Manifest::quick_count(min($deadline, microtime(true) + self::WALK_SECONDS));
         $report['warnings'] = $warnings;
         return $report;
+    }
+
+    /** 1 while WordPress lets search engines in (Settings > Reading), else 0: plugins keep other values there. */
+    public static function blog_public()
+    {
+        return (int) get_option('blog_public') === 1 ? 1 : 0;
     }
 
     /**

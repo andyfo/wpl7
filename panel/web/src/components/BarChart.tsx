@@ -8,6 +8,30 @@ export interface BarDatum {
   detail?: string[];
 }
 
+/** Something that happened, drawn over the bars: a line on one bucket, or a band over several. */
+export interface BarMark {
+  /** The first bucket it covers (a bucket's `ts`, or a time inside it), and the last; null for one bucket. */
+  from: number;
+  to: number | null;
+  label: string;
+  /** Its colour: a border colour for a line, a background for a band. */
+  className: string;
+}
+
+/** The buckets a mark covers, or null when it is outside the chart. */
+function markSpan(data: BarDatum[], m: BarMark): [number, number] | null {
+  const step = data.length > 1 ? data[1]!.ts - data[0]!.ts : 86_400_000;
+  const last = data[data.length - 1]!.ts + step;
+  const to = m.to ?? m.from;
+  if (to < data[0]!.ts || m.from >= last) return null;
+  const at = (t: number) => {
+    let i = 0;
+    while (i + 1 < data.length && data[i + 1]!.ts <= t) i++;
+    return i;
+  };
+  return [m.from < data[0]!.ts ? 0 : at(m.from), at(to)];
+}
+
 /**
  * Single-series bar chart. Deliberately dependency-free and inline, like Sparkline —
  * the panel ships no charting library and one bar chart is not a reason to start.
@@ -22,12 +46,15 @@ export function BarChart({
   formatValue = (v) => String(v),
   formatLabel,
   emptyLabel = 'no data yet',
+  marks = [],
 }: {
   data: BarDatum[];
   height?: number;
   formatValue?: (v: number) => string;
   formatLabel: (ts: number) => string;
   emptyLabel?: string;
+  /** Lines and bands over the bars; the hovered bar names those on it. */
+  marks?: BarMark[];
 }) {
   const [hover, setHover] = useState<number | null>(null);
   const plot = useRef<HTMLDivElement>(null);
@@ -51,6 +78,8 @@ export function BarChart({
   // leave a bar less than 2px (a year of days in a narrow card), the bars touch instead.
   const slot = 100 / data.length;
   const gap = width === null || width / data.length >= 4 ? 1 : 0;
+  const spans = marks.map((m) => ({ m, span: markSpan(data, m) })).filter((x): x is { m: BarMark; span: [number, number] } => x.span !== null);
+  const marksAt = (i: number) => spans.filter(({ span }) => span[0] <= i && i <= span[1]).map(({ m }) => m.label);
 
   return (
     <div className="w-full">
@@ -73,6 +102,21 @@ export function BarChart({
             </div>
           );
         })}
+        {spans.map(({ m, span: [a, b] }, k) =>
+          m.to === null ? (
+            <div
+              key={`m${k}`}
+              className={`pointer-events-none absolute inset-y-0 border-l-2 border-dashed ${m.className}`}
+              style={{ left: `${(a + 0.5) * slot}%` }}
+            />
+          ) : (
+            <div
+              key={`m${k}`}
+              className={`pointer-events-none absolute inset-y-0 ${m.className}`}
+              style={{ left: `${a * slot}%`, width: `${(b - a + 1) * slot}%` }}
+            />
+          ),
+        )}
         {/* Recessive baseline: it anchors the bars without competing with them. */}
         <div className="pointer-events-none absolute inset-x-0 bottom-0 border-b border-neutral-200" />
       </div>
@@ -83,6 +127,9 @@ export function BarChart({
             {formatValue(active.value)} · {formatLabel(active.ts)}
             {active.detail?.length ? (
               <span className="ml-1 font-normal text-neutral-500">({active.detail.join(' · ')})</span>
+            ) : null}
+            {hover !== null && marksAt(hover).length > 0 ? (
+              <span className="block font-normal text-neutral-600">{marksAt(hover).join(' · ')}</span>
             ) : null}
           </span>
         ) : (

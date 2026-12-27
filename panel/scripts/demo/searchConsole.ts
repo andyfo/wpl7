@@ -3,8 +3,8 @@
  * months of daily numbers, and Google itself (test/googleFake.ts) for what the tab asks it live:
  * the top searches and pages, the sitemaps, the properties that cover a site not linked yet.
  */
-import { siteSearchConsole, siteSearchDaily } from '../../src/db/schema.js';
-import { addDays, pacificDay } from '../../src/services/searchConsole.js';
+import { siteSearchConsole, siteSearchDaily } from '../../src/modules/marketing/schema.js';
+import { addDays, pacificDay } from '../../src/modules/marketing/google/searchConsole.js';
 import { FAKE_CLIENT_ID, FAKE_CLIENT_SECRET, FakeGoogle, type FakeRow } from '../../test/googleFake.js';
 import type { TestWorld } from '../../test/helpers.js';
 import { DAY, HOUR, ago } from './clock.js';

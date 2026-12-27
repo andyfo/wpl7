@@ -76,6 +76,7 @@ export default defineConfig({
         group('Backups', 'backups'),
         group('Mail', 'mail'),
         group('Security', 'security'),
+        group('Marketing', 'marketing'),
         group('Automations', 'automations'),
         group('Integrations', 'integrations'),
         group('Panel', 'panel'),

@@ -57,6 +57,16 @@ export async function externalWorld(
   return { w, fake, site, connectionId: row.id };
 }
 
+/** Where WPL7 Connect says the site is: its home, and the folder WordPress is served from, when that is another one. */
+export function placeAt(w: TestWorld, siteId: number, home: string, siteurl = home): void {
+  const { report } = connectionRow(w, siteId);
+  w.db
+    .update(siteConnections)
+    .set({ homeUrl: home, report: JSON.stringify({ ...(JSON.parse(report!) as object), home, siteurl }) })
+    .where(eq(siteConnections.siteId, siteId))
+    .run();
+}
+
 export const siteRow = (w: TestWorld, slug = 'shop'): SiteRow => w.db.select().from(sites).where(eq(sites.slug, slug)).get()!;
 
 export const connectionRow = (w: TestWorld, siteId: number) =>

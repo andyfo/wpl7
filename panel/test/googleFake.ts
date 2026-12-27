@@ -1,10 +1,10 @@
-import { guardedGet, type PageGet } from '../src/services/searchConsole.js';
+import { guardedFetch, type PageFetch } from '../src/lib/guardedFetch.js';
 
 /**
- * Google, as far as Search Console goes (services/searchConsole.ts): its OAuth token endpoint and
+ * Google, as far as Search Console goes (src/modules/marketing/google/searchConsole.ts): its OAuth token endpoint and
  * revocation, the Search Console API and the Site Verification API, and the sites' robots.txt. Hand
- * `fake.fetch` to makeWorld({ googleFetch }), and `fake.pageGet` to the service for robots.txt.
- * Every call is recorded in `calls`.
+ * `fake.fetch` to makeWorld({ moduleFetch }), and `fake.pageFetch` to its `modulePageFetch` for
+ * robots.txt. Every call is recorded in `calls`.
  */
 export interface FakeProperty {
   permission: 'siteOwner' | 'siteFullUser' | 'siteRestrictedUser' | 'siteUnverifiedUser';
@@ -54,6 +54,8 @@ export class FakeGoogle {
   /** Daily rows by property, the `date` dimension's answer. */
   daily = new Map<string, FakeRow[]>();
   firstIncompleteDate: string | null = null;
+  /** Why Google does not answer a Search Analytics query, by its body; null answers it. */
+  refuseQuery: ((body: Record<string, unknown>) => string | null) | null = null;
   /** The discovery document's `firstIncompleteDate`, or the reference page's `first_incomplete_date`. */
   metadataSpelling: 'camel' | 'snake' = 'camel';
   top: { query: FakeRow[]; page: FakeRow[] } = { query: [], page: [] };
@@ -66,17 +68,20 @@ export class FakeGoogle {
   verifyAttempts = new Map<string, number>();
   /** Identifiers Google has verified: a property added for one of them is the account's own. */
   verified = new Set<string>();
+  /** URL Inspection: what Google says of a page, over an indexed page's answer, or an error, by page. */
+  inspections = new Map<string, Record<string, unknown> | { error: number; message: string }>();
   robots = new Map<string, string>();
   /** A host whose robots.txt answers with a redirect to this address instead. */
   robotsRedirect = new Map<string, string>();
   /** What a name resolves to; any other name is a public documentation address. */
   addresses = new Map<string, string>();
   /** robots.txt as the panel reads it: through the real outbound guard, with `addresses` as DNS. */
-  pageGet: PageGet = guardedGet({
+  pageFetch: PageFetch = guardedFetch({
     lookup: async (host) => [{ address: this.addresses.get(host) ?? '203.0.113.10', family: 4 }],
     send: async (target) => {
       const res = await this.fetch(target.url.href);
-      return { status: res.status, location: res.headers.get('location'), text: await res.text() };
+      const body = res.ok ? Buffer.from(await res.arrayBuffer()) : Buffer.alloc(0);
+      return { status: res.status, location: res.headers.get('location'), contentType: 'text/plain', headers: {}, body, truncated: false };
     },
   });
   private seq = 0;
@@ -155,6 +160,20 @@ export class FakeGoogle {
       return json(400, { error: 'unsupported_grant_type' });
     }
 
+    if (u.hostname === 'searchconsole.googleapis.com' && u.pathname === '/v1/urlInspection/index:inspect' && method === 'POST') {
+      const token = new Headers(init.headers).get('authorization')?.replace(/^Bearer /, '') ?? '';
+      if (!this.accessTokens.has(token)) return apiError(401, 'Request had invalid authentication credentials.', 'UNAUTHENTICATED');
+      const req = JSON.parse(body ?? '{}') as { inspectionUrl: string; siteUrl: string };
+      const said = this.inspections.get(req.inspectionUrl);
+      if (said && 'error' in said) return apiError(said.error as number, said.message as string);
+      return json(200, {
+        inspectionResult: {
+          inspectionResultLink: `https://search.google.com/search-console/inspect?resource_id=${encodeURIComponent(req.siteUrl)}`,
+          indexStatusResult: { verdict: 'PASS', coverageState: 'Submitted and indexed', indexingState: 'INDEXING_ALLOWED', robotsTxtState: 'ALLOWED', pageFetchState: 'SUCCESSFUL', ...said },
+        },
+      });
+    }
+
     if (u.hostname === 'www.googleapis.com') {
       const token = new Headers(init.headers).get('authorization')?.replace(/^Bearer /, '') ?? '';
       if (!this.accessTokens.has(token)) return apiError(401, 'Request had invalid authentication credentials.', 'UNAUTHENTICATED');
@@ -217,6 +236,8 @@ export class FakeGoogle {
     }
     if (rest.join('/') === 'searchAnalytics/query' && method === 'POST') {
       const req = JSON.parse(body ?? '{}') as { startDate: string; endDate: string; dimensions?: string[] };
+      const refused = this.refuseQuery?.(req);
+      if (refused) return apiError(500, refused, 'INTERNAL');
       const dimension = req.dimensions?.[0];
       if (dimension === 'date') {
         const rows = (this.daily.get(site) ?? []).filter((r) => r.keys[0]! >= req.startDate && r.keys[0]! <= req.endDate);

@@ -11,6 +11,7 @@ import { seedExternalSites } from './external.js';
 import { seedInventory } from './inventory.js';
 import { seedTraffic } from './traffic.js';
 import { seedSearchConsole } from './searchConsole.js';
+import { seedMarketing } from './marketing.js';
 import { seedBackups } from './backups.js';
 import { seedJobs } from './jobs.js';
 import { installDemoDocker } from './docker.js';
@@ -34,6 +35,7 @@ export async function seedAll(world: TestWorld): Promise<void> {
   seedInventory(world);
   seedTraffic(world);
   seedSearchConsole(world);
+  seedMarketing(world);
   seedBackups(world);
   seedJobs(world);
   installDemoDocker(world);

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { jobLogs, jobs, plugins, siteLicenses, sites } from '../../src/db/schema.js';
-import { makeWorld, waitFor, zipOf, type TestWorld } from '../helpers.js';
+import { domainsHeard, makeWorld, waitFor, zipOf, type TestWorld } from '../helpers.js';
 import { sitePaths } from '../../src/services/siteSpec.js';
 
 /** Simulate the wordpress image entrypoint: seed core files once the container starts. */
@@ -205,6 +205,50 @@ describe('site.create', () => {
     expect(row.isLive).toBe(1);
     expect(row.devHostname).toBeNull();
     expect(JSON.parse(row.domains)).toEqual(['shop.example.com', 'www.shop.example.com']);
+  });
+
+  it('tells the modules when a site goes live, made on its own domain or later, and when it moves', async () => {
+    const w = await makeWorld();
+    seedCoreFilesOnStart(w);
+    const heard = domainsHeard(w);
+    const { site } = await runCreate(w, { ...baseBody, title: 'Shop', domainMode: 'custom', domains: ['shop.example.com', 'www.shop.example.com'] });
+    const later = await runCreate(w, { ...baseBody, title: 'Later' });
+    const change = async (slug: string, domains: string[], goLive: boolean) => {
+      const { id } = w.deps.sites.updateDomains(slug, domains, true, goLive, { allowSearchEngines: true });
+      w.worker.start();
+      await waitFor(() => !['queued', 'running'].includes(w.db.select().from(jobs).where(eq(jobs.id, id)).get()!.status), 15_000);
+      await w.worker.stop();
+    };
+    // A domain put on a site that is not live yet is no going live.
+    await change(later.site.slug, ['later.example.net'], false);
+    await change(later.site.slug, ['later.example.com'], true);
+    await change(site.slug, ['shop.example.org', 'shop.example.com'], false);
+    await waitFor(() => heard.length >= 3);
+    expect(heard).toEqual([
+      'shop live: shop.example.com www.shop.example.com',
+      'later live: later.example.com',
+      'shop moved: shop.example.com www.shop.example.com -> shop.example.org shop.example.com',
+    ]);
+  });
+
+  it('tells them once the new domains are saved, also when a step after that fails', async () => {
+    const w = await makeWorld();
+    seedCoreFilesOnStart(w);
+    const { site } = await runCreate(w, { ...baseBody, title: 'Shop' });
+    const heard = domainsHeard(w);
+    const { kick } = w.core.security;
+    const domains = () => JSON.parse(w.db.select().from(sites).where(eq(sites.id, site.id)).get()!.domains) as string[];
+    w.core.security.kick = async (id) => {
+      if (domains()[0] === 'shop.example.com') throw new Error('No space left on device');
+      return kick.call(w.core.security, id);
+    };
+    const { id } = w.deps.sites.updateDomains(site.slug, ['shop.example.com'], true, true, { allowSearchEngines: true });
+    w.worker.start();
+    await waitFor(() => !['queued', 'running'].includes(w.db.select().from(jobs).where(eq(jobs.id, id)).get()!.status), 15_000);
+    await w.worker.stop();
+    expect(w.db.select().from(jobs).where(eq(jobs.id, id)).get()).toMatchObject({ status: 'failed', error: 'No space left on device' });
+    // It is live on its domain all the same.
+    expect([domains()[0], heard]).toEqual(['shop.example.com', ['shop live: shop.example.com']]);
   });
 
   it('rolls back a container that was created by a step which then failed', async () => {

@@ -12,7 +12,7 @@ import { Icon } from '../components/Icon';
 import { LocaleSelect } from '../components/LocaleSelect';
 import { UpdatesCard } from '../components/UpdatesCard';
 import { DnsTab } from '../components/settings/DnsTab';
-import { SearchConsoleTab } from '../components/settings/SearchConsoleTab';
+import { MODULE_UI } from '../modules';
 import { cronPatternError } from '../lib/cron';
 import { describeCron } from '../../../shared/cron';
 import { MalwareScanSettingsCard, TrustedProxiesCard, trustedProxiesProblem } from '../components/security/SettingsCards';
@@ -90,11 +90,24 @@ const TABS = [
   { id: 'security', label: 'Security' },
   { id: 'mail', label: 'Mail' },
   { id: 'dns', label: 'DNS' },
-  { id: 'search-console', label: 'Search Console' },
   { id: 'monitoring', label: 'Monitoring' },
   { id: 'updates', label: 'Updates' },
 ] as const;
-type TabId = (typeof TABS)[number]['id'];
+type CoreTabId = (typeof TABS)[number]['id'];
+/** A core tab, or a module's (web/src/modules), which holds the module's on switch and so is always there. */
+type TabId = CoreTabId | (string & {});
+
+/** The core's tabs with each module's settings tab before the one it names. */
+const ALL_TABS: { id: TabId; label: string }[] = (() => {
+  const out: { id: TabId; label: string }[] = [...TABS];
+  for (const ui of MODULE_UI) {
+    if (!ui.settingsTab) continue;
+    const at = out.findIndex((t) => t.id === ui.settingsTab!.before);
+    out.splice(at < 0 ? out.length : at, 0, { id: ui.settingsTab.id, label: ui.settingsTab.label });
+  }
+  return out;
+})();
+const moduleSettingsTab = (id: string) => MODULE_UI.map((ui) => ui.settingsTab).find((t) => t?.id === id);
 
 /**
  * The tab each card is on. A link to a card - /settings#limits from the Schedules page, the
@@ -113,7 +126,6 @@ const CARD_TAB: Record<string, TabId> = {
   mail: 'mail',
   cloudflare: 'dns',
   wildcard: 'dns',
-  'search-console': 'search-console',
   monitoring: 'monitoring',
   alerts: 'monitoring',
   statistics: 'monitoring',
@@ -121,7 +133,7 @@ const CARD_TAB: Record<string, TabId> = {
 };
 
 /** The tab each setting is changed on: what says which tabs hold changes not saved yet. */
-const SETTING_TAB: Record<keyof PanelSettings, TabId> = {
+const SETTING_TAB: Record<keyof PanelSettings, CoreTabId> = {
   defaultPhpVersion: 'sites',
   defaultLocale: 'sites',
   defaultAdminEmail: 'sites',
@@ -222,7 +234,7 @@ export function Settings() {
   const [saving, setSaving] = useState(false);
 
   const location = useLocation();
-  const [tab, setTab] = useTabParam(TABS, CARD_TAB[location.hash.slice(1)]);
+  const [tab, setTab] = useTabParam(ALL_TABS, CARD_TAB[location.hash.slice(1)]);
 
   // Links land on a card. The cards only exist once the settings have loaded, which is later
   // than the browser looks for the anchor.
@@ -279,7 +291,7 @@ export function Settings() {
   const retentionProblem = backupRetentionProblem(s, patch, meta.data?.offsiteConfigured ?? false);
   const backupsRemoteColumn =
     (meta.data?.offsiteConfigured ?? false) || stored.backupRetention === 0 || 'remoteBackupRetention' in patch || 'remoteBackupKeepDays' in patch;
-  const dirtyTabs = new Set(Object.keys(patch).map((key) => SETTING_TAB[key as keyof PanelSettings]));
+  const dirtyTabs = new Set<TabId>(Object.keys(patch).map((key) => SETTING_TAB[key as keyof PanelSettings]));
   const dirty = dirtyTabs.size > 0;
   const canSave = dirty && cronProblem === null && proxiesProblem === null && limitsProblem === null && retentionProblem === null && !saving;
 
@@ -310,14 +322,15 @@ export function Settings() {
     ownSiteLimits: own.data?.ownSiteLimits ?? [],
     backupsRemoteColumn,
   };
-  const formTab = tab !== 'dns' && tab !== 'search-console' && tab !== 'updates';
+  const ModuleSettings = moduleSettingsTab(tab)?.Component;
+  const formTab = tab !== 'dns' && tab !== 'updates' && !ModuleSettings;
 
   return (
     <div className="space-y-6">
       <h1 className="page-title">Settings</h1>
 
       <Tabs
-        tabs={TABS.map((t) => ({
+        tabs={ALL_TABS.map((t) => ({
           id: t.id,
           label: dirtyTabs.has(t.id) ? (
             <>
@@ -350,7 +363,7 @@ export function Settings() {
         </form>
       )}
       {tab === 'dns' && <DnsTab />}
-      {tab === 'search-console' && <SearchConsoleTab />}
+      {ModuleSettings && <ModuleSettings />}
       {/* Update is an action, not a setting to save, and /settings#updates has to land on it. */}
       {tab === 'updates' && (
         <div id="updates">
@@ -362,7 +375,7 @@ export function Settings() {
         <div className="sticky bottom-4 z-10 flex flex-wrap items-center justify-end gap-3 rounded-xl border border-neutral-200 bg-surface p-3 shadow-lg">
           <span className="mr-auto text-sm text-neutral-600">
             {dirty ? (
-              <>Changes not saved yet: {listOf([...dirtyTabs].map((id) => TABS.find((t) => t.id === id)!.label))}.</>
+              <>Changes not saved yet: {listOf([...dirtyTabs].map((id) => ALL_TABS.find((t) => t.id === id)!.label))}.</>
             ) : saved ? (
               <span className="text-emerald-700">
                 Saved.

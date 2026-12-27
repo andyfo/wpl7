@@ -1,0 +1,79 @@
+---
+title: AI answers
+description: "See a site's clicks from Google's AI answers, and whether ChatGPT, Claude and Perplexity cite it for the questions you choose."
+sidebar:
+  order: 5
+since: 0.7.0
+sources:
+  - "panel/src/modules/marketing/ai/**"
+  - panel/src/modules/marketing/siteRoutes.ts
+  - panel/web/src/modules/marketing/ai/SiteAi.tsx
+---
+
+import Screenshot from '~/components/Screenshot.astro';
+
+The **AI** view of a site's **Marketing** tab shows how AI answers treat the site.
+**Google's AI answers** counts the site's clicks from Google's AI Overviews and AI Mode.
+**AI assistants** puts questions you choose to ChatGPT, Claude and Perplexity each week, and shows
+whether their answers cite the site.
+
+<Screenshot name="site-marketing-ai" alt="A site's AI view: clicks from Google's AI answers, and three questions with each assistant's last answer" />
+
+## Google's AI answers
+
+The numbers come from Google Search Console, so the site must be
+[linked to it](/docs/integrations/search-console/). The card shows the clicks and impressions of
+the last 28 days Google has, and the impressions of each day.
+
+## Ask the assistants about a site
+
+Nothing is asked until a service's key is saved and the site has a question.
+
+1. In **Settings → Marketing → API keys**, save a key under **OpenAI**, **Anthropic** or
+   **Perplexity**. Each service bills its own key.
+2. On the site's **AI** view, type a question people might ask, such as "best bakery in
+   Springfield", and choose **Add question**.
+3. Check **Name to look for**. Empty, it is the site's title. The site's domains always count.
+4. Choose **Ask now**, or wait for the weekly run.
+
+Each question lists each service's last answer:
+
+| Answer | Meaning |
+|---|---|
+| **Cites the site** | The answer links to a page of the site. "#2 of the sources" means the site was the second site it cited |
+| **Names the site, without a link** | The text names the site's domain or its name, without a link to it |
+| **Not cited** | Neither. The sites the answer cited instead are named beside it |
+
+The bars under a question show the last 12 weeks: how many of each week's answers cited the site.
+
+## Who asks, and what it costs
+
+The scheduled job **Ask AI services** puts each site's questions to every service with a key, once
+a week, with web search on. Each answer is billed to its service's key, at about:
+
+| Service | Key | Model | One answer |
+|---|---|---|---|
+| ChatGPT | **OpenAI** | `gpt-6-luna` | $0.012 |
+| Claude | **Anthropic** | `claude-haiku-5-5` | $0.012 |
+| Perplexity | **Perplexity** | `perplexity/sonar` | $0.006 |
+
+Ten questions put to all three cost about $0.30 a week. The card shows a week's cost for the site,
+and what the last 30 days cost.
+
+## Limits
+
+- 10 questions per site, each 3 to 300 characters.
+- Answers vary from one week to the next. Read the weeks, not one answer.
+- The panel asks through the services' APIs. A person in the apps can get a different answer.
+- The costs are estimates from the services' prices. Their bills are what counts.
+- When a service refuses its key or has no credit left, the card says so. The rest of that run skips
+  the service.
+- Gemini is not asked. Google's terms for its search answers forbid collecting their links.
+- Answers are kept for about a year.
+
+## Related
+
+- [Marketing](/docs/marketing/overview/)
+- [Searches and pages in Google](/docs/marketing/google/)
+- [Visitor statistics](/docs/sites/visitors/)
+- [What leaves your server](/docs/security/privacy/)
