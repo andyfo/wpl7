@@ -96,7 +96,7 @@ export const mktSites = sqliteTable('mkt_sites', {
   sitemapError: text('sitemap_error'),
   /** From when on what changes is new to the pages kept (mkt_pages): the last read that found any began, or a set-up since sent them all (allTold in pages.ts). */
   pagesReadAt: integer('pages_read_at'),
-  /** How much of each sitemap was read since sending was turned on: JSON {since, reads}, when that was and a ReadsSince map (sitemaps.ts). NULL = all of them, whole. */
+  /** How far its sitemaps were read since sending was turned on or it was set up, and what goes that is found late: JSON (SoFar in pages.ts). */
   readsSince: text('reads_since'),
   /** Pages the last read listed on other addresses (JSON {host, count}[]): a site moved from another domain. */
   sitemapOffsite: text('sitemap_offsite'),

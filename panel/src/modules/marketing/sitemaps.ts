@@ -56,6 +56,8 @@ export interface SitemapFile {
   status: number | null;
   /** The URLs it lists: pages for a urlset, sitemaps for an index. */
   urls: number;
+  /** A limit kept some of what it lists from being read: the end of the file, or sitemaps of an index. */
+  cut: boolean;
   /** The lastmod its index gave it: what to hand back as `seen` next time. */
   lastmod: string | null;
   error: string | null;
@@ -71,6 +73,8 @@ export interface SitemapRead {
   urls: (SitemapEntry & { sitemaps: string[] })[];
   /** A cap was hit: there may be more than this. */
   truncated: boolean;
+  /** It kept some of the `starts` from being read. They are not among the `files`. */
+  missed: boolean;
   errors: string[];
 }
 
@@ -79,7 +83,7 @@ export interface ReadOptions {
   allowed?: (url: string) => boolean;
   /** Files fetched at most. */
   maxFiles?: number;
-  /** URLs read from one file at most; the protocol's limit. */
+  /** URLs read from one file at most; the protocol's limit. As many sitemaps are looked at, of all indexes together. */
   maxUrlsPerFile?: number;
   /** One file's size at most, unpacked. */
   maxBytes?: number;
@@ -116,11 +120,12 @@ function size(bytes: number): string {
   return `${bytes} bytes`;
 }
 
-/** An absolute http or https URL as `new URL()` writes it, or null. */
+/** An absolute http or https URL as `new URL()` writes it, or null, also for one longer than the protocol allows. */
 function webUrl(s: string): string | null {
   if (!/^https?:\/\//i.test(s)) return null;
   try {
-    return new URL(s).href;
+    const { href } = new URL(s);
+    return href.length < 2048 ? href : null;
   } catch {
     return null;
   }
@@ -410,8 +415,9 @@ function parseText(body: string, cut: boolean): ParsedSitemap {
 /**
  * A sitemap's pages, or an index's sitemaps. XML when it starts with `<` (after a BOM and spaces),
  * otherwise a text sitemap. Each <loc> and <lastmod> is trimmed; a <loc> that is not a full http or
- * https URL is skipped, and a lastmod that is not a W3C Datetime is null. An RSS or Atom feed, an HTML
- * page or an empty file is `unknown`, with the reason in `error`. `cut`: only the file's start is here.
+ * https URL, or too long, is skipped, and a lastmod that is not a W3C Datetime is null. An RSS or Atom
+ * feed, an HTML page or an empty file is `unknown`, with the reason in `error`. `cut`: only the file's
+ * start is here.
  */
 export function parseSitemap(text: string, cut = false): ParsedSitemap {
   const body = text.replace(/^\uFEFF/, '');
@@ -503,7 +509,7 @@ export async function readSitemaps(starts: string[], get: SitemapGet, opts: Read
   const maxUrlsPerFile = opts.maxUrlsPerFile ?? SITEMAP_LIMITS.maxUrlsPerFile;
   const maxBytes = opts.maxBytes ?? SITEMAP_LIMITS.maxBytes;
   const maxUrls = opts.maxUrls ?? SITEMAP_LIMITS.maxUrls;
-  const read: SitemapRead = { files: [], urls: [], truncated: false, errors: [] };
+  const read: SitemapRead = { files: [], urls: [], truncated: false, missed: false, errors: [] };
   const pages = new Map<string, SitemapRead['urls'][number]>();
   const queue: { url: string; via: string | null; depth: number; lastmod: string | null }[] = [];
   const queued = new Set<string>();
@@ -513,21 +519,30 @@ export async function readSitemaps(starts: string[], get: SitemapGet, opts: Read
   const endOf = (url: string): string => (aliases.has(url) ? endOf(aliases.get(url)!) : url);
   const record = (file: SitemapFile) => {
     read.files.push(file);
+    if (file.cut) read.truncated = true;
     if (file.error) read.errors.push(`${file.url}: ${file.error}`);
   };
   const enqueue = (raw: string, via: string | null, depth: number, lastmod: string | null) => {
     const url = fileUrl(raw);
-    if (!url) return record({ url: raw, via, alias: false, kind: 'unknown', status: null, urls: 0, lastmod, error: 'Not an http or https address.', later: false, skipped: false });
+    if (!url) return record({ url: raw, via, alias: false, kind: 'unknown', status: null, urls: 0, cut: false, lastmod, error: 'Not an http or https address.', later: false, skipped: false });
     if (queued.has(url)) return;
     queued.add(url);
     queue.push({ url, via, depth, lastmod });
   };
   for (const start of starts) enqueue(start, null, 0, null);
+  /** A limit for all of them is reached: `left` are not read, and what lists them was read in part. */
+  const stop = (why: string, left: typeof queue) => {
+    read.truncated = true;
+    read.errors.push(why);
+    const lists = new Set(left.filter((item) => !requested.has(item.url)).map((item) => item.via));
+    for (const file of read.files) if (lists.has(file.url)) file.cut = true;
+    read.missed = lists.has(null);
+  };
 
   let fetched = 0;
   for (let i = 0; i < queue.length; i++) {
     const item = queue[i]!;
-    const file: SitemapFile = { url: item.url, via: item.via, alias: false, kind: 'unknown', status: null, urls: 0, lastmod: item.lastmod, error: null, later: false, skipped: false };
+    const file: SitemapFile = { url: item.url, via: item.via, alias: false, kind: 'unknown', status: null, urls: 0, cut: false, lastmod: item.lastmod, error: null, later: false, skipped: false };
     // The target of an earlier file's redirect: read already, as that file.
     if (requested.has(item.url)) continue;
     if (!allowed(item.url)) {
@@ -539,8 +554,7 @@ export async function readSitemaps(starts: string[], get: SitemapGet, opts: Read
       continue;
     }
     if (fetched >= maxFiles) {
-      read.truncated = true;
-      read.errors.push(`Stopped after ${count(maxFiles)} files: ${count(queue.length - i)} more were not read.`);
+      stop(`Stopped after ${count(maxFiles)} files: ${count(queue.length - i)} more were not read.`, queue.slice(i));
       break;
     }
     fetched++;
@@ -560,9 +574,8 @@ export async function readSitemaps(starts: string[], get: SitemapGet, opts: Read
     const body = bodyText(answer.body, maxBytes);
     const startOnly = answer.cut ? `Larger than ${size(answer.body.length)}: only its start was read.` : null;
     if ('error' in body) {
-      const over = body.over || startOnly !== null;
-      if (over) read.truncated = true;
-      record({ ...file, error: startOnly ?? body.error, later: !over });
+      const cut = body.over || startOnly !== null;
+      record({ ...file, cut, error: startOnly ?? body.error, later: !cut });
       continue;
     }
     const parsed = parseSitemap(body.text, answer.cut);
@@ -572,20 +585,26 @@ export async function readSitemaps(starts: string[], get: SitemapGet, opts: Read
     file.error = startOnly ?? parsed.error;
     // A page that says the site is busy, or a file that was being written.
     file.later = !startOnly && parsed.error !== null;
-    if (startOnly) read.truncated = true;
+    file.cut = startOnly !== null;
     let entries = parsed.entries;
     if (entries.length > maxUrlsPerFile) {
       entries = entries.slice(0, maxUrlsPerFile);
-      read.truncated = true;
+      file.cut = true;
       file.error ??= `Lists more than ${count(maxUrlsPerFile)} URLs: the first ${count(maxUrlsPerFile)} were read.`;
     }
 
     let full = false;
     if (parsed.kind === 'sitemapindex') {
       if (item.depth < MAX_DEPTH) {
-        for (const e of entries) enqueue(e.loc, item.url, item.depth + 1, e.lastmod);
+        for (const e of entries) {
+          if (queue.length >= maxUrlsPerFile) {
+            file.cut = true;
+            break;
+          }
+          enqueue(e.loc, item.url, item.depth + 1, e.lastmod);
+        }
       } else if (entries.length > 0) {
-        read.truncated = true;
+        file.cut = true;
         file.error ??= `An index inside ${MAX_DEPTH} other indexes: the sitemaps it lists were not read.`;
       }
     } else if (parsed.kind === 'urlset') {
@@ -602,10 +621,10 @@ export async function readSitemaps(starts: string[], get: SitemapGet, opts: Read
         }
       }
     }
+    file.cut ||= full;
     record(file);
     if (full) {
-      read.truncated = true;
-      read.errors.push(`Stopped at ${count(maxUrls)} pages, in ${item.url}: the rest were not read.`);
+      stop(`Stopped at ${count(maxUrls)} pages, in ${item.url}: the rest were not read.`, queue.slice(i + 1));
       break;
     }
   }
@@ -687,45 +706,68 @@ export function diffPages(previous: Map<string, string | null>, current: Sitemap
 }
 
 /**
- * How much of a sitemap was read: all of it, what comes before a mistake in it or a limit, or nothing. An empty one
- * may be so for a moment: it counts as read when it is empty twice in a row.
+ * How much of a sitemap was read: all of it, what comes before a limit ('cut') or a mistake in it ('part'), or
+ * nothing. An empty one may be so for a moment (readsSince).
  */
-export type HowRead = 'whole' | 'part' | 'nothing' | 'empty';
+export type HowRead = 'whole' | 'cut' | 'part' | 'nothing' | 'empty';
 
 /**
- * How much of each of a site's sitemaps was read since some time, by its address. WHERE stands for what says where
- * they are: robots.txt, and the usual addresses when that names none ('part' once robots.txt named some). An empty
- * map: all of them were read whole, and one that turns up is new.
+ * How much of each of a site's sitemaps was read since some time, by its address. WHERE stands for robots.txt, which
+ * names them: 'whole' once all that it named were read, or found to fail. Those that an index lists are left out once
+ * all were read whole.
  */
 export type ReadsSince = ReadonlyMap<string, HowRead>;
 
 const WHERE = '';
 
+/** So many at most: a site can name others at every read. */
+const MOST_KEPT = 1000;
+
 /** Before the first read. */
 export const NOTHING_READ: ReadsSince = new Map([[WHERE, 'nothing']]);
 
+/** Whether one of them was not read whole yet. */
+const someLeft = (reads: ReadsSince) => [...reads].some(([url, how]) => url !== WHERE && how !== 'whole');
+
 /**
- * In which of the sitemaps just read a page that is new or changed may have been so before that time: those read
- * for the first time since, and those with a mistake that is gone now, with what comes after it. Only a page's date
- * tells there (`byDate`). `named`: robots.txt names those it starts with. `reads`: what to go by the next time.
+ * What a read adds to that. `late`: the sitemaps that may list pages which were there all the time, as no read since
+ * then got so far: those read for the first time, and those where a mistake is gone now, or a limit was reached
+ * before. In the others, what is new or changed is so since the read before. `reads`: what to go by the next time.
+ *
+ * `named`: robots.txt names those it starts with. `emptyCounts`: one that is empty twice in a row counts as read, and
+ * what it lists later is new. Otherwise it stays to be read. `changesFrom`: where WordPress says what is new, all of
+ * them are late as long as one was not read whole. That one may go by another name now, or have some of its pages in
+ * another.
  */
-export function readsSince(before: ReadsSince, files: SitemapFile[], named: boolean): { byDate: Set<string>; reads: Map<string, HowRead> } {
-  const byDate = new Set<string>();
+export function readsSince(
+  before: ReadsSince,
+  { files, missed }: Pick<SitemapRead, 'files' | 'missed'>,
+  { named, emptyCounts, changesFrom }: { named: boolean; emptyCounts: boolean; changesFrom: 'wordpress' | 'sitemaps' },
+): { late: Set<string>; reads: Map<string, HowRead> } {
+  const late = new Set<string>();
   // With those not listed now: robots.txt may name others for a while, or an index leave some out.
   const reads = new Map(before);
-  const where = before.get(WHERE) ?? 'whole';
-  // That says nothing of the usual addresses: what turns up there may have been there all along.
-  if (named && where === 'nothing') reads.set(WHERE, 'part');
+  if (named && !missed) reads.set(WHERE, 'whole');
+  const left = changesFrom === 'wordpress' && someLeft(before);
   for (const f of files) {
-    const isNew = f.via === null ? where === 'whole' || (where === 'part' && named) : !byDate.has(f.via);
+    // robots.txt says nothing of the usual addresses: what turns up there may have been there all along.
+    const isNew = f.via === null ? named && !left && before.get(WHERE) === 'whole' : !late.has(f.via);
     const was = before.get(f.url) ?? (isNew ? 'whole' : 'nothing');
-    const now = f.urls > 0 ? (f.error ? 'part' : 'whole') : f.error || f.alias ? 'nothing' : was === 'empty' ? 'whole' : 'empty';
     const unread = was === 'nothing' || was === 'empty';
-    // One whose mistake stays is read as far as before: what is new in that part is news.
-    if (unread || (was === 'part' && now === 'whole')) byDate.add(f.url);
-    reads.set(f.url, unread || now === 'whole' ? now : was);
+    let now: HowRead = 'nothing';
+    if (f.urls > 0) now = f.cut ? 'cut' : f.error ? 'part' : 'whole';
+    else if (!f.error && !f.cut && !f.alias) now = was === 'empty' && emptyCounts ? 'whole' : 'empty';
+    // One whose mistake stays is read as far as before: what is new in that part is news. How far a limit lets it
+    // be read depends on the others too.
+    if (left || unread || was === 'cut' || (was === 'part' && (now === 'whole' || now === 'cut'))) late.add(f.url);
+    // The last one named comes last.
+    reads.delete(f.url);
+    reads.set(f.url, unread || now === 'whole' || (was === 'cut' && now === 'part') ? now : was);
   }
-  return { byDate, reads };
+  // Not before: while one is left to read, another that is not kept here would count as not read either.
+  if (!someLeft(reads)) for (const f of files) if (f.via !== null) reads.delete(f.url);
+  for (const url of reads.keys()) if (reads.size > MOST_KEPT && url !== WHERE) reads.delete(url);
+  return { late, reads };
 }
 
 /** A host name as `new URL()` writes it: lower case, punycode, without a final dot. */

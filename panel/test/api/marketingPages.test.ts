@@ -11,6 +11,7 @@ import { runChecks } from '../../src/modules/marketing/checks.js';
 import { INDEXNOW_ENDPOINT } from '../../src/modules/marketing/indexnow.js';
 import { readSitePages } from '../../src/modules/marketing/pages.js';
 import { mktPages, mktQueue } from '../../src/modules/marketing/schema.js';
+import { SITEMAP_LIMITS } from '../../src/modules/marketing/sitemaps.js';
 import { FAKE_BING_KEY } from '../bingFake.js';
 import { externalWorld, placeAt, siteRow } from '../connectWorld.js';
 import { addSite, finished, KEY, marketingPanel } from '../marketingWorld.js';
@@ -22,6 +23,17 @@ const queued = (t: Panel, site: SiteRow) =>
 const known = (t: Panel, site: SiteRow) =>
   t.world.db.select().from(mktPages).where(eq(mktPages.siteId, site.id)).all().map((p) => p.url).sort();
 const paths = (base: string, ...list: string[]) => list.map((p) => `${base}${p}`);
+/** With so many pages read of a site at most, rather than 50,000. */
+const withPages = async (maxUrls: number, work: () => Promise<unknown>) => {
+  const limits = SITEMAP_LIMITS as { maxUrls: number };
+  const usual = limits.maxUrls;
+  limits.maxUrls = maxUrls;
+  try {
+    await work();
+  } finally {
+    limits.maxUrls = usual;
+  }
+};
 
 describe('Marketing: a site whose sitemap comes later', () => {
   it('sends its pages with the first read that finds some, and from then on only what WordPress cannot say', async () => {
@@ -44,6 +56,20 @@ describe('Marketing: a site whose sitemap comes later', () => {
       expect(queued(t, site)).toEqual(site === php ? paths(base, 'c/') : []);
       expect(known(t, site)).toHaveLength(4);
     }
+  });
+
+  it.each(['wordpress', 'php'])('sends them too where it lists them at another address until then, as after a move: %s', async (app) => {
+    const t = await marketingPanel();
+    const site = addSite(t.world, 'app', ['app.example.com'], { app });
+    t.m.update(site.id, { setUpAt: 1, indexNowKey: KEY });
+    const base = 'https://app.example.com/';
+    t.net.sitemap(`${base}sitemap.xml`, paths('https://old.example.net/', '', 'a/'), { robots: true });
+    expect(await readSitePages(t.m, site, { send: 'none' })).toMatchObject({ pages: 0, error: null });
+    for (let i = 0; i < 2; i++) await t.task('marketing-sitemaps', 'manual');
+    expect(queued(t, site)).toEqual([]);
+    t.net.sitemap(`${base}sitemap.xml`, paths(base, '', 'a/'));
+    await t.task('marketing-sitemaps', 'manual');
+    expect(queued(t, site)).toEqual(paths(base, '', 'a/'));
   });
 
   it('does not send again what a set-up has sent', async () => {
@@ -262,12 +288,12 @@ describe('Marketing: a WordPress site that keeps search engines out when its sit
   const cases: [string, (t: Panel, site: SiteRow) => Promise<unknown>][] = [
     ['the first read that finds pages', async () => undefined],
     [
-      'the read after one that failed',
+      'the read after one that got only a part of the sitemap',
       async (t, site) => {
         t.net.sitemap(`${B}sitemap.xml`, paths(B, '', 'a/'), { robots: true });
-        await readSitePages(t.m, site, { send: 'none' });
-        t.net.pages.set(`${B}sitemap.xml`, { status: 503 });
-        expect(await readSitePages(t.m, site, { send: 'none' })).toMatchObject({ error: expect.stringContaining('503') });
+        const page = t.net.pages.get(`${B}sitemap.xml`)!;
+        t.net.pages.set(`${B}sitemap.xml`, { ...page, body: String(page.body).replace('</urlset>', '') });
+        expect(await readSitePages(t.m, site, { send: 'none' })).toMatchObject({ pages: 2, error: expect.stringContaining('Not valid XML') });
       },
     ],
     [
@@ -633,7 +659,7 @@ describe('Marketing: what changed while it was not sent', () => {
   });
 
   it('begins anew with a set-up after Stop, which sends all of the pages', async () => {
-    const { net, m, call, site, cronRun, waiting, setsUp } = await setUp('wordpress', 'Marketing');
+    const { net, m, call, site, task, before, sitemap, cronRun, waiting, setsUp } = await setUp('wordpress', 'Marketing');
     await call('PUT', '/api/sites/app/marketing', { notify: false });
     await call('DELETE', '/api/sites/app/marketing/setup');
     await setsUp();
@@ -641,6 +667,12 @@ describe('Marketing: what changed while it was not sent', () => {
     // Noted before Stop, or after it while the plugin was still there.
     await cronRun({ changed: { 'a/': 60, 'new/': 0 } });
     expect(waiting()).toEqual(['new/ changed']);
+    // Once a read had its turn after the set-up, what is new in the sitemap is for WordPress to say.
+    for (const more of [{}, { 'later/': null }]) {
+      sitemap({ ...before, ...more });
+      await task('marketing-sitemaps', 'manual');
+      expect(waiting()).toEqual([]);
+    }
   });
 
   it.each([
@@ -669,6 +701,63 @@ describe('Marketing: what changed while it was not sent', () => {
     expect(waiting()).toEqual(['new/ changed']);
   });
 
+  it.each(['wordpress', 'php'] as const)('sends all of the pages of a site that moved to another domain, also those the set-up there did not find: %s', async (app) => {
+    const { world, net, before, task, turn, waiting, setsUp } = await setUp(app, 'Send changed pages');
+    for (const on of [false, true]) await turn(on);
+    // Read since, at the old one.
+    await task('marketing-sitemaps', 'manual');
+    const B = 'https://new.example.com/';
+    world.db.update(sites).set({ domains: JSON.stringify(['new.example.com']) }).run();
+    net.pages.set(`${B}robots.txt`, { status: 503 });
+    await setsUp();
+    expect(net.sent().map((s) => s.urlList)).toEqual([[B]]);
+    net.sitemap(`${B}sitemap.xml`, paths(B, ...Object.keys(before)), { robots: true });
+    await task('marketing-sitemaps', 'manual');
+    // As long as those of the old one: the pages themselves are what differs.
+    expect(waiting().filter((page) => page !== ' changed')).toEqual(['a/ changed', 'gone/ changed', 'old/ changed']);
+  });
+
+  it.each(['wordpress', 'php'] as const)('sends them too where the old domain is still the site\'s as well, and its sitemap lists them there at first: %s', async (app) => {
+    const { world, net, B: old, before, task, waiting, setsUp } = await setUp(app, 'Send changed pages');
+    const B = 'https://new.example.com/';
+    world.db.update(sites).set({ domains: JSON.stringify(['new.example.com', 'app.example.com']) }).run();
+    const lists = (base: string) => net.sitemap(`${B}sitemap.xml`, paths(base, ...Object.keys(before)), { robots: true });
+    lists(old);
+    await setsUp();
+    expect(net.sent().map((s) => s.urlList)).toEqual([[B]]);
+    for (let i = 0; i < 2; i++) {
+      await task('marketing-sitemaps', 'manual');
+      expect(waiting()).toEqual([]);
+    }
+    lists(B);
+    await task('marketing-sitemaps', 'manual');
+    expect(waiting().filter((page) => page !== ' changed')).toEqual(['a/ changed', 'gone/ changed', 'old/ changed']);
+  });
+
+  it.each([
+    ['robots.txt names it', true],
+    ['it is at a usual address', false],
+  ] as const)('sends all of the pages of a site hosted elsewhere that moved to another domain with its sitemap, and that nobody sets up there: %s', async (_where, robots) => {
+    const t = await marketingPanel();
+    const { net, m, world, task } = t;
+    const { site: made, fake } = await externalWorld({ world });
+    const at = (domain: string) => {
+      fake.currentHome = `https://${domain}`;
+      placeAt(world, made.id, fake.currentHome);
+      net.sitemap(`https://${domain}/sitemap.xml`, paths(`https://${domain}/`, 'a/', 'b/'), { robots });
+    };
+    at('old.example.org');
+    m.update(made.id, { setUpAt: 1, indexNowKey: KEY });
+    const site = siteRow(world);
+    await readSitePages(m, site, { send: 'none' });
+    for (const on of [false, true]) await t.turn(on);
+    await task('marketing-sitemaps', 'manual');
+    expect(queued(t, site)).toEqual([]);
+    at('new.example.org');
+    await task('marketing-sitemaps', 'manual');
+    expect(queued(t, site)).toEqual(paths('https://new.example.org/', 'a/', 'b/'));
+  });
+
   it.each((['wordpress', 'php'] as const).flatMap((app) => silences.map(([what, silent]) => [app, what, silent] as const)))(
     'goes by each sitemap, where one of them gives no pages at first: %s, it %s',
     async (app, _what, silent) => {
@@ -682,9 +771,9 @@ describe('Marketing: what changed while it was not sent', () => {
       sitemap(posts, 'posts.xml');
       sitemap(pages, 'pages.xml');
       expect(await read(silent)).toEqual([]);
-      // Read since, so what is new in this one is news, dated or not.
+      // Read since, so what is new in this one is news, dated or not. A WordPress site says so itself.
       sitemap({ ...posts, 'post-new/': null }, 'posts.xml');
-      expect(await read(silent)).toEqual(['post-new/ changed']);
+      expect(await read(silent)).toEqual(app === 'php' ? ['post-new/ changed'] : []);
       // Until it is turned off and on once more.
       await turn(false);
       sitemap({ ...posts, 'post-new/': null, 'post-off-again/': null }, 'posts.xml');
@@ -826,6 +915,92 @@ describe('Marketing: what changed while it was not sent', () => {
     // From here on an empty one says that they are gone.
     sitemap({}, 'pages.xml');
     expect(await read()).toEqual(['dated/ removed', 'undated/ removed']);
+  });
+
+  it.each(['wordpress', 'php'] as const)('forgets the pages of sitemaps that are all empty twice in a row, and tells of none: %s', async (app) => {
+    const t = await several(app, 'posts.xml', 'index.xml');
+    const { net, B, m, site, sitemap, call, turn, read, waiting } = t;
+    // An index that lists no sitemaps is empty as well.
+    net.pages.set(`${B}index.xml`, { body: '<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"></sitemapindex>', contentType: 'application/xml' });
+    sitemap({ 'post/': null, 'goes/': null }, 'posts.xml');
+    await readSitePages(m, site, { send: 'none' });
+    await turn(false);
+    await turn(true);
+    sitemap({}, 'posts.xml');
+    const found = async () => {
+      const { checks } = (await call('POST', '/api/sites/app/marketing/check')).json() as { checks: { id: string; title: string }[] };
+      return checks.find((c) => c.id === 'sitemap')?.title;
+    };
+    // It may be so for a moment.
+    expect(await found()).toBe('Sitemap lists 2 pages');
+    expect(await found()).toBe('The sitemap lists no pages');
+    expect(waiting()).toEqual([]);
+    expect(known(t, site)).toEqual([]);
+    // What it lists later was not there. On a WordPress site that one says so itself.
+    sitemap({ 'first/': null }, 'posts.xml');
+    expect(await read()).toEqual(app === 'php' ? ['first/ changed'] : []);
+    // From here on an empty one says at once that they are gone.
+    sitemap({}, 'posts.xml');
+    expect(await read()).toEqual(app === 'php' ? ['first/ removed'] : []);
+  });
+
+  it.each(['wordpress', 'php'] as const)('sends the pages of a sitemap that was empty when the site was set up again, with the read that finds them: %s', async (app) => {
+    const { m, site, sitemap, turn, read, setsUp } = await several(app, 'posts.xml', 'news.xml');
+    const news = { 'news/': null };
+    sitemap({ 'post/': null }, 'posts.xml');
+    sitemap(news, 'news.xml');
+    await readSitePages(m, site, { send: 'none' });
+    for (const on of [false, true]) await turn(on);
+    // For so long that it counts as read.
+    sitemap({}, 'news.xml');
+    for (let i = 0; i < 2; i++) expect(await read()).toEqual([]);
+    await setsUp();
+    for (let i = 0; i < 2; i++) expect(await read()).toEqual([]);
+    sitemap(news, 'news.xml');
+    expect(await read()).toEqual(['news/ changed']);
+    // Read by now, and empty just then.
+    sitemap({}, 'news.xml');
+    await setsUp();
+    sitemap(news, 'news.xml');
+    expect(await read()).toEqual(['news/ changed']);
+    // Empty at another time, it is taken at its word. A WordPress site says itself what is new.
+    sitemap({}, 'news.xml');
+    expect(await read()).toEqual(app === 'php' ? ['news/ removed'] : []);
+    sitemap(news, 'news.xml');
+    expect(await read()).toEqual(app === 'php' ? ['news/ changed'] : []);
+  });
+
+  it('sends those of an index that was empty then too, where no pages were ever found', async () => {
+    const { world, net, B, m, site, sitemap, read, setsUp } = await several('wordpress', 'index.xml');
+    const index = (...files: string[]) =>
+      net.pages.set(`${B}index.xml`, { body: `<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${files.map((file) => `<sitemap><loc>${B}${file}</loc></sitemap>`).join('')}</sitemapindex>`, contentType: 'application/xml' });
+    world.db.delete(mktPages).run();
+    m.update(site.id, { pagesReadAt: null, readsSince: null });
+    index('down.xml');
+    expect(await read()).toEqual([]);
+    index();
+    await setsUp();
+    index('posts.xml');
+    sitemap({ 'post/': null }, 'posts.xml');
+    expect(await read()).toEqual(['post/ changed']);
+  });
+
+  it('sends one a set-up did not find that went out before sending was turned off and on, as it may have changed meanwhile, and none that went out since', async () => {
+    const { m, site, sitemap, turn, cronRun, read, setsUp } = await several('wordpress', 'posts.xml', 'news.xml');
+    sitemap({ 'post/': null }, 'posts.xml');
+    sitemap({}, 'news.xml');
+    await readSitePages(m, site, { send: 'none' });
+    /** WordPress says that a page is new, and it goes out before a sitemap lists it. */
+    const goesOut = async (path: string) => {
+      await cronRun({ changed: { [path]: 0 } });
+      expect(await m.sendQueued()).toMatchObject({ urls: 1, failed: 0 });
+    };
+    await goesOut('before/');
+    for (const on of [false, true]) await turn(on);
+    await setsUp();
+    await goesOut('since/');
+    sitemap({ 'before/': null, 'since/': null }, 'news.xml');
+    expect(await read()).toEqual(['before/ changed']);
   });
 
   it('sends what a sitemap lists that was empty twice: nothing was in it before', async () => {
@@ -993,20 +1168,14 @@ describe('Marketing: what changed while it was not sent', () => {
     expect(await read()).toEqual(['undated/ changed']);
   });
 
-  it('still goes by date where a set-up is canceled that waits for the read before it to end', async () => {
-    const { net, B, world, m, site, at, sitemap, call, turn, silently, read } = await several('wordpress', 'posts.xml', 'pages.xml');
-    sitemap({ 'post/': null }, 'posts.xml');
-    sitemap({ 'page/': null }, 'pages.xml');
-    await readSitePages(m, site, { send: 'none' });
-    await turn(false);
-    sitemap({ 'page/': null, 'off/': at(-HOUR) }, 'pages.xml');
-    await turn(true);
+  /** A set-up that is canceled right before it sends the pages, as it waits for Check now to end. */
+  const cancelsSetUp = async ({ net, B, world, call, site }: Awaited<ReturnType<typeof several>>, meanwhile = () => {}) => {
     world.core.siteHooks.forget(site.id);
     const { id } = (await call('POST', '/api/sites/app/marketing/setup')).json().job;
     let look: Promise<unknown> | undefined;
-    // Right before its pages are sent: Check now, which waits for an answer meanwhile.
     world.core.servers.handleFor(1).siteFiles.putDropIn = async () => {
       if (look) return 'written';
+      meanwhile();
       const { reached, release } = net.holdFirst(`${B}posts.xml`);
       look = call('POST', '/api/sites/app/marketing/check');
       await reached;
@@ -1014,13 +1183,35 @@ describe('Marketing: what changed while it was not sent', () => {
       setTimeout(release, 100);
       return 'written';
     };
-    await silently({ status: 503 }, 'pages.xml', async () => {
-      world.worker.start();
-      expect((await finished(world, id)).job.status).toBe('canceled');
-      await world.worker.stop();
-      await look;
-    });
+    world.worker.start();
+    expect((await finished(world, id)).job.status).toBe('canceled');
+    await world.worker.stop();
+    await look;
     expect(net.sent()).toEqual([]);
+  };
+
+  it('still goes by date where a set-up is canceled that waits for the read before it to end', async () => {
+    const t = await several('wordpress', 'posts.xml', 'pages.xml');
+    const { m, site, at, sitemap, turn, silently, read } = t;
+    sitemap({ 'post/': null }, 'posts.xml');
+    sitemap({ 'page/': null }, 'pages.xml');
+    await readSitePages(m, site, { send: 'none' });
+    await turn(false);
+    sitemap({ 'page/': null, 'off/': at(-HOUR) }, 'pages.xml');
+    await turn(true);
+    await silently({ status: 503 }, 'pages.xml', () => cancelsSetUp(t));
+    expect(await read()).toEqual([]);
+  });
+
+  it('goes by what a first set-up read that is canceled then, not by a read before it', async () => {
+    const t = await several('wordpress', 'posts.xml');
+    const { net, B, at, sitemap, call, read } = t;
+    sitemap({ 'post/': null }, 'posts.xml');
+    await call('DELETE', '/api/sites/app/marketing/setup');
+    await call('POST', '/api/sites/app/marketing/check');
+    await cancelsSetUp(t, () => net.pages.set(`${B}posts.xml`, { status: 503 }));
+    // What is new since is for its WordPress to say.
+    sitemap({ 'post/': null, 'new/': at(0) }, 'posts.xml');
     expect(await read()).toEqual([]);
   });
 
@@ -1046,6 +1237,69 @@ describe('Marketing: what changed while it was not sent', () => {
     expect(await read()).toEqual(['new/ changed']);
     sitemap({ ...all, 'next/': null }, 'posts.xml');
     expect(await read()).toEqual(['next/ changed']);
+  });
+
+  it('goes by date in what a limit kept from being read at first: the pages of a site', async () => {
+    const t = await several('php', 'posts.xml', 'pages.xml', 'more.xml');
+    const { B, m, site, at, sitemap, turn, read } = t;
+    await withPages(4, async () => {
+      sitemap({ 'post-1/': null, 'post-2/': null, 'post-3/': null }, 'posts.xml');
+      sitemap({ 'page-1/': null }, 'pages.xml');
+      sitemap({}, 'more.xml');
+      await readSitePages(m, site, { send: 'none' });
+      await turn(false);
+      sitemap({ 'page-1/': null, 'off/': null, 'dated-off/': at(-HOUR) }, 'pages.xml');
+      sitemap({ 'more-off/': null }, 'more.xml');
+      await turn(true);
+      expect(await read()).toEqual([]);
+      expect(known(t, site)).toEqual(paths(B, 'page-1/', 'post-1/', 'post-2/', 'post-3/'));
+      // A little further, and up to another limit: what comes within reach may have been there before.
+      sitemap({ 'post-1/': null, 'post-2/': null, 'post-new/': null }, 'posts.xml');
+      sitemap({ 'page-1/': null }, 'pages.xml');
+    });
+    const pages = { 'page-1/': null, 'off/': null, 'dated-off/': at(-HOUR), 'new/': at(0) };
+    sitemap(pages, 'pages.xml');
+    await withPages(6, async () => expect(await read()).toEqual(['post-new/ changed']));
+    // All of it.
+    expect(await read()).toEqual(['new/ changed', 'post-3/ removed']);
+    expect(known(t, site)).toEqual(paths(B, 'dated-off/', 'more-off/', 'new/', 'off/', 'page-1/', 'post-1/', 'post-2/', 'post-new/'));
+    sitemap({ ...pages, 'next/': null }, 'pages.xml');
+    sitemap({ 'more-off/': null, 'more/': null }, 'more.xml');
+    expect(await read()).toEqual(['more/ changed', 'next/ changed']);
+  });
+
+  it.each([
+    ['whole', ''],
+    ['up to a mistake that stays', '<sitemap><loc>&nope;</loc></sitemap>'],
+  ])('goes by date in what a limit kept from being read at first: the files of a site, whose index is read %s', async (_how, end) => {
+    const t = await several('php', 'index.xml');
+    const { net, B, m, site, at, sitemap, turn, read } = t;
+    const index = (from: number, to: number) => {
+      const files = Array.from({ length: to - from }, (_, i) => `<sitemap><loc>${B}s${from + i}.xml</loc></sitemap>`);
+      net.pages.set(`${B}index.xml`, { body: `<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${files.join('')}${end}</sitemapindex>`, contentType: 'application/xml' });
+    };
+    // 200 at most are read: the index, and the first 199 it lists.
+    for (let i = 0; i < 215; i++) sitemap({ [`p${i}/`]: null }, `s${i}.xml`);
+    index(0, 1);
+    await readSitePages(m, site, { send: 'none' });
+    await turn(false);
+    index(0, 215);
+    await turn(true);
+    expect(await read()).toEqual([]);
+    expect(known(t, site).filter((url) => /\/p\d+\/$/.test(url))).toHaveLength(199);
+    // Its first ones go, and others come within reach, though not all.
+    sitemap({ 'p201/': null, 'new-201/': at(0) }, 's201.xml');
+    index(5, 215);
+    expect(await read()).toEqual(['new-201/ changed']);
+    sitemap({ 'p20/': null, 'new-20/': null }, 's20.xml');
+    index(12, 215);
+    expect(await read()).toEqual(['new-20/ changed']);
+    index(20, 215);
+    expect((await read()).filter((page) => !page.endsWith(' removed'))).toEqual([]);
+    // All of them are read now, so one it lists since is new.
+    index(20, 216);
+    sitemap({ 'p215/': null }, 's215.xml');
+    expect(await read()).toEqual(['p215/ changed']);
   });
 
   it('takes a sitemap with a mistake in it, which is there every time, as read too', async () => {
@@ -1154,55 +1408,147 @@ describe('Marketing: robots.txt, which names the sitemaps', () => {
 });
 
 describe('Marketing: one of the sitemaps did not answer the set-up', () => {
-  it.each([
+  const B = 'https://example.com/';
+  const silences = [
     ['does not answer', { status: 503 }],
     ['is not found', { status: 404 }],
     ['is a page', { body: '<html><head><title>Back soon</title></head></html>' }],
-  ])('as the robots.txt that names it %s: its pages go with the read that finds them, for a WordPress site too', async (_what, answer) => {
+  ] as const;
+
+  /** A WordPress site, set up, whose robots.txt names these. `read`: what one queues. */
+  const setUp = async (...names: string[]) => {
     const t = await marketingPanel();
     const site = addSite(t.world, 'acme', ['example.com']);
-    const B = 'https://example.com/';
     t.m.update(site.id, { setUpAt: 1, indexNowKey: KEY });
-    t.net.pages.set(`${B}robots.txt`, answer);
-    // One of the two is at a usual address: it is found all the same.
-    t.net.sitemap(`${B}sitemap.xml`, paths(B, 'post/'));
-    t.net.sitemap(`${B}shop.xml`, paths(B, 'shop/'));
-    expect(await readSitePages(t.m, site, { send: 'none' })).toMatchObject({ pages: 1, error: null });
-    t.net.pages.set(`${B}robots.txt`, { body: `Sitemap: ${B}sitemap.xml\nSitemap: ${B}shop.xml\n`, contentType: 'text/plain' });
-    await t.task('marketing-sitemaps', 'manual');
-    expect(queued(t, site)).toEqual([`${B}shop/`]);
-    // From then on WordPress says itself what is new.
-    t.world.db.delete(mktQueue).run();
-    t.net.sitemap(`${B}shop.xml`, paths(B, 'shop/', 'shop-2/'));
-    await t.task('marketing-sitemaps', 'manual');
-    expect(queued(t, site)).toEqual([]);
+    const lists = (file: string, ...pages: string[]) => t.net.sitemap(`${B}${file}`, paths(B, ...pages));
+    const named = { body: names.map((file) => `Sitemap: ${B}${file}\n`).join(''), contentType: 'text/plain' };
+    t.net.pages.set(`${B}robots.txt`, named);
+    const read = async () => {
+      await t.task('marketing-sitemaps', 'manual');
+      const list = queued(t, site).map((url) => url.slice(B.length));
+      t.world.db.delete(mktQueue).run();
+      return list;
+    };
+    return { ...t, site, lists, named, read };
+  };
+
+  it.each(silences.flatMap(([what, answer]) => [0, 2].map((more) => [what, more, answer] as const)))(
+    'as the robots.txt that names it %s, and at the next %i reads: its pages go with the read that finds them, for a WordPress site too',
+    async (_what, more, answer) => {
+      const { net, m, site, lists, named, read } = await setUp('sitemap.xml', 'shop.xml');
+      net.pages.set(`${B}robots.txt`, answer);
+      // One of the two is at a usual address: it is found all the same.
+      lists('sitemap.xml', 'post/');
+      lists('shop.xml', 'shop/');
+      expect(await readSitePages(m, site, { send: 'none' })).toMatchObject({ pages: 1, error: null });
+      for (let i = 0; i < more; i++) expect(await read()).toEqual([]);
+      net.pages.set(`${B}robots.txt`, named);
+      expect(await read()).toEqual(['shop/']);
+      // From then on WordPress says itself what is new.
+      lists('shop.xml', 'shop/', 'shop-2/');
+      expect(await read()).toEqual([]);
+    },
+  );
+
+  it.each(silences)('and another is read for a while, as the robots.txt %s: its pages go with the read that finds them', async (_what, answer) => {
+    const { net, m, site, lists, named, read } = await setUp('posts.xml', 'shop.xml');
+    lists('posts.xml', 'post/');
+    lists('shop.xml', 'shop/');
+    lists('sitemap.xml', 'post/');
+    net.failing.set(`${B}shop.xml`, 1);
+    expect(await readSitePages(m, site, { send: 'none' })).toMatchObject({ pages: 1, error: `${B}shop.xml: timed out` });
+    // Where it named them, or at the usual address: nothing says any more that one did not answer.
+    net.pages.set(`${B}robots.txt`, answer);
+    net.failing.set(`${B}shop.xml`, 3);
+    for (let i = 0; i < 3; i++) expect(await read()).toEqual([]);
+    net.failing.delete(`${B}shop.xml`);
+    net.pages.set(`${B}robots.txt`, named);
+    expect(await read()).toEqual(['shop/']);
+  });
+
+  it('as it was empty then: its pages go with the read that finds some', async () => {
+    const { m, site, lists, read } = await setUp('posts.xml', 'shop.xml');
+    lists('posts.xml', 'post/');
+    lists('shop.xml');
+    expect(await readSitePages(m, site, { send: 'none' })).toMatchObject({ pages: 1, error: null });
+    for (let i = 0; i < 2; i++) expect(await read()).toEqual([]);
+    lists('shop.xml', 'shop/');
+    expect(await read()).toEqual(['shop/']);
+    lists('shop.xml', 'shop/', 'next/');
+    expect(await read()).toEqual([]);
   });
 
   it('has its pages sent with the read that finds them, for a WordPress site too', async () => {
-    const t = await marketingPanel();
-    const site = addSite(t.world, 'acme', ['example.com']);
-    const B = 'https://example.com/';
-    t.m.update(site.id, { setUpAt: 1, indexNowKey: KEY });
-    t.net.pages.set(`${B}robots.txt`, { body: `Sitemap: ${B}posts.xml\nSitemap: ${B}pages.xml\n`, contentType: 'text/plain' });
-    t.net.sitemap(`${B}posts.xml`, paths(B, 'post-1/'));
-    t.net.sitemap(`${B}pages.xml`, paths(B, 'page-1/'));
-    t.net.failing.set(`${B}pages.xml`, 1);
-    expect(await readSitePages(t.m, site, { send: 'none' })).toMatchObject({ pages: 1, error: `${B}pages.xml: timed out` });
-    await t.task('marketing-sitemaps', 'manual');
-    expect(queued(t, site)).toEqual([`${B}page-1/`]);
-    // From then on WordPress says itself what is new.
-    t.world.db.delete(mktQueue).run();
-    t.net.sitemap(`${B}pages.xml`, paths(B, 'page-1/', 'page-2/'));
-    await t.task('marketing-sitemaps', 'manual');
-    expect(queued(t, site)).toEqual([]);
-    // One fails again. A page WordPress said was new went out meanwhile, and does not go a second time.
-    t.net.failing.set(`${B}posts.xml`, 1);
-    await t.task('marketing-sitemaps', 'manual');
-    t.m.queue(site, [`${B}post-2/`], 'changed');
-    expect(await t.m.sendQueued()).toMatchObject({ urls: 1, failed: 0 });
-    t.net.sitemap(`${B}posts.xml`, paths(B, 'post-1/', 'post-2/', 'post-3/'));
-    await t.task('marketing-sitemaps', 'manual');
-    expect(queued(t, site)).toEqual([`${B}post-3/`]);
+    const { net, m, site, lists, read } = await setUp('posts.xml', 'pages.xml');
+    lists('posts.xml', 'post-1/');
+    lists('pages.xml', 'page-1/');
+    net.failing.set(`${B}pages.xml`, 2);
+    expect(await readSitePages(m, site, { send: 'none' })).toMatchObject({ pages: 1, error: `${B}pages.xml: timed out` });
+    // What is new in the other one WordPress says, and it went by then.
+    lists('posts.xml', 'post-1/', 'post-2/');
+    m.queue(site, [`${B}post-2/`], 'changed');
+    expect(await m.sendQueued()).toMatchObject({ urls: 1, failed: 0 });
+    expect(await read()).toEqual([]);
+    expect(await read()).toEqual(['page-1/']);
+    // So it is in this one from here on, also after it failed once more.
+    lists('pages.xml', 'page-1/', 'page-2/');
+    net.failing.set(`${B}pages.xml`, 1);
+    for (let i = 0; i < 2; i++) expect(await read()).toEqual([]);
+  });
+
+  it.each([
+    ['a sitemap', 'urlset', 'url'],
+    ['the index', 'sitemapindex', 'sitemap'],
+  ])('to its end, as there are two mistakes in %s: what comes after each goes once that is put right', async (_where, root, item) => {
+    const { net, m, site, lists, read } = await setUp('sitemap.xml');
+    const lines = (...names: string[]) => {
+      const locs = names.map((name) => (name === '!' ? '&nope;' : `${B}${name}`)).map((loc) => `<${item}><loc>${loc}</loc></${item}>`);
+      net.pages.set(`${B}sitemap.xml`, { body: `<${root} xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${locs.join('')}</${root}>`, contentType: 'application/xml' });
+    };
+    // The pages themselves, or a sitemap of each.
+    for (const name of ['a', 'b', 'c']) lists(name, `${name}/`);
+    const end = root === 'urlset' ? '/' : '';
+    const [a, b, c] = ['a', 'b', 'c'].map((name) => `${name}${end}`) as [string, string, string];
+    lines(a, '!', b, '!', c);
+    expect(await readSitePages(m, site, { send: 'none' })).toMatchObject({ pages: 1 });
+    expect(await read()).toEqual([]);
+    lines(a, b, '!', c);
+    expect(await read()).toEqual(['b/']);
+    lines(a, b, c);
+    expect(await read()).toEqual(['c/']);
+  });
+
+  it('as robots.txt named a wrong one: its pages go once that is put right', async () => {
+    const { net, m, site, lists, read } = await setUp('wrong.xml');
+    lists('sitemap.xml', 'post/', 'page/');
+    expect(await readSitePages(m, site, { send: 'none' })).toMatchObject({ pages: 0 });
+    expect(await read()).toEqual([]);
+    net.pages.set(`${B}robots.txt`, { body: `Sitemap: ${B}sitemap.xml\n`, contentType: 'text/plain' });
+    expect(await read()).toEqual(['page/', 'post/']);
+  });
+
+  it('and the index lists it by another name by the time it does: its pages go all the same', async () => {
+    const { net, m, site, lists, read } = await setUp('index.xml');
+    const index = (...files: string[]) =>
+      net.pages.set(`${B}index.xml`, { body: `<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${files.map((file) => `<sitemap><loc>${B}${file}</loc></sitemap>`).join('')}</sitemapindex>`, contentType: 'application/xml' });
+    lists('posts.xml', 'post/');
+    index('posts.xml', 'pages-1.xml');
+    expect(await readSitePages(m, site, { send: 'none' })).toMatchObject({ pages: 1 });
+    expect(await read()).toEqual([]);
+    lists('pages-2.xml', 'page/');
+    index('posts.xml', 'pages-2.xml');
+    expect(await read()).toEqual(['page/']);
+  });
+
+  it('and WordPress said that a page is new, which went out: that one does not go a second time', async () => {
+    const { net, m, site, lists, read } = await setUp('posts.xml', 'pages.xml');
+    lists('posts.xml', 'post/');
+    lists('pages.xml', 'page/', 'said/');
+    net.failing.set(`${B}pages.xml`, 1);
+    await readSitePages(m, site, { send: 'none' });
+    m.queue(site, [`${B}said/`], 'changed');
+    expect(await m.sendQueued()).toMatchObject({ urls: 1, failed: 0 });
+    expect(await read()).toEqual(['page/']);
   });
 });
 
@@ -1264,6 +1610,25 @@ describe('Marketing: a sitemap cut short', () => {
     expect(t.world.db.select().from(mktPages).all().every((p) => p.indexState === 'indexed' && p.inspectedAt === 1)).toBe(true);
     expect(queued(t, site)).toEqual([]);
     expect(t.mail).toEqual([]);
+  });
+});
+
+describe('Marketing: a site that lists other pages at every read, more than are read', () => {
+  it('has as many kept of those not listed any more as a read may find, the oldest: a hacked site does so', async () => {
+    const t = await marketingPanel();
+    const site = addSite(t.world, 'acme', ['example.com']);
+    const base = 'https://example.com/';
+    const read = async (name: string) => {
+      await new Promise((r) => setTimeout(r, 2));
+      t.net.sitemap(`${base}sitemap.xml`, paths(base, `${name}1/`, `${name}2/`, `${name}3/`), { robots: true });
+      await readSitePages(t.m, site, { send: 'none' });
+      return known(t, site).map((url) => url.slice(base.length));
+    };
+    await withPages(2, async () => {
+      expect(await read('own')).toEqual(['own1/', 'own2/']);
+      expect(await read('b')).toEqual(['b1/', 'b2/', 'own1/', 'own2/']);
+      expect(await read('c')).toEqual(['c1/', 'c2/', 'own1/', 'own2/']);
+    });
   });
 });
 

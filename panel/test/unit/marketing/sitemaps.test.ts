@@ -16,7 +16,6 @@ import {
   readSitemaps,
   readsSince,
   sitemapCandidates,
-  type ReadsSince,
   type SitemapFile,
   type SitemapGet,
 } from '../../../src/modules/marketing/sitemaps.js';
@@ -34,6 +33,8 @@ interface Page {
   status?: number;
   body?: string | Buffer;
   location?: string;
+  /** Only the start of it, as there is more than one may get. */
+  truncated?: boolean;
 }
 
 /** A fake internet: each URL's answer, a 404 for any other, and a thrown error for an Error. Every request is kept. */
@@ -45,7 +46,7 @@ function web(pages: Record<string, Page | Error>) {
     if (page instanceof Error) throw page;
     if (!page) return { status: 404, body: Buffer.from('<html><body>Not found</body></html>'), contentType: 'text/html', location: null };
     const body = typeof page.body === 'string' ? Buffer.from(page.body) : (page.body ?? Buffer.alloc(0));
-    return { status: page.status ?? 200, body, contentType: 'application/xml', location: page.location ?? null };
+    return { status: page.status ?? 200, body, contentType: 'application/xml', location: page.location ?? null, truncated: page.truncated };
   };
   return { get, calls };
 }
@@ -253,6 +254,15 @@ describe('parsing a sitemap', () => {
     expect(parseSitemap(`<urlset xmlns="${NS}"/>`)).toEqual({ kind: 'urlset', entries: [], error: null });
   });
 
+  it('skips one the protocol calls too long, as it is written in a request', () => {
+    const [longest, longer] = [2047, 2048].map((length) => 'https://example.com/'.padEnd(length, 'a')) as [string, string];
+    // Each of these takes six characters there.
+    const accents = `https://example.com/${'é'.repeat(400)}`;
+    const kept = { kind: 'urlset', entries: [{ loc: longest, lastmod: null }], error: null };
+    expect(parseSitemap(urlset([longer], [accents], [longest]))).toEqual(kept);
+    expect(parseSitemap([longer, accents, longest].join('\n'))).toEqual(kept);
+  });
+
   it('reads a text sitemap: one full URL a line', () => {
     const parsed = parseSitemap('\uFEFFhttps://example.com/a\r\nhttps://example.com/b\r\n\r\nnot a url\r\n/relative\r\n  https://example.com/c  ');
     expect(parsed).toEqual({
@@ -341,9 +351,9 @@ describe("reading a site's sitemaps", () => {
     const read = await readSitemaps([ROOT], get);
     expect(calls).toEqual([ROOT, POSTS, PAGES]);
     expect(read.files).toEqual([
-      { url: ROOT, via: null, alias: false, kind: 'sitemapindex', status: 200, urls: 3, lastmod: null, error: null, later: false, skipped: false },
-      { url: POSTS, via: ROOT, alias: false, kind: 'urlset', status: 200, urls: 2, lastmod: iso('2026-12-01'), error: null, later: false, skipped: false },
-      { url: PAGES, via: ROOT, alias: false, kind: 'urlset', status: 200, urls: 3, lastmod: null, error: null, later: false, skipped: false },
+      { url: ROOT, via: null, alias: false, kind: 'sitemapindex', status: 200, urls: 3, cut: false, lastmod: null, error: null, later: false, skipped: false },
+      { url: POSTS, via: ROOT, alias: false, kind: 'urlset', status: 200, urls: 2, cut: false, lastmod: iso('2026-12-01'), error: null, later: false, skipped: false },
+      { url: PAGES, via: ROOT, alias: false, kind: 'urlset', status: 200, urls: 3, cut: false, lastmod: null, error: null, later: false, skipped: false },
     ]);
     expect(read.urls).toEqual([
       { loc: 'https://example.com/a', lastmod: iso('2026-02-01'), sitemaps: [POSTS, PAGES] },
@@ -383,24 +393,54 @@ describe("reading a site's sitemaps", () => {
       [POSTS]: { body: urlset(['https://example.com/a']) },
     });
     const read = await readSitemaps([ROOT], get, { maxBytes: 1024 * 1024 });
-    expect(read.files.map((f) => [f.url, f.urls, f.error])).toEqual([
-      [ROOT, 4, null],
-      [bomb, 0, 'Larger than 1 MiB unpacked.'],
-      [big, 0, 'Larger than 1 MiB.'],
-      [broken, 0, expect.stringMatching(/^Gzip that does not unpack: /)],
-      [POSTS, 1, null],
+    expect(read.files.map((f) => [f.url, f.urls, f.cut, f.error])).toEqual([
+      [ROOT, 4, false, null],
+      [bomb, 0, true, 'Larger than 1 MiB unpacked.'],
+      [big, 0, true, 'Larger than 1 MiB.'],
+      [broken, 0, false, expect.stringMatching(/^Gzip that does not unpack: /)],
+      [POSTS, 1, false, null],
     ]);
     expect(read.truncated).toBe(true);
     expect(read.errors).toHaveLength(3);
     expect(read.urls.map((u) => u.loc)).toEqual(['https://example.com/a']);
   });
 
+  it('reads the start of a file that is too large to get whole', async () => {
+    const packed = 'https://example.com/packed.xml.gz';
+    const all = urlset(['https://example.com/1'], ['https://example.com/2']);
+    const { get } = web({
+      [POSTS]: { body: all.slice(0, all.indexOf('/2')), truncated: true },
+      [packed]: { body: zlib.gzipSync(all).subarray(0, 40), truncated: true },
+    });
+    const read = await readSitemaps([POSTS, packed], get);
+    const error = expect.stringMatching(/^Larger than .+: only its start was read\.$/);
+    expect(read.files).toMatchObject([
+      { url: POSTS, urls: 1, cut: true, error, later: false },
+      { url: packed, urls: 0, cut: true, error, later: false },
+    ]);
+    expect(read.urls.map((u) => u.loc)).toEqual(['https://example.com/1']);
+    expect(read.truncated).toBe(true);
+  });
+
   it('reads the first maxUrlsPerFile URLs of a file that lists more', async () => {
     const { get } = web({ [POSTS]: { body: urlset(['https://example.com/1'], ['https://example.com/2'], ['https://example.com/3'], ['https://example.com/4']) } });
     const read = await readSitemaps([POSTS], get, { maxUrlsPerFile: 3 });
-    expect(read.files[0]).toMatchObject({ urls: 4, error: 'Lists more than 3 URLs: the first 3 were read.' });
+    expect(read.files[0]).toMatchObject({ urls: 4, cut: true, error: 'Lists more than 3 URLs: the first 3 were read.' });
     expect(read.urls.map((u) => u.loc)).toEqual(['https://example.com/1', 'https://example.com/2', 'https://example.com/3']);
     expect(read.truncated).toBe(true);
+  });
+
+  it('looks at as many sitemaps in all as one index may list, and says which one lists more', async () => {
+    const [first, second, more] = ['first', 'second', 'more'].map((name) => `https://example.com/${name}.xml`) as [string, string, string];
+    const others = Array.from({ length: 3 }, (_, i): Entry => [`https://other.example/${i}.xml`]);
+    const { get } = web({ [first]: { body: sitemapIndex([POSTS], ...others.slice(0, 2)) }, [second]: { body: sitemapIndex([POSTS], ...others, [more]) }, [POSTS]: { body: urlset(['https://example.com/a']) } });
+    const read = async (maxUrlsPerFile: number) => {
+      const { files, truncated } = await readSitemaps([first, second], get, { maxUrlsPerFile, allowed: (url) => new URL(url).hostname === 'example.com' });
+      return { files: files.map((f) => [f.url, f.cut]), truncated };
+    };
+    const seen = [[first, false], [second, false], [POSTS, false], ...others.map(([url]) => [url, false])];
+    expect(await read(7)).toEqual({ files: [...seen, [more, false]], truncated: false });
+    expect(await read(6)).toEqual({ files: seen.with(1, [second, true]), truncated: true });
   });
 
   it('stops at maxUrls pages in all', async () => {
@@ -422,6 +462,41 @@ describe("reading a site's sitemaps", () => {
     expect(calls).not.toContain(third);
     expect(read.truncated).toBe(true);
     expect(read.errors).toEqual([`Stopped at 4 pages, in ${PAGES}: the rest were not read.`]);
+    // The one it stops in, and the index of the one it does not get to.
+    expect(read.files.map((f) => [f.url, f.cut, f.error])).toEqual([
+      [ROOT, true, null],
+      [POSTS, false, null],
+      [PAGES, true, null],
+    ]);
+  });
+
+  it('says which index a limit cut, and that it missed a start', async () => {
+    const [index, listed, last] = ['index', 'listed', 'last'].map((name) => `https://example.com/${name}.xml`) as [string, string, string];
+    const site = {
+      [POSTS]: { body: urlset(['https://example.com/1']) },
+      [PAGES]: { body: urlset(['https://example.com/2'], ['https://example.com/3']) },
+      [index]: { body: sitemapIndex([listed]) },
+      [listed]: { body: urlset(['https://example.com/4']) },
+      [last]: { body: urlset(['https://example.com/5']) },
+    };
+    const read = async (starts: string[], opts: { maxFiles?: number; maxUrls?: number }, pages: Parameters<typeof web>[0] = site) => {
+      const { files, missed, truncated, errors } = await readSitemaps(starts, web(pages).get, opts);
+      return { files: files.map((f) => [f.url, f.cut, f.error]), missed, truncated, errors };
+    };
+    expect(await read([POSTS, PAGES, index, last], { maxUrls: 2 })).toEqual({
+      files: [[POSTS, false, null], [PAGES, true, null]],
+      missed: true,
+      truncated: true,
+      errors: [`Stopped at 2 pages, in ${PAGES}: the rest were not read.`],
+    });
+    expect(await read([POSTS, PAGES, index, last], { maxFiles: 3 })).toMatchObject({ files: [[POSTS, false, null], [PAGES, false, null], [index, true, null]], missed: true });
+    expect(await read([POSTS, index], { maxFiles: 2 })).toMatchObject({ files: [[POSTS, false, null], [index, true, null]], missed: false, truncated: true });
+    // What the index lists was read before the limit, as the one that leads there.
+    expect(await read([POSTS, index, PAGES], { maxUrls: 2 }, { ...site, [POSTS]: { status: 301, location: listed } })).toMatchObject({
+      files: [[POSTS, false, null], [index, false, null], [PAGES, true, null]],
+      missed: false,
+    });
+    expect(await read([POSTS, PAGES, index, last], {})).toMatchObject({ missed: false, truncated: false, errors: [] });
   });
 
   it('fetches at most maxFiles files', async () => {
@@ -435,6 +510,7 @@ describe("reading a site's sitemaps", () => {
     expect(read.urls).toHaveLength(2);
     expect(read.truncated).toBe(true);
     expect(read.errors).toEqual(['Stopped after 3 files: 3 more were not read.']);
+    expect(read.files.map((f) => [f.url, f.cut])).toEqual([[ROOT, true], [children[0], false], [children[1], false]]);
   });
 
   it('follows up to three redirects, a relative Location too, and only where allowed', async () => {
@@ -509,6 +585,7 @@ describe("reading a site's sitemaps", () => {
       kind: 'unknown',
       status: null,
       urls: 0,
+      cut: false,
       lastmod: '2026-12-01T00:00:00.000Z',
       error: null,
       later: false,
@@ -581,7 +658,7 @@ describe("reading a site's sitemaps", () => {
       [POSTS, nested],
       [deeper, nested],
     ]);
-    expect(read.files.at(-1)).toMatchObject({ url: deeper, kind: 'sitemapindex', error: 'An index inside 2 other indexes: the sitemaps it lists were not read.' });
+    expect(read.files.at(-1)).toMatchObject({ url: deeper, kind: 'sitemapindex', cut: true, error: 'An index inside 2 other indexes: the sitemaps it lists were not read.' });
     expect(read.urls.map((u) => u.loc)).toEqual(['https://example.com/a']);
     expect(read.truncated).toBe(true);
   });
@@ -681,14 +758,16 @@ describe('what changed between two reads', () => {
 });
 
 describe('what was read of the sitemaps since some time', () => {
-  type How = 'whole' | 'part' | 'nothing' | 'empty' | 'alias';
+  /** `cut` by a limit, also before a mistake it has (`both`), or before its first page (`cut off`). */
+  type How = 'whole' | 'part' | 'cut' | 'both' | 'cut off' | 'nothing' | 'empty' | 'alias';
+  type Files = [name: string, how: How, via?: string][];
   /**
-   * Reads one after the other, each file as [its name, how it was read, the index that lists it]: which go by
-   * date in each, and what is left to read. `named`: robots.txt names those without an index.
+   * Reads one after the other, each file as [its name, how it was read, the index that lists it]: which of them each
+   * finds late, and what is left to read after the last. `named`: robots.txt names those without an index.
    */
-  const reads = (from: ReadsSince, ...each: { named?: boolean; files: [name: string, how: How, via?: string][] }[]) => {
-    let before = from;
-    const byDate = each.map(({ named = true, files }) => {
+  const reads = (...each: { named?: boolean; missed?: boolean; emptyCounts?: boolean; changesFrom?: 'wordpress' | 'sitemaps'; files: Files }[]) => {
+    let before = NOTHING_READ;
+    const late = each.map(({ named = true, missed = false, emptyCounts = true, changesFrom = 'sitemaps', files }) => {
       const read = files.map(
         ([url, how, via = null]): SitemapFile => ({
           url,
@@ -696,77 +775,139 @@ describe('what was read of the sitemaps since some time', () => {
           alias: how === 'alias',
           kind: 'urlset',
           status: 200,
-          urls: how === 'whole' || how === 'part' ? 1 : 0,
+          urls: ['whole', 'part', 'cut', 'both'].includes(how) ? 1 : 0,
+          cut: ['cut', 'both', 'cut off'].includes(how),
           lastmod: null,
-          error: how === 'nothing' || how === 'part' ? 'It has a mistake.' : null,
+          error: ['nothing', 'part', 'both'].includes(how) ? 'It has a mistake.' : null,
           later: false,
           skipped: false,
         }),
       );
-      const now = readsSince(before, read, named);
+      const now = readsSince(before, { files: read, missed }, { named, emptyCounts, changesFrom });
       before = now.reads;
-      return [...now.byDate].join(' ');
+      return [...now.late].join(' ');
     });
-    return { byDate, left: [...before].filter(([url, how]) => url !== '' && how !== 'whole').map(([url, how]) => `${url}: ${how}`) };
+    return { late, left: [...before].filter(([url, how]) => url !== '' && how !== 'whole').map(([url, how]) => `${url}: ${how}`), kept: [...before.keys()].join(' ').trim() };
   };
 
-  it('goes by date in each until it was read once', () => {
-    const files = (posts: How, pages: How): [string, How, string?][] => [['index', 'whole'], ['posts', posts, 'index'], ['pages', pages, 'index']];
-    expect(reads(NOTHING_READ, { files: files('whole', 'nothing') }, { files: files('nothing', 'nothing') }, { files: files('whole', 'whole') }, { files: files('whole', 'whole') })).toEqual({
-      byDate: ['index posts pages', 'pages', 'pages', ''],
+  it('finds each late until it was read once', () => {
+    const files = (posts: How, pages: How): Files => [['index', 'whole'], ['posts', posts, 'index'], ['pages', pages, 'index']];
+    expect(reads({ files: files('whole', 'nothing') }, { files: files('nothing', 'nothing') }, { files: files('whole', 'whole') }, { files: files('whole', 'whole') })).toMatchObject({
+      late: ['index posts pages', 'pages', 'pages', ''],
       left: [],
     });
-    // Nothing was left to read: one that fails now was read before.
-    expect(reads(new Map(), { files: files('whole', 'nothing') }, { files: files('whole', 'whole') })).toEqual({ byDate: ['', ''], left: [] });
+    // One that fails later was read before.
+    expect(reads({ files: files('whole', 'whole') }, { files: files('whole', 'nothing') }, { files: files('whole', 'whole') })).toMatchObject({ late: ['index posts pages', '', ''], left: [] });
   });
 
   it('takes one it has not heard of for new, unless what lists it was not read before', () => {
-    const more: [string, How, string?][] = [['index', 'whole'], ['old', 'whole', 'index'], ['new', 'whole', 'index']];
-    expect(reads(NOTHING_READ, { files: more.slice(0, 2) }, { files: more }).byDate).toEqual(['index old', '']);
-    expect(reads(NOTHING_READ, { files: [['index', 'nothing']] }, { files: more }, { files: more }).byDate).toEqual(['index', 'index old new', '']);
+    const more: Files = [['index', 'whole'], ['old', 'whole', 'index'], ['new', 'whole', 'index']];
+    expect(reads({ files: more.slice(0, 2) }, { files: more }).late).toEqual(['index old', '']);
+    expect(reads({ files: [['index', 'nothing']] }, { files: more }, { files: more }).late).toEqual(['index', 'index old new', '']);
     // Nor one an index lists after a mistake it had.
-    expect(reads(NOTHING_READ, { files: [['index', 'part'], ['old', 'whole', 'index']] }, { files: more }, { files: more }).byDate).toEqual(['index old', 'index new', '']);
+    expect(reads({ files: [['index', 'part'], ['old', 'whole', 'index']] }, { files: more }, { files: more }).late).toEqual(['index old', 'index new', '']);
   });
 
   it('takes one robots.txt names for new only once it has named some, and one at a usual address never', () => {
-    const [old, found, both]: { files: [string, How][] }[] = [{ files: [['old', 'whole']] }, { files: [['found', 'whole']] }, { files: [['old', 'whole'], ['found', 'whole']] }];
+    const [old, found, both]: { files: Files }[] = [{ files: [['old', 'whole']] }, { files: [['found', 'whole']] }, { files: [['old', 'whole'], ['found', 'whole']] }];
     const usual = { named: false };
-    expect(reads(NOTHING_READ, { ...old, ...usual }, both, both, { files: [['newer', 'whole']] }).byDate).toEqual(['old', 'found', '', '']);
-    expect(reads(NOTHING_READ, old, { ...found, ...usual }, { ...found, ...usual }).byDate).toEqual(['old', 'found', '']);
+    expect(reads({ ...old, ...usual }, both, both, { files: [['newer', 'whole']] }).late).toEqual(['old', 'found', '', '']);
+    // However often robots.txt named none before.
+    expect(reads({ ...old, ...usual }, { ...old, ...usual }, { ...old, ...usual }, both).late).toEqual(['old', '', '', 'found']);
+    expect(reads(old, { ...found, ...usual }, { ...found, ...usual }).late).toEqual(['old', 'found', '']);
     // Read once, it stays so while robots.txt names others for a while.
-    expect(reads(NOTHING_READ, old, { ...found, ...usual }, old, { ...found, ...usual }).byDate).toEqual(['old', 'found', '', '']);
-    // Sending was on all the time: what turns up is new, wherever that is.
-    expect(reads(new Map(), old, { ...found, ...usual }).byDate).toEqual(['', '']);
+    expect(reads(old, { ...found, ...usual }, old, { ...found, ...usual }).late).toEqual(['old', 'found', '', '']);
   });
 
-  it('goes on with the part of one before its mistake, and by date once in all of it', () => {
-    const file = (how: How) => ({ files: [['posts', how] as [string, How]] });
-    expect(reads(NOTHING_READ, file('part'), file('part'), file('nothing'), file('whole'), file('part'), file('whole')).byDate).toEqual(['posts', '', '', 'posts', '', '']);
-    expect(reads(NOTHING_READ, file('nothing'), file('part'), file('whole'), file('whole')).byDate).toEqual(['posts', 'posts', 'posts', '']);
+  it('goes on with the part of one before its mistake, and finds it late once in all of it', () => {
+    const file = (how: How) => ({ files: [['posts', how]] as Files });
+    expect(reads(file('part'), file('part'), file('nothing'), file('whole'), file('part'), file('whole')).late).toEqual(['posts', '', '', 'posts', '', '']);
+    expect(reads(file('nothing'), file('part'), file('whole'), file('whole')).late).toEqual(['posts', 'posts', 'posts', '']);
   });
 
-  it('takes an empty one for read when it is so twice in a row', () => {
-    const file = (how: How) => ({ files: [['news', how] as [string, How]] });
-    expect(reads(NOTHING_READ, file('empty'), file('whole'), file('whole')).byDate).toEqual(['news', 'news', '']);
-    expect(reads(NOTHING_READ, file('empty'), file('empty'), file('whole')).byDate).toEqual(['news', 'news', '']);
-    expect(reads(NOTHING_READ, file('empty'), file('nothing'), file('empty'), file('whole'), file('whole')).byDate).toEqual(['news', 'news', 'news', 'news', '']);
+  it('finds all of them late where WordPress says what is new, until each was read whole', () => {
+    const wordPress = (...files: Files) => ({ files, changesFrom: 'wordpress' as const });
+    // The one that fails has another name by the time it answers, or its pages are in the other.
+    expect(reads(wordPress(['a', 'whole'], ['b', 'nothing']), wordPress(['a', 'whole'], ['c', 'whole']), wordPress(['a', 'whole'], ['c', 'whole'], ['b', 'whole']), wordPress(['a', 'whole'], ['d', 'whole'])).late).toEqual(['a b', 'a c', 'a c b', '']);
+    const index = (...files: Files) => wordPress(['index', 'whole'], ...files.map(([name, how]): Files[number] => [name, how, 'index']));
+    expect(reads(index(['a', 'whole'], ['b', 'nothing']), index(['a', 'whole'], ['c', 'part']), index(['a', 'whole'], ['b', 'whole'], ['c', 'whole']), index(['a', 'whole'], ['d', 'whole'])).late).toEqual(['index a b', 'index a c', 'index a b c', '']);
+    // One that is named only then, and fails as well, stays to be read.
+    expect(reads(wordPress(['a', 'nothing']), wordPress(['a', 'whole'], ['b', 'nothing']), wordPress(['a', 'whole'], ['b', 'whole'])).late).toEqual(['a', 'a b', 'a b']);
+    // One read once counts, though it fails or is empty while another is left.
+    expect(reads(index(['a', 'whole'], ['b', 'nothing']), index(['a', 'nothing'], ['b', 'whole']))).toMatchObject({ left: [], kept: 'index' });
+    const empty = index(['a', 'empty'], ['b', 'empty']);
+    expect(reads(index(['a', 'empty'], ['b', 'nothing']), empty, empty)).toMatchObject({ left: [], kept: 'index' });
+    // A robots.txt that names none, for good, is no reason.
+    const usual = { ...wordPress(['a', 'whole']), named: false };
+    expect(reads(usual, usual).late).toEqual(['a', '']);
+    // What comes before a mistake may have come after another one until now.
+    const mistakes = (how: How) => wordPress(['posts', how]);
+    expect(reads(mistakes('part'), mistakes('part'), mistakes('nothing'), mistakes('whole'), mistakes('part'), mistakes('whole')).late).toEqual(['posts', 'posts', 'posts', 'posts', '', '']);
+  });
+
+  it('finds one late as long as a limit cuts it: that comes at another place each time', () => {
+    const file = (how: How) => ({ files: [['posts', how]] as Files });
+    expect(reads(file('cut'), file('cut'), file('nothing'), file('cut'), file('whole'), file('cut')).late).toEqual(['posts', 'posts', 'posts', 'posts', 'posts', '']);
+    // One that has a mistake too, further on: as far as that it is read once no limit cuts it.
+    expect(reads(file('both'), file('part'), file('part'), file('whole')).late).toEqual(['posts', 'posts', '', 'posts']);
+    // The mistake may be gone by the time a limit cuts it.
+    expect(reads(file('part'), file('cut'), file('part')).late).toEqual(['posts', 'posts', '']);
+    // Of one cut off before its first page nobody knows whether it is empty.
+    expect(reads(file('cut off'), file('cut off'), file('whole'), file('whole')).late).toEqual(['posts', 'posts', 'posts', '']);
+    // So too with an index, and what it lists that was not read. What was goes on.
+    const [cut, more, all]: Files[] = [
+      [['index', 'both'], ['a', 'whole', 'index']],
+      [['index', 'cut'], ['a', 'whole', 'index'], ['b', 'whole', 'index']],
+      [['index', 'whole'], ['a', 'whole', 'index'], ['b', 'whole', 'index'], ['c', 'whole', 'index']],
+    ];
+    expect(reads({ files: cut! }, { files: more! }, { files: all! }, { files: [...all!, ['d', 'whole', 'index']] }).late).toEqual(['index a', 'index b', 'index c', '']);
+    const mistaken = all!.with(0, ['index', 'part']);
+    expect(reads({ files: cut! }, { files: mistaken }, { files: [...mistaken, ['d', 'whole', 'index']] }).late).toEqual(['index a', 'index b c', '']);
+    // And with robots.txt, when a limit kept some that it names from being read.
+    const names = (...names: string[]): Files => names.map((name) => [name, 'whole']);
+    const missed = true;
+    expect(reads({ files: names('a'), missed }, { files: names('a', 'b'), missed }, { files: names('a', 'b', 'c') }, { files: names('a', 'b', 'c', 'd') }).late).toEqual(['a', 'b', 'c', '']);
+    // Once it was read whole, one it names is new, also while another is missed.
+    expect(reads({ files: names('a') }, { files: names('b', 'a'), missed }).late).toEqual(['a', '']);
+  });
+
+  it('takes an empty one for read when it is so twice in a row, where that counts', () => {
+    const file = (how: How) => ({ files: [['news', how]] as Files });
+    expect(reads(file('empty'), file('whole'), file('whole')).late).toEqual(['news', 'news', '']);
+    expect(reads(file('empty'), file('empty'), file('whole')).late).toEqual(['news', 'news', '']);
+    expect(reads(file('empty'), file('nothing'), file('empty'), file('whole'), file('whole')).late).toEqual(['news', 'news', 'news', 'news', '']);
     // One read in part was not empty: what comes after its mistake is still to be read.
-    expect(reads(NOTHING_READ, file('part'), file('empty'), file('empty'), file('whole'), file('whole')).byDate).toEqual(['news', '', '', 'news', '']);
+    expect(reads(file('part'), file('empty'), file('empty'), file('whole'), file('whole')).late).toEqual(['news', '', '', 'news', '']);
     // So too an index, which lists its first sitemap later.
-    const lists: [string, How, string?][] = [['index', 'whole'], ['pages', 'whole', 'index']];
-    expect(reads(NOTHING_READ, { files: [['index', 'empty']] }, { files: [['index', 'empty']] }, { files: lists }).byDate).toEqual(['index', 'index', '']);
+    const lists: Files = [['index', 'whole'], ['pages', 'whole', 'index']];
+    expect(reads({ files: [['index', 'empty']] }, { files: [['index', 'empty']] }, { files: lists }).late).toEqual(['index', 'index', '']);
+    // Where it does not, it stays to be read, however often it is empty.
+    const no = { emptyCounts: false };
+    expect(reads({ ...file('empty'), ...no }, { ...file('empty'), ...no }, { ...file('empty'), ...no }, { ...file('whole'), ...no }, { ...file('whole'), ...no }).late).toEqual(['news', 'news', 'news', 'news', '']);
   });
 
   it('takes none for read that leads to another, however often it does', () => {
-    const file = (how: How) => ({ files: [['posts', 'whole'], ['pages', how]] as [string, How][] });
-    expect(reads(NOTHING_READ, file('alias'), file('alias'), file('alias'), file('whole'), file('whole')).byDate).toEqual(['posts pages', 'pages', 'pages', 'pages', '']);
+    const file = (how: How) => ({ files: [['posts', 'whole'], ['pages', how]] as Files });
+    expect(reads(file('alias'), file('alias'), file('alias'), file('whole'), file('whole')).late).toEqual(['posts pages', 'pages', 'pages', 'pages', '']);
   });
 
   it('remembers one that is not listed for a while, and what is left to read of it', () => {
-    expect(reads(NOTHING_READ, { files: [['a', 'whole'], ['b', 'nothing']] }, { files: [['a', 'whole']] }, { files: [['a', 'whole'], ['b', 'whole']] })).toEqual({
-      byDate: ['a b', '', 'b'],
-      left: [],
-    });
+    expect(reads({ files: [['a', 'whole'], ['b', 'nothing']] }, { files: [['a', 'whole']] }, { files: [['a', 'whole'], ['b', 'whole']] })).toMatchObject({ late: ['a b', '', 'b'], left: [] });
+  });
+
+  it('keeps the last 1,000 it was named: a site can name others at every read', () => {
+    const files = (from: number, to: number): Files => Array.from({ length: to - from }, (_, i) => [`${from + i}`, 'nothing']);
+    const names = (from: number, to: number) => files(from, to).map(([name]) => name).join(' ');
+    // Of those named again it goes by the last time. One more is kept: what robots.txt says.
+    expect(reads({ files: files(0, 600) }, { files: files(0, 100) }, { files: files(600, 1200) }).kept).toBe(`${names(301, 600)} ${names(0, 100)} ${names(600, 1200)}`);
+  });
+
+  it('keeps nothing of what an index lists once all were read, however deep that is', () => {
+    const files = (last: How): Files => [['index', 'whole'], ['nested', 'whole', 'index'], ['a', 'whole', 'nested'], ['b', last, 'nested'], ['c', 'whole', 'index']];
+    expect(reads({ files: files('nothing') })).toMatchObject({ left: ['b: nothing'], kept: 'index nested a b c' });
+    expect(reads({ files: files('nothing') }, { files: files('whole') }, { files: files('nothing') }, { files: files('whole') })).toMatchObject({ late: ['index nested a b c', 'b', '', ''], kept: 'index' });
+    // An index that a limit cut does not say which it lists were read.
+    expect(reads({ files: [['index', 'cut'], ['a', 'whole', 'index']] }).kept).toBe('index a');
   });
 });
 

@@ -37,8 +37,9 @@ service makes of the site. All of it is optional: a site you do not set up is le
 
 The job does what [Marketing](/docs/marketing/overview/#how-it-works) describes, then runs the
 [checks](/docs/marketing/checks/). A step that fails is said in the job's log, and the rest still
-run. A key file that could not be written is written before the next pages are sent.
-**Set up again** runs the job once more, and keeps **Send changed pages** as it is.
+run. A key file that could not be written is written before the next pages are sent. The pages of a
+sitemap that could not be read are sent once a later read finds them. **Set up again** runs the job
+once more, and keeps **Send changed pages** as it is.
 
 For two kinds of site, the job names the files to add yourself: the IndexNow key file, and Bing's
 `BingSiteAuth.xml`.
@@ -166,9 +167,13 @@ there once.
 - Only pages on the site's first domain are sent. Its other domains redirect there.
 - A site hosted elsewhere can live in a folder, such as `https://northwindbakery.example/blog/`. Only
   the pages in that folder are the site's.
+- WordPress says when a post, page or product changes, but not when an archive does, such as the page of
+  a category. **Set up again** sends those as well, when the sitemaps list them.
 - WordPress notes 500 changed pages at a time. When more changed, the panel reads the sitemaps, and
   sends the pages they date in the last two days or give no date. A sitemap that does not answer then
   is tried again every hour, for a day.
+- **Set up** sends at most 10,000 pages of a site, and no more than that wait to be sent. The search
+  engines find the others in the sitemap.
 - A stopped site takes no key file. Start it before you set it up.
 
 ## Related

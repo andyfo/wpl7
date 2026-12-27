@@ -1,5 +1,5 @@
 // @docs marketing/checks
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, gte, sql } from 'drizzle-orm';
 import { isExternal, ModuleOffError, type SiteRow } from '../api.js';
 import { sitemapAlert } from './alerts.js';
 import { hostsOf } from './google/searchConsole.js';
@@ -14,8 +14,10 @@ import {
   offSiteUrls,
   readSitemaps,
   readsSince,
+  SITEMAP_LIMITS,
   sitemapCandidates,
   type HowRead,
+  type ReadsSince,
   type SitemapEntry,
   type SitemapGet,
   type SitemapRead,
@@ -101,7 +103,7 @@ export interface PagesRead {
   changed: string[];
   removed: string[];
   error: string | null;
-  /** The sitemap files read whole. */
+  /** The sitemaps of pages read without an error, the last of them perhaps up to the limit. */
   whole: string[];
   /** A later read may find more to send: a place that may have some did not answer now, or there were no pages. */
   again: boolean;
@@ -111,7 +113,7 @@ export interface PagesRead {
 export type SendFrom =
   /** None: set-up sends the pages itself. */
   | 'none'
-  /** The pages no read found before because its sitemap was empty, or could not be read until now. */
+  /** New pages in what was not read before: a sitemap that was empty, say, or did not answer. WordPress says the others itself. */
   | 'first'
   /** What is new, changed and gone since the last read. */
   | 'changes'
@@ -237,18 +239,51 @@ export function readSitePages(m: MarketingService, site: SiteRow, opts: ReadOpti
   return m.lookAt('sitemaps', site, (now) => readPages(m, now, opts));
 }
 
+/** How far a site's sitemaps were read by now (mkt_sites.reads_since). */
+interface SoFar {
+  /** When the first of those reads began, or a set-up sent all pages. */
+  from: number;
+  /** The site's home page then (MarketingService.home): elsewhere all of its pages are others. */
+  home: string;
+  /**
+   * Whether pages found late, in what was not read before, go whatever their date: after a set-up, which is to
+   * send all of the site's, after a move, and as long as none were ever found. Once sending was turned on again,
+   * only their date says whether they changed since.
+   */
+  all: boolean;
+  reads: ReadsSince;
+}
+
 /**
- * A set-up sends all of the site's pages now. So whatever a read finds from here on is news, also in a sitemap
- * that has given no pages yet since sending was turned on. In its turn among the reads, as each goes by what the
- * one before it kept.
+ * It counts from when the site's changes are sent on (MarketingService.sendsSince): what a read got that began before
+ * then may be older. While none are sent each read begins anew.
+ */
+function soFar(m: MarketingService, siteId: number, home: string, began: number): SoFar {
+  const row = m.row(siteId);
+  const since = m.sendsSince(siteId);
+  const kept = JSON.parse(row?.readsSince ?? 'null') as (Omit<SoFar, 'reads'> & { reads: [string, HowRead][] }) | null;
+  const counts = kept !== null && since !== null && kept.from >= since;
+  if (counts && kept.home === home) return { ...kept, reads: new Map(kept.reads) };
+  return { from: began, home, all: counts || row?.pagesReadAt == null, reads: NOTHING_READ };
+}
+
+const asJson = (far: SoFar) => JSON.stringify({ ...far, reads: [...far.reads] });
+
+/**
+ * A set-up sends all of the site's pages now, so whatever a read finds from here on goes too. How far the sitemaps
+ * were read begins anew: one may be empty just now, or give no answer, and list its pages later. In its turn among
+ * the reads, as each goes by what the one before it kept.
  */
 export function allTold(m: MarketingService, site: SiteRow, checkpoint: () => void): Promise<void> {
   return m.lookAt('sitemaps', site, async () => {
     // It may have been canceled while it waited.
     checkpoint();
+    const home = m.home(site);
+    if (!home) return;
+    const now = Date.now();
     // Where no read has found any pages yet, those of the first that does are sent anyway.
-    if (m.row(site.id)?.pagesReadAt == null) return;
-    m.update(site.id, { pagesReadAt: Date.now(), readsSince: null });
+    const pagesReadAt = m.row(site.id)?.pagesReadAt == null ? undefined : now;
+    m.update(site.id, { pagesReadAt, readsSince: asJson({ from: now, home, all: true, reads: NOTHING_READ }) });
     m.core.db
       .update(mktPages)
       .set({ unseen: false })
@@ -306,7 +341,12 @@ async function readPages(m: MarketingService, site: SiteRow, opts: ReadOptions):
     m.update(site.id, { sitemaps: JSON.stringify([]), sitemapsUnsure: null, sitemapsReadAt: began, sitemapError: error, sitemapOffsite: null });
     return { ...none, error, again: open };
   }
-  const kept = db.select({ url: mktPages.url, lastmod: mktPages.lastmod, unseen: mktPages.unseen }).from(mktPages).where(eq(mktPages.siteId, site.id)).all();
+  const kept = db
+    .select({ url: mktPages.url, lastmod: mktPages.lastmod, unseen: mktPages.unseen })
+    .from(mktPages)
+    .where(eq(mktPages.siteId, site.id))
+    .orderBy(mktPages.firstSeenAt)
+    .all();
   const previous = new Map(kept.map((p) => [p.url, p.lastmod]));
   const unseen = new Set(kept.filter((p) => p.unseen).map((p) => p.url));
   const diff = diffPages(previous, current);
@@ -321,28 +361,37 @@ async function readPages(m: MarketingService, site: SiteRow, opts: ReadOptions):
   const unsure = last?.sitemapsUnsure ? (JSON.parse(last.sitemapsUnsure) as string[]) : null;
   const twice = unsure !== null && samePlaces(own, unsure);
   const sure = twice || samePlaces(own, before) || (named && own.length === starts.length);
+  // One that lists no page that may be sent (MarketingService.sendable) gave none: they are at another address
+  // there, as after a move.
+  const lists = new Set<string>();
+  for (const p of current) if (p.loc.startsWith(home)) for (const sitemap of p.sitemaps) lists.add(sitemap);
+  const files = read.files.map((f) => (f.kind === 'urlset' && !lists.has(f.url) ? { ...f, urls: 0 } : f));
+  const far = soFar(m, site.id, home, began);
+  const { late, reads } = readsSince(far.reads, { files, missed: read.missed }, { named, emptyCounts: !far.all, changesFrom: m.changesFrom(site) });
   // Only then does a read say what is gone, and not when a cap cut it short, or one of them failed. Nor does the
-  // first since then with one that is empty: it may be so for a moment, and its pages in another by the next.
-  const complete = sure && !read.truncated && read.errors.length === 0 && !(first && read.files.some((f) => f.urls === 0));
+  // first since then with one that is empty, unless that counts as read: it may be so for a moment, and its pages in
+  // another by the next.
+  const complete = sure && !read.truncated && read.errors.length === 0 && !(first && files.some((f) => reads.get(f.url) === 'empty'));
   const removed = complete ? diff.removed : [];
-  const noted = JSON.parse(last?.readsSince ?? 'null') as { since: number; reads: [string, HowRead][] } | null;
-  const { byDate, reads } = readsSince(noted?.since === since ? new Map(noted.reads) : first ? NOTHING_READ : new Map(), read.files, named);
   const listed = new Map(current.map((p) => [p.loc, p]));
   const datedFrom = (at: number) => {
     const from = new Date(at).toISOString();
     return (url: string) => (listed.get(url)!.lastmod ?? '') >= from;
   };
   const datedSince = datedFrom(since);
-  const newsIn = (url: string) => !unseen.has(url) && listed.get(url)!.sitemaps.some((sitemap) => !byDate.has(sitemap));
-  const toSend = (urls: string[]) => urls.filter((url) => datedSince(url) || newsIn(url));
+  // One found in what was read before is new, or has changed, since then. Another may have been there all along.
+  const isNews = (url: string) => !unseen.has(url) && listed.get(url)!.sitemaps.some((sitemap) => !late.has(sitemap));
+  const goesLate = (url: string) => far.all || datedSince(url);
 
   // Queued before they are kept: should the panel stop in between, the next read finds them again.
-  if (send === 'first' && (previous.size === 0 || last?.sitemapError || unsure)) {
-    // Without those WordPress said were new, and which went out.
-    const sent = new Set(db.select({ url: mktSentPages.url }).from(mktSentPages).where(eq(mktSentPages.siteId, site.id)).all().map((p) => p.url));
-    m.queue(site, toSend(diff.added).filter((url) => !sent.has(url)), 'changed');
+  if (send === 'first') {
+    // Without those WordPress said were new, and which went out since. One that went before may have changed while
+    // none were sent.
+    const went = and(eq(mktSentPages.siteId, site.id), gte(mktSentPages.sentAt, since));
+    const sent = new Set(db.select({ url: mktSentPages.url }).from(mktSentPages).where(went).all().map((p) => p.url));
+    m.queue(site, diff.added.filter((url) => !isNews(url) && goesLate(url) && !sent.has(url)), 'changed');
   } else if (send === 'changes' || send === 'overflow') {
-    const changed = new Set(toSend([...diff.added, ...diff.changed]));
+    const changed = new Set([...diff.added, ...diff.changed].filter((url) => isNews(url) || goesLate(url)));
     if (send === 'overflow') {
       const lately = datedFrom(Math.max(now - 2 * DAY, since));
       const done = (p: (typeof current)[number]) => p.sitemaps.some((sitemap) => opts.done?.has(sitemap));
@@ -357,7 +406,9 @@ async function readPages(m: MarketingService, site: SiteRow, opts: ReadOptions):
     {
       listed: current.filter((p) => !previous.has(p.loc) || previous.get(p.loc) !== p.lastmod || unseen.has(p.loc)),
       unseen: first && !complete && current.length > 0 ? diff.removed.filter((url) => !unseen.has(url)) : [],
-      gone: removed,
+      // Those a read does not get to stay, but no more than one may find, the oldest: a hacked site can list others
+      // every time.
+      gone: complete ? removed : diff.removed.slice(SITEMAP_LIMITS.maxUrls),
     },
     now,
   );
@@ -371,8 +422,7 @@ async function readPages(m: MarketingService, site: SiteRow, opts: ReadOptions):
     sitemapsUnsure: sure ? null : JSON.stringify(own),
     sitemapsReadAt: began,
     pagesReadAt: current.length > 0 ? began : undefined,
-    // What a read got that began before then may be older.
-    readsSince: began < since || [...reads.values()].every((how) => how === 'whole') ? null : JSON.stringify({ since, reads: [...reads] }),
+    readsSince: asJson({ ...far, reads }),
     sitemapError: error,
     sitemapOffsite: offsite.length > 0 ? JSON.stringify(offsite.slice(0, 10)) : null,
   });

@@ -88,6 +88,8 @@ page until it is fine, for 28 days at most, even when it brings no more visits.
 - The checks look at the home page only. **Top pages** covers the 20 with the most visits, and the
   ones that broke.
 - The pages are opened from the panel's server, at the site's public address.
+- The panel reads at most 200 sitemaps and 50,000 pages of a site. When there are more, the check says
+  where it stopped.
 - The unsafe-sites check needs the Web Risk API turned on, with billing, in the Google API key's
   Google Cloud project. Without it, the check says it did not run.
 
