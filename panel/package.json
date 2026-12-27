@@ -31,7 +31,7 @@
     "@modelcontextprotocol/server": "2.3.0",
     "argon2": "^0.45.1",
     "better-sqlite3": "^13.0.3",
-    "croner": "^10.0.1",
+    "croner": "^11.0.1",
     "dockerode": "^5.0.1",
     "drizzle-orm": "^0.45.3",
     "fastify": "^5.12.5",
