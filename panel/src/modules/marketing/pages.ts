@@ -6,7 +6,20 @@ import { hostsOf } from './google/searchConsole.js';
 import { parseRobots, robotsVerdict, type RobotsTxt } from './robots.js';
 import { mktPages, mktSentPages } from './schema.js';
 import type { MarketingService } from './service.js';
-import { diffPages, findSitemaps, notThere, offSiteUrls, readSitemaps, sitemapCandidates, type SitemapEntry, type SitemapGet, type SitemapRead } from './sitemaps.js';
+import {
+  diffPages,
+  findSitemaps,
+  NOTHING_READ,
+  notThere,
+  offSiteUrls,
+  readSitemaps,
+  readsSince,
+  sitemapCandidates,
+  type HowRead,
+  type SitemapEntry,
+  type SitemapGet,
+  type SitemapRead,
+} from './sitemaps.js';
 
 const MIB = 1024 * 1024;
 const DAY = 86_400_000;
@@ -113,8 +126,16 @@ export const sendsOf = (m: MarketingService, site: SiteRow): SendFrom => (m.chan
 
 const breathe = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-/** Keep what a read found, a batch at a time: the pages that are new or have another date, without the ones gone. */
-async function savePages(m: MarketingService, siteId: number, pages: SitemapEntry[], gone: string[], now: number): Promise<void> {
+/** What a read changes of the pages kept. */
+interface PageChanges {
+  /** Those that are new, have another date, or were `unseen`. */
+  listed: SitemapEntry[];
+  unseen: string[];
+  gone: string[];
+}
+
+/** Keep what a read found, a batch at a time. */
+async function savePages(m: MarketingService, siteId: number, { listed, unseen, gone }: PageChanges, now: number): Promise<void> {
   const db = m.core.db;
   const save = db
     .insert(mktPages)
@@ -126,13 +147,16 @@ async function savePages(m: MarketingService, siteId: number, pages: SitemapEntr
       // It may have gone out before its sitemap listed it (MarketingService.markSent).
       sentAt: sql`(SELECT sent_at FROM mkt_sent_pages WHERE site_id = ${siteId} AND url = ${sql.placeholder('url')})`,
     })
-    .onConflictDoUpdate({ target: [mktPages.siteId, mktPages.url], set: { lastmod: sql`excluded.lastmod` } })
+    .onConflictDoUpdate({ target: [mktPages.siteId, mktPages.url], set: { lastmod: sql`excluded.lastmod`, unseen: false } })
     .prepare();
-  const drop = db
-    .delete(mktPages)
-    .where(and(eq(mktPages.siteId, siteId), eq(mktPages.url, sql.placeholder('url'))))
-    .prepare();
-  const writes = [...pages.map((p) => () => save.run({ url: p.loc, lastmod: p.lastmod })), ...gone.map((url) => () => drop.run({ url }))];
+  const page = and(eq(mktPages.siteId, siteId), eq(mktPages.url, sql.placeholder('url')));
+  const mark = db.update(mktPages).set({ unseen: true }).where(page).prepare();
+  const drop = db.delete(mktPages).where(page).prepare();
+  const writes = [
+    ...listed.map((p) => () => save.run({ url: p.loc, lastmod: p.lastmod })),
+    ...unseen.map((url) => () => mark.run({ url })),
+    ...gone.map((url) => () => drop.run({ url })),
+  ];
   for (let i = 0; i < writes.length; i += WRITE_BATCH) {
     if (i > 0) await breathe();
     db.transaction(() => writes.slice(i, i + WRITE_BATCH).forEach((write) => write()));
@@ -147,8 +171,15 @@ interface Lookup {
   hosts: string[];
   isOwn: (url: string) => boolean;
   allowed: (url: string) => boolean;
-  /** Where they were at the last read. */
+  /** Where they are, as far as is sure. */
   known: string[];
+}
+
+/** The same places, on whatever domain: a site that moves to another one takes its sitemaps along. */
+function samePlaces(a: string[], b: string[]): boolean {
+  const place = (url: string) => url.slice(new URL(url).origin.length);
+  const places = new Set(b.map(place));
+  return a.length === b.length && a.every((url) => places.has(place(url)));
 }
 
 /**
@@ -158,17 +189,18 @@ interface Lookup {
  * may list its pages too.
  *
  * A place that does not answer now, or with a page, may still have them, name them or lead to them.
- * Then they are read where they were the last time, and at the next place that has some only once
- * every one of those is gone. `unanswered` says which places did not answer.
+ * Then they are read where they were (`known`), and at the next place that has some only once
+ * every one of those is gone. `unanswered` says which places did not answer, and `named` whether
+ * robots.txt names the site's own.
  */
-async function siteSitemaps(m: MarketingService, at: Lookup): Promise<{ starts: string[]; read: SitemapRead | null; unanswered: string[] }> {
+async function siteSitemaps(m: MarketingService, at: Lookup): Promise<{ starts: string[]; read: SitemapRead | null; unanswered: string[]; named: boolean }> {
   const { origin, home, allowed, known } = at;
   const get = sitemapGetOf(m);
   const unanswered: string[] = [];
   const whereTheyWere = async () => {
     const read = await readSitemaps(known, get, { allowed });
     const gone = known.every((url) => notThere(read.files.find((f) => f.url === url)?.status ?? null));
-    return gone ? null : { starts: known, read, unanswered };
+    return gone ? null : { starts: known, read, unanswered, named: false };
   };
   const { robots, status } = await fetchRobots(m, origin, at.hosts);
   const noRobots = typeof robots === 'string' && !notThere(status);
@@ -177,20 +209,21 @@ async function siteSitemaps(m: MarketingService, at: Lookup): Promise<{ starts: 
     const there = await whereTheyWere();
     if (there) return there;
   }
-  const named = sitemapCandidates(home, typeof robots === 'string' ? null : robots).fromRobots.filter(allowed);
-  let starts = named.filter(at.isOwn);
-  if (starts.length === 0) {
+  const inRobots = sitemapCandidates(home, typeof robots === 'string' ? null : robots).fromRobots.filter(allowed);
+  let starts = inRobots.filter(at.isOwn);
+  const named = starts.length > 0;
+  if (!named) {
     const usual = await findSitemaps(home, null, get, { allowed });
     unanswered.push(...usual.unanswered.map((u) => `${u.url}: ${u.error}`));
-    if (usual.unanswered.some((u) => known.includes(u.url))) return { starts: known, read: null, unanswered };
+    if (usual.unanswered.some((u) => known.includes(u.url))) return { starts: known, read: null, unanswered, named };
     if ((usual.unanswered.length > 0 || usual.other) && !noRobots) {
       const there = await whereTheyWere();
       if (there) return there;
     }
     starts = usual.starts;
   }
-  if (starts.length === 0) starts = named;
-  return { starts, read: starts.length > 0 ? await readSitemaps(starts, get, { allowed }) : null, unanswered };
+  if (starts.length === 0) starts = inRobots;
+  return { starts, read: starts.length > 0 ? await readSitemaps(starts, get, { allowed }) : null, unanswered, named };
 }
 
 /**
@@ -202,6 +235,26 @@ async function siteSitemaps(m: MarketingService, at: Lookup): Promise<{ starts: 
  */
 export function readSitePages(m: MarketingService, site: SiteRow, opts: ReadOptions): Promise<PagesRead> {
   return m.lookAt('sitemaps', site, (now) => readPages(m, now, opts));
+}
+
+/**
+ * A set-up sends all of the site's pages now. So whatever a read finds from here on is news, also in a sitemap
+ * that has given no pages yet since sending was turned on. In its turn among the reads, as each goes by what the
+ * one before it kept.
+ */
+export function allTold(m: MarketingService, site: SiteRow, checkpoint: () => void): Promise<void> {
+  return m.lookAt('sitemaps', site, async () => {
+    // It may have been canceled while it waited.
+    checkpoint();
+    // Where no read has found any pages yet, those of the first that does are sent anyway.
+    if (m.row(site.id)?.pagesReadAt == null) return;
+    m.update(site.id, { pagesReadAt: Date.now(), readsSince: null });
+    m.core.db
+      .update(mktPages)
+      .set({ unseen: false })
+      .where(and(eq(mktPages.siteId, site.id), eq(mktPages.unseen, true)))
+      .run();
+  });
 }
 
 interface ReadOptions {
@@ -229,8 +282,9 @@ async function readPages(m: MarketingService, site: SiteRow, opts: ReadOptions):
   };
   const last = m.row(site.id);
   const began = Date.now();
-  const known = (JSON.parse(last?.sitemaps ?? '[]') as string[]).filter(allowed);
-  const { starts, read, unanswered } = await siteSitemaps(m, { origin, home, hosts, isOwn, allowed, known });
+  const before = JSON.parse(last?.sitemaps ?? '[]') as string[];
+  const known = before.filter(allowed);
+  const { starts, read, unanswered, named } = await siteSitemaps(m, { origin, home, hosts, isOwn, allowed, known });
   // Whether its WordPress lets search engines in. One that does not say is asked again before the pages go
   // (MarketingService.sendQueued).
   const open = opts.send === 'none' || (await m.letsEnginesIn(site)) !== false;
@@ -243,38 +297,47 @@ async function readPages(m: MarketingService, site: SiteRow, opts: ReadOptions):
   if (!read && unanswered.length > 0) {
     // They may be where they were: the sitemaps and the pages known stay.
     const error = unanswered.slice(0, 3).join(' ');
-    m.update(site.id, { sitemapsReadAt: now, sitemapError: error });
+    m.update(site.id, { sitemapsReadAt: began, sitemapError: error });
     return { ...none, error, again: open };
   }
   // The host's own, which list none of the pages of a site in a folder, are not the site's.
   if (!read || (!starts.some(isOwn) && current.length === 0 && read.errors.length === 0)) {
     const error = 'No sitemap found: robots.txt names none for this site, and none is at the usual addresses.';
-    m.update(site.id, { sitemaps: JSON.stringify([]), sitemapsReadAt: now, sitemapError: error, sitemapOffsite: null });
+    m.update(site.id, { sitemaps: JSON.stringify([]), sitemapsUnsure: null, sitemapsReadAt: began, sitemapError: error, sitemapOffsite: null });
     return { ...none, error, again: open };
   }
-  const previous = new Map(db.select({ url: mktPages.url, lastmod: mktPages.lastmod }).from(mktPages).where(eq(mktPages.siteId, site.id)).all().map((p) => [p.url, p.lastmod]));
+  const kept = db.select({ url: mktPages.url, lastmod: mktPages.lastmod, unseen: mktPages.unseen }).from(mktPages).where(eq(mktPages.siteId, site.id)).all();
+  const previous = new Map(kept.map((p) => [p.url, p.lastmod]));
+  const unseen = new Set(kept.filter((p) => p.unseen).map((p) => p.url));
   const diff = diffPages(previous, current);
-  // A read cut short by a cap, or with a sitemap that failed, says nothing about what is gone. Nor does
-  // one of other sitemaps than the last time while a place that may have the site's did not answer.
-  const same = starts.length === known.length && starts.every((url) => known.includes(url));
-  const complete = !read.truncated && read.errors.length === 0 && (unanswered.length === 0 || same);
-  const removed = complete ? diff.removed : [];
-  // The first read of a sitemap since sending was turned on finds what changed before that too, which is not to
-  // be sent (MarketingService.sendsSince). Only a page's date tells the two apart: one without, or gone, is left.
+  // What changed before sending was turned on is not to be sent (MarketingService.sendsSince), but the first read
+  // of a sitemap since then finds that too. Only a page's date tells the two apart there, and for a page that no
+  // read since has listed (`unseen`): one without a date, or gone, is left.
   const since = m.sendsSince(site.id) ?? 0;
-  const resumed = last?.pagesReadAt != null && last.pagesReadAt < since;
-  const before = resumed ? m.readSince.get(site.id) : undefined;
-  const readSince = new Set(before?.since === since ? before.files : []);
+  const first = last?.pagesReadAt != null && last.pagesReadAt < since;
+  // Other sitemaps than before are the site's for sure once robots.txt names them, or two reads in a row find them:
+  // for this once, that may be missing, or the place that has the site's own, or one of these may lead to another.
+  const own = read.files.filter((f) => f.via === null && !f.alias).map((f) => f.url);
+  const unsure = last?.sitemapsUnsure ? (JSON.parse(last.sitemapsUnsure) as string[]) : null;
+  const twice = unsure !== null && samePlaces(own, unsure);
+  const sure = twice || samePlaces(own, before) || (named && own.length === starts.length);
+  // Only then does a read say what is gone, and not when a cap cut it short, or one of them failed. Nor does the
+  // first since then with one that is empty: it may be so for a moment, and its pages in another by the next.
+  const complete = sure && !read.truncated && read.errors.length === 0 && !(first && read.files.some((f) => f.urls === 0));
+  const removed = complete ? diff.removed : [];
+  const noted = JSON.parse(last?.readsSince ?? 'null') as { since: number; reads: [string, HowRead][] } | null;
+  const { byDate, reads } = readsSince(noted?.since === since ? new Map(noted.reads) : first ? NOTHING_READ : new Map(), read.files, named);
   const listed = new Map(current.map((p) => [p.loc, p]));
   const datedFrom = (at: number) => {
     const from = new Date(at).toISOString();
     return (url: string) => (listed.get(url)!.lastmod ?? '') >= from;
   };
   const datedSince = datedFrom(since);
-  const toSend = (urls: string[]) => (resumed ? urls.filter((url) => readSince.has(listed.get(url)!.sitemap) || datedSince(url)) : urls);
+  const newsIn = (url: string) => !unseen.has(url) && listed.get(url)!.sitemaps.some((sitemap) => !byDate.has(sitemap));
+  const toSend = (urls: string[]) => urls.filter((url) => datedSince(url) || newsIn(url));
 
   // Queued before they are kept: should the panel stop in between, the next read finds them again.
-  if (send === 'first' && (previous.size === 0 || last?.sitemapError)) {
+  if (send === 'first' && (previous.size === 0 || last?.sitemapError || unsure)) {
     // Without those WordPress said were new, and which went out.
     const sent = new Set(db.select({ url: mktSentPages.url }).from(mktSentPages).where(eq(mktSentPages.siteId, site.id)).all().map((p) => p.url));
     m.queue(site, toSend(diff.added).filter((url) => !sent.has(url)), 'changed');
@@ -282,43 +345,49 @@ async function readPages(m: MarketingService, site: SiteRow, opts: ReadOptions):
     const changed = new Set(toSend([...diff.added, ...diff.changed]));
     if (send === 'overflow') {
       const lately = datedFrom(Math.max(now - 2 * DAY, since));
-      for (const p of current) if (!opts.done?.has(p.sitemap) && (p.lastmod === null || lately(p.loc))) changed.add(p.loc);
+      const done = (p: (typeof current)[number]) => p.sitemaps.some((sitemap) => opts.done?.has(sitemap));
+      for (const p of current) if (!done(p) && (p.lastmod === null || lately(p.loc))) changed.add(p.loc);
     }
     m.queue(site, [...changed], 'changed');
-    if (!resumed) m.queue(site, removed, 'removed');
+    if (!first) m.queue(site, removed.filter((url) => !unseen.has(url)), 'removed');
   }
-  await savePages(m, site.id, current.filter((p) => !previous.has(p.loc) || previous.get(p.loc) !== p.lastmod), removed, now);
+  await savePages(
+    m,
+    site.id,
+    {
+      listed: current.filter((p) => !previous.has(p.loc) || previous.get(p.loc) !== p.lastmod || unseen.has(p.loc)),
+      unseen: first && !complete && current.length > 0 ? diff.removed.filter((url) => !unseen.has(url)) : [],
+      gone: removed,
+    },
+    now,
+  );
 
   const error = read.errors.length > 0 ? read.errors.slice(0, 3).join(' ') : null;
   // Pages listed on other addresses are not the site's to send, but a check says so: a site moved
   // from another domain often still lists the old one.
   const offsite = offSiteUrls(read.urls.filter((u) => !isOwn(u.loc)), hosts, new URL(origin).protocol === 'https:' ? 'https' : 'http').otherHosts;
-  // One that gave nothing is still to be read for the first time since. One with a mistake in it has been.
-  const unread = resumed && read.files.some((f) => f.later && f.kind === 'unknown');
-  if (unread) {
-    for (const f of read.files) if (f.kind === 'urlset') readSince.add(f.url);
-    m.readSince.set(site.id, { since, files: readSince });
-  } else {
-    m.readSince.delete(site.id);
-  }
   m.update(site.id, {
-    sitemaps: JSON.stringify(starts),
-    sitemapsReadAt: now,
-    pagesReadAt: current.length > 0 && !unread ? began : undefined,
+    sitemaps: sure || before.length === 0 ? JSON.stringify(own) : undefined,
+    sitemapsUnsure: sure ? null : JSON.stringify(own),
+    sitemapsReadAt: began,
+    pagesReadAt: current.length > 0 ? began : undefined,
+    // What a read got that began before then may be older.
+    readsSince: began < since || [...reads.values()].every((how) => how === 'whole') ? null : JSON.stringify({ since, reads: [...reads] }),
     sitemapError: error,
     sitemapOffsite: offsite.length > 0 ? JSON.stringify(offsite.slice(0, 10)) : null,
   });
-  if (complete && m.row(site.id)?.setUpAt) {
+  // The pages of others that were found only once are no loss.
+  if (complete && (!unsure || twice) && m.row(site.id)?.setUpAt) {
     await sitemapAlert(m, site, previous.size, current.length).catch((err: unknown) => m.log.warn(`Marketing: alert for ${site.slug} not sent: ${err instanceof Error ? err.message : String(err)}`));
   }
   return {
-    sitemaps: starts,
+    sitemaps: own,
     pages: current.length,
     added: diff.added,
     changed: diff.changed,
     removed,
     error,
     whole: read.files.filter((f) => f.kind === 'urlset' && !f.error).map((f) => f.url),
-    again: open && (current.length === 0 || read.files.some((f) => f.later) || (unanswered.length > 0 && !same)),
+    again: open && (current.length === 0 || read.files.some((f) => f.later) || !sure),
   };
 }

@@ -88,12 +88,16 @@ export const mktSites = sqliteTable('mkt_sites', {
   /** The site's address in Bing Webmaster Tools once added, and whether the account of the Bing key has it verified. */
   bingSite: text('bing_site'),
   bingVerified: integer('bing_verified', { mode: 'boolean' }).notNull().default(false),
-  /** The sitemaps found (JSON string[]), when they were read, and what went wrong. */
+  /** The sitemaps found (JSON string[]), when a read of them last began, and what went wrong. */
   sitemaps: text('sitemaps'),
+  /** Those the last read found instead, while they may be others for that once: the site's when the next finds the same. */
+  sitemapsUnsure: text('sitemaps_unsure'),
   sitemapsReadAt: integer('sitemaps_read_at'),
   sitemapError: text('sitemap_error'),
-  /** From when on what changes is new to the pages kept (mkt_pages): the last read that found any began, or a set-up since sent them all (setupJob.ts). */
+  /** From when on what changes is new to the pages kept (mkt_pages): the last read that found any began, or a set-up since sent them all (allTold in pages.ts). */
   pagesReadAt: integer('pages_read_at'),
+  /** How much of each sitemap was read since sending was turned on: JSON {since, reads}, when that was and a ReadsSince map (sitemaps.ts). NULL = all of them, whole. */
+  readsSince: text('reads_since'),
   /** Pages the last read listed on other addresses (JSON {host, count}[]): a site moved from another domain. */
   sitemapOffsite: text('sitemap_offsite'),
   /** The last checks (JSON MarketingCheckDto[]) and when they ran. Whether Bing and Google have the site is not kept (accountChecks). */
@@ -160,6 +164,8 @@ export const mktPages = sqliteTable(
       .references(() => sites.id, { onDelete: 'cascade' }),
     url: text('url').notNull(),
     lastmod: text('lastmod'),
+    /** Listed by no read since sending was turned on, the first of which marks it so: whether what changed of it is news, or that it is gone, nobody can say. */
+    unseen: integer('unseen', { mode: 'boolean' }).notNull().default(false),
     firstSeenAt: integer('first_seen_at').notNull(),
     /** When the page was last sent to search engines: Google is asked about it a day later. */
     sentAt: integer('sent_at'),

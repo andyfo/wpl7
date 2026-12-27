@@ -6,7 +6,7 @@ import { BingClient, BingError, sameSite } from './bing/client.js';
 import { runChecks } from './checks.js';
 import { addToSearchConsole, filesOf } from './google/addJob.js';
 import { MAX_URLS as INDEXNOW_MAX_URLS } from './indexnow.js';
-import { readSitePages, sendsOf } from './pages.js';
+import { allTold, readSitePages, sendsOf } from './pages.js';
 import { checkpoint, during, marketingOf, refusedBy } from './runtime.js';
 import { mktPages } from './schema.js';
 import type { MarketingService } from './service.js';
@@ -116,14 +116,15 @@ async function setUp(ctx: SetupContext, s: CoreServices, m: MarketingService): P
   if (setUpAt === null || by) m.update(site.id, { setUpAt: Date.now(), setUpBy: by });
   if (setUpAt === null) m.update(site.id, { sendsSince: Math.max(began, sendsSince ?? 0) });
   await noteChanges(ctx, m, site);
+  // Those its sitemaps did not say just now are to go too, whenever they changed: with the read that finds them.
+  if (m.row(site.id)?.notify) await allTold(m, site, () => checkpoint(ctx, m));
+  checkpoint(ctx, m);
   const row = m.ensureRow(site.id);
   if (!row.notify) {
     ctx.info('Send changed pages is off for this site, so no pages were sent.');
   } else {
     const home = m.home(site)!;
     const picked = Date.now();
-    // Those its sitemaps did not say just now are to go too, whenever they changed: with the read that finds them.
-    if (row.pagesReadAt !== null && row.pagesReadAt < began) m.update(site.id, { pagesReadAt: picked });
     const listed = m.core.db
       .select({ url: mktPages.url })
       .from(mktPages)

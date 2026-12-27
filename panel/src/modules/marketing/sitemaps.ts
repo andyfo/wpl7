@@ -47,6 +47,10 @@ export type SitemapGet = (url: string) => Promise<{ status: number; body: Buffer
 export interface SitemapFile {
   /** As listed, before any redirect. */
   url: string;
+  /** The index that lists it, recorded before it; null for one of the `starts`. */
+  via: string | null;
+  /** One of the `starts` that leads to another sitemap, which is read by its own address: nothing is read here. */
+  alias: boolean;
   kind: SitemapKind;
   /** The last answer's status; null when there was none (not fetched, or the request failed). */
   status: number | null;
@@ -63,8 +67,8 @@ export interface SitemapFile {
 
 export interface SitemapRead {
   files: SitemapFile[];
-  /** Every page, once, with the newest lastmod any sitemap gave it, and the sitemap that gave it. */
-  urls: (SitemapEntry & { sitemap: string })[];
+  /** Every page, once, with the newest lastmod any sitemap gave it, and all of those that list it. */
+  urls: (SitemapEntry & { sitemaps: string[] })[];
   /** A cap was hit: there may be more than this. */
   truncated: boolean;
   errors: string[];
@@ -426,14 +430,21 @@ interface Fetched {
   /** The body stops at the fetcher's cap: there is more. */
   cut: boolean;
   error: string | null;
+  /** The sitemap it redirects to instead, which is listed itself or was fetched for another file. */
+  leadsTo: string | null;
   /** It may answer the next time: there was no answer, or an error that does not say the file is not there. */
   later: boolean;
 }
 
-/** One file, following at most three redirects, each only where `allowed` lets it go, and never to a URL fetched before. */
-async function fetchFile(url: string, get: SitemapGet, allowed: (url: string) => boolean, requested: Set<string>): Promise<Fetched> {
+/**
+ * One file, following at most three redirects, each only where `allowed` lets it go, and never to a sitemap that is
+ * `listed` itself or was `requested` before.
+ */
+async function fetchFile(url: string, get: SitemapGet, allowed: (url: string) => boolean, requested: Set<string>, listed: ReadonlySet<string> = new Set()): Promise<Fetched> {
   let current = url;
+  const hops = new Set<string>();
   for (let hop = 0; ; hop++) {
+    hops.add(current);
     requested.add(current);
     let answer: Awaited<ReturnType<SitemapGet>>;
     try {
@@ -441,12 +452,12 @@ async function fetchFile(url: string, get: SitemapGet, allowed: (url: string) =>
     } catch (err) {
       // Refused by a switch-off: it says nothing of the file.
       if (err instanceof ModuleOffError) throw err;
-      return { url: current, status: null, body: null, cut: false, error: message(err), later: true };
+      return { url: current, status: null, body: null, cut: false, error: message(err), leadsTo: null, later: true };
     }
     const { status } = answer;
-    if (status >= 200 && status < 300) return { url: current, status, body: answer.body, cut: answer.truncated ?? false, error: null, later: false };
-    if (status < 300 || status >= 400) return { url: current, status, body: null, cut: false, error: `The server answered HTTP ${status}.`, later: !notThere(status) };
-    const redirect = (error: string): Fetched => ({ url: current, status, body: null, cut: false, error, later: false });
+    if (status >= 200 && status < 300) return { url: current, status, body: answer.body, cut: answer.truncated ?? false, error: null, leadsTo: null, later: false };
+    if (status < 300 || status >= 400) return { url: current, status, body: null, cut: false, error: `The server answered HTTP ${status}.`, leadsTo: null, later: !notThere(status) };
+    const redirect = (error: string, leadsTo: string | null = null): Fetched => ({ url: current, status, body: null, cut: false, error, leadsTo, later: false });
     if (hop === MAX_REDIRECTS) return redirect(`Redirects more than ${MAX_REDIRECTS} times.`);
     if (!answer.location) return redirect(`HTTP ${status} without saying where to.`);
     let next: string | null;
@@ -457,7 +468,8 @@ async function fetchFile(url: string, get: SitemapGet, allowed: (url: string) =>
     }
     if (!next) return redirect(`Redirects to ${answer.location}, which is not an http or https address.`);
     if (!allowed(next)) return redirect(`Redirects to ${next}, which the panel may not fetch.`);
-    if (requested.has(next)) return redirect(`Redirects to ${next}, which was read already.`);
+    if (hops.has(next)) return redirect(`Redirects back to ${next}.`);
+    if (requested.has(next) || listed.has(next)) return redirect(`Redirects to ${next}, another of the sitemaps.`, next);
     current = next;
   }
 }
@@ -492,27 +504,30 @@ export async function readSitemaps(starts: string[], get: SitemapGet, opts: Read
   const maxBytes = opts.maxBytes ?? SITEMAP_LIMITS.maxBytes;
   const maxUrls = opts.maxUrls ?? SITEMAP_LIMITS.maxUrls;
   const read: SitemapRead = { files: [], urls: [], truncated: false, errors: [] };
-  const pages = new Map<string, SitemapEntry & { sitemap: string }>();
-  const queue: { url: string; depth: number; lastmod: string | null }[] = [];
+  const pages = new Map<string, SitemapRead['urls'][number]>();
+  const queue: { url: string; via: string | null; depth: number; lastmod: string | null }[] = [];
   const queued = new Set<string>();
   const requested = new Set<string>();
+  const aliases = new Map<string, string>();
+  /** Where one leads in the end. Not to itself: two that lead to each other are not there. */
+  const endOf = (url: string): string => (aliases.has(url) ? endOf(aliases.get(url)!) : url);
   const record = (file: SitemapFile) => {
     read.files.push(file);
     if (file.error) read.errors.push(`${file.url}: ${file.error}`);
   };
-  const enqueue = (raw: string, depth: number, lastmod: string | null) => {
+  const enqueue = (raw: string, via: string | null, depth: number, lastmod: string | null) => {
     const url = fileUrl(raw);
-    if (!url) return record({ url: raw, kind: 'unknown', status: null, urls: 0, lastmod, error: 'Not an http or https address.', later: false, skipped: false });
+    if (!url) return record({ url: raw, via, alias: false, kind: 'unknown', status: null, urls: 0, lastmod, error: 'Not an http or https address.', later: false, skipped: false });
     if (queued.has(url)) return;
     queued.add(url);
-    queue.push({ url, depth, lastmod });
+    queue.push({ url, via, depth, lastmod });
   };
-  for (const start of starts) enqueue(start, 0, null);
+  for (const start of starts) enqueue(start, null, 0, null);
 
   let fetched = 0;
   for (let i = 0; i < queue.length; i++) {
     const item = queue[i]!;
-    const file: SitemapFile = { url: item.url, kind: 'unknown', status: null, urls: 0, lastmod: item.lastmod, error: null, later: false, skipped: false };
+    const file: SitemapFile = { url: item.url, via: item.via, alias: false, kind: 'unknown', status: null, urls: 0, lastmod: item.lastmod, error: null, later: false, skipped: false };
     // The target of an earlier file's redirect: read already, as that file.
     if (requested.has(item.url)) continue;
     if (!allowed(item.url)) {
@@ -530,8 +545,14 @@ export async function readSitemaps(starts: string[], get: SitemapGet, opts: Read
     }
     fetched++;
 
-    const answer = await fetchFile(item.url, get, allowed, requested);
+    const answer = await fetchFile(item.url, get, allowed, requested, queued);
     file.status = answer.status;
+    // robots.txt may name one by two addresses. In an index it is one of its own that is missing.
+    if (answer.leadsTo && item.via === null && endOf(answer.leadsTo) !== item.url) {
+      aliases.set(item.url, answer.leadsTo);
+      record({ ...file, alias: true });
+      continue;
+    }
     if (!answer.body) {
       record({ ...file, error: answer.error, later: answer.later });
       continue;
@@ -562,7 +583,7 @@ export async function readSitemaps(starts: string[], get: SitemapGet, opts: Read
     let full = false;
     if (parsed.kind === 'sitemapindex') {
       if (item.depth < MAX_DEPTH) {
-        for (const e of entries) enqueue(e.loc, item.depth + 1, e.lastmod);
+        for (const e of entries) enqueue(e.loc, item.url, item.depth + 1, e.lastmod);
       } else if (entries.length > 0) {
         read.truncated = true;
         file.error ??= `An index inside ${MAX_DEPTH} other indexes: the sitemaps it lists were not read.`;
@@ -571,12 +592,13 @@ export async function readSitemaps(starts: string[], get: SitemapGet, opts: Read
       for (const e of entries) {
         const had = pages.get(e.loc);
         if (had) {
-          if (later(e.lastmod, had.lastmod)) pages.set(e.loc, { ...e, sitemap: item.url });
+          if (later(e.lastmod, had.lastmod)) had.lastmod = e.lastmod;
+          if (had.sitemaps.at(-1) !== item.url) had.sitemaps.push(item.url);
         } else if (pages.size >= maxUrls) {
           full = true;
           break;
         } else {
-          pages.set(e.loc, { ...e, sitemap: item.url });
+          pages.set(e.loc, { ...e, sitemaps: [item.url] });
         }
       }
     }
@@ -662,6 +684,48 @@ export function diffPages(previous: Map<string, string | null>, current: Sitemap
   }
   const removed = [...previous.keys()].filter((loc) => !now.has(loc));
   return { added, changed, removed };
+}
+
+/**
+ * How much of a sitemap was read: all of it, what comes before a mistake in it or a limit, or nothing. An empty one
+ * may be so for a moment: it counts as read when it is empty twice in a row.
+ */
+export type HowRead = 'whole' | 'part' | 'nothing' | 'empty';
+
+/**
+ * How much of each of a site's sitemaps was read since some time, by its address. WHERE stands for what says where
+ * they are: robots.txt, and the usual addresses when that names none ('part' once robots.txt named some). An empty
+ * map: all of them were read whole, and one that turns up is new.
+ */
+export type ReadsSince = ReadonlyMap<string, HowRead>;
+
+const WHERE = '';
+
+/** Before the first read. */
+export const NOTHING_READ: ReadsSince = new Map([[WHERE, 'nothing']]);
+
+/**
+ * In which of the sitemaps just read a page that is new or changed may have been so before that time: those read
+ * for the first time since, and those with a mistake that is gone now, with what comes after it. Only a page's date
+ * tells there (`byDate`). `named`: robots.txt names those it starts with. `reads`: what to go by the next time.
+ */
+export function readsSince(before: ReadsSince, files: SitemapFile[], named: boolean): { byDate: Set<string>; reads: Map<string, HowRead> } {
+  const byDate = new Set<string>();
+  // With those not listed now: robots.txt may name others for a while, or an index leave some out.
+  const reads = new Map(before);
+  const where = before.get(WHERE) ?? 'whole';
+  // That says nothing of the usual addresses: what turns up there may have been there all along.
+  if (named && where === 'nothing') reads.set(WHERE, 'part');
+  for (const f of files) {
+    const isNew = f.via === null ? where === 'whole' || (where === 'part' && named) : !byDate.has(f.via);
+    const was = before.get(f.url) ?? (isNew ? 'whole' : 'nothing');
+    const now = f.urls > 0 ? (f.error ? 'part' : 'whole') : f.error || f.alias ? 'nothing' : was === 'empty' ? 'whole' : 'empty';
+    const unread = was === 'nothing' || was === 'empty';
+    // One whose mistake stays is read as far as before: what is new in that part is news.
+    if (unread || (was === 'part' && now === 'whole')) byDate.add(f.url);
+    reads.set(f.url, unread || now === 'whole' ? now : was);
+  }
+  return { byDate, reads };
 }
 
 /** A host name as `new URL()` writes it: lower case, punycode, without a final dot. */

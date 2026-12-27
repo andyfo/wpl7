@@ -8432,6 +8432,14 @@
           "notNull": false,
           "autoincrement": false
         },
+        "unseen": {
+          "name": "unseen",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
         "first_seen_at": {
           "name": "first_seen_at",
           "type": "integer",
@@ -8823,6 +8831,13 @@
           "notNull": false,
           "autoincrement": false
         },
+        "sitemaps_unsure": {
+          "name": "sitemaps_unsure",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "sitemaps_read_at": {
           "name": "sitemaps_read_at",
           "type": "integer",
@@ -8840,6 +8855,13 @@
         "pages_read_at": {
           "name": "pages_read_at",
           "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "reads_since": {
+          "name": "reads_since",
+          "type": "text",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false

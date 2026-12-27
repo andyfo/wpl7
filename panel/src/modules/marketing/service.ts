@@ -98,11 +98,6 @@ export class MarketingService {
    * whose pages were sent for it already.
    */
   readonly sitemapsDue = new Map<number, { from: number; until: number; done?: ReadonlySet<string> }>();
-  /**
-   * Sites of whose sitemaps not all answered yet since sending was turned on (`since`): `files` are those that
-   * did, in which what is new counts from then on (pages.ts).
-   */
-  readonly readSince = new Map<number, { since: number; files: ReadonlySet<string> }>();
   /** Sites whose top pages are to be fetched again soon: an update, going live or a domain change (watch.ts). */
   readonly watchDue = new Set<number>();
   /** What Bing said when a site's Bing view was last opened, and of which address (bing/view.ts). */
@@ -185,7 +180,6 @@ export class MarketingService {
     this.backoff.clear();
     this.setupDue.clear();
     this.sitemapsDue.clear();
-    this.readSince.clear();
     this.watchDue.clear();
     this.bingLive.clear();
     this.bingKept.clear();
