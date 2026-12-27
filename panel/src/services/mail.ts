@@ -1766,6 +1766,12 @@ export class MailService {
     const [plan] = await this.domains(domain);
     if (!plan) throw notFound(`"${domain}" is not a domain this fleet sends mail for`);
 
+    // Said once, before a DKIM key is made and handed out for nothing. Each write asks again (putTxt).
+    if (plan.steps.some((step) => step.automation.state === 'ready')) {
+      const problem = await this.dns.txtProblem(domain).catch(() => null);
+      if (problem) throw conflict(problem);
+    }
+
     const results: MailPublishResult[] = [];
     for (const step of plan.steps) {
       results.push(await this.publishStep(domain, step));

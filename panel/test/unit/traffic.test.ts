@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { sites } from '../../src/db/schema.js';
 import { GeoIpService } from '../../src/services/geoip.js';
@@ -36,6 +36,10 @@ async function worldWithCountries(): Promise<TestWorld> {
 const HOUR = 3600_000;
 const BROWSER =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36';
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 let counter = 0;
 
@@ -246,7 +250,9 @@ describe('TrafficService ingest', () => {
   it('collapses a visitor active across several hours into one per day', async () => {
     const w = await makeWorld();
     const siteId = addSite(w, 'acme');
-    const now = Date.now();
+    // At noon: just after midnight, some of these hours are the day before's.
+    const now = new Date().setUTCHours(12, 0, 0, 0);
+    vi.useFakeTimers({ toFake: ['Date'], now });
 
     await ingest(w, [
       hit({ StartUTC: new Date(now - 3 * HOUR).toISOString(), RequestPath: '/' }),

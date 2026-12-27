@@ -44,6 +44,16 @@ Each domain that sends mail needs SPF, DKIM and DMARC records. With a token, **M
 publishes them, and each server's mail hostname. An SPF record already there is merged, never
 replaced.
 
+## A site only a wildcard record reaches
+
+A wildcard record such as `*.example.com` answers only for names without a record of their own. Any
+record at `shop.example.com`, a TXT record too, ends that for the name and for every name below it.
+A site that only the wildcard reaches then goes offline.
+
+So the panel adds no TXT record for such a site, not for mail and not for Search Console. It says
+which records to add first: A records for `shop.example.com` and `*.shop.example.com`, with the
+wildcard's address. Add them too before you create a TXT record there by hand.
+
 ## Limits
 
 - The panel writes `A` records only, never `AAAA`, because servers are added by their IPv4

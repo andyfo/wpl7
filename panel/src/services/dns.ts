@@ -1,4 +1,5 @@
 // @docs integrations/cloudflare, integrations/dns, security/privacy
+import { conflict } from '../lib/errors.js';
 import type { Logger } from './index.js';
 
 /** The one provider the panel manages records with, and whose token it hands to Traefik. */
@@ -20,6 +21,8 @@ export interface DnsProviderClient {
   findZone(fqdn: string): Promise<DnsZone | null>;
   upsertA(zone: DnsZone, fqdn: string, ip: string, ttlSec: number): Promise<void>;
   deleteA(zone: DnsZone, fqdn: string): Promise<void>;
+  /** The types of the records at exactly this name; `*.example.com` is the name of a wildcard's own. */
+  recordTypes(zone: DnsZone, name: string): Promise<string[]>;
   /** TXT records at exactly this name (SPF, DKIM and DMARC all live in TXT). */
   listTxt(zone: DnsZone, fqdn: string): Promise<DnsTxtRecord[]>;
   createTxt(zone: DnsZone, fqdn: string, content: string, ttlSec: number): Promise<void>;
@@ -27,6 +30,15 @@ export interface DnsProviderClient {
 }
 
 const RECORD_TTL_SEC = 300; // low TTL so moves cut over fast
+
+/** The records that bring visitors to a name. */
+const ADDRESS_TYPES = new Set(['A', 'AAAA', 'CNAME']);
+
+/** The host a TXT record's name is about: `shop.example.com` for `_dmarc.shop.example.com`. */
+function hostOf(name: string): string {
+  const labels = name.toLowerCase().split('.');
+  return labels.slice(labels.findLastIndex((label) => label.startsWith('_')) + 1).join('.');
+}
 
 /**
  * Panel-managed DNS. The dev wildcard (*.devDomain) points at the wildcard server;
@@ -153,7 +165,36 @@ export class DnsService {
   }
 
   /**
-   * Write a TXT record.
+   * Why no TXT record may be added at a name, or null when one may.
+   *
+   * A wildcard record answers only for names that have no record. Any record, a TXT record too, ends
+   * that for its own name and all names below it (RFC 4592): a site reached only through the wildcard
+   * is gone. A record below the name (`_dmarc`, `_domainkey`) does the same to it on nameservers that
+   * keep to the RFC, though not on Cloudflare's standard ones, so the host is what counts for all.
+   */
+  async txtProblem(fqdn: string): Promise<string | null> {
+    const found = await this.locate(fqdn);
+    return found ? this.wildcardProblem(found, hostOf(fqdn)) : null;
+  }
+
+  private async wildcardProblem({ provider, zone }: { provider: DnsProviderClient; zone: DnsZone }, host: string): Promise<string | null> {
+    // Up to the zone's own name, which always has records. A name on the way that has some ends the
+    // wildcards above it for `host` already.
+    for (let name = host; name.endsWith(`.${zone.name}`); name = name.slice(name.indexOf('.') + 1)) {
+      if ((await provider.recordTypes(zone, name)).length > 0) return null;
+      const wildcard = `*${name.slice(name.indexOf('.'))}`;
+      if ((await provider.recordTypes(zone, wildcard)).some((type) => ADDRESS_TYPES.has(type))) {
+        return (
+          `Only the wildcard record ${wildcard} answers for ${host}. A TXT record there would end that, and the site would go offline. ` +
+          `First add A records for ${host} and *.${host}, with the wildcard's address.`
+        );
+      }
+    }
+    return null;
+  }
+
+  /**
+   * Write a TXT record. Refused where it would take a site offline (txtProblem).
    *
    * `replaceId` names the single record this is meant to supersede - the caller has already
    * decided which one that is. Mail records are unforgiving about duplicates (two SPF
@@ -165,8 +206,13 @@ export class DnsService {
   async putTxt(fqdn: string, content: string, replaceId?: string): Promise<'written' | 'unmanaged'> {
     const found = await this.locate(fqdn);
     if (!found) return 'unmanaged';
-    if (replaceId) await found.provider.updateTxt(found.zone, replaceId, fqdn, content, RECORD_TTL_SEC);
-    else await found.provider.createTxt(found.zone, fqdn, content, RECORD_TTL_SEC);
+    if (replaceId) {
+      await found.provider.updateTxt(found.zone, replaceId, fqdn, content, RECORD_TTL_SEC);
+      return 'written';
+    }
+    const problem = await this.wildcardProblem(found, hostOf(fqdn));
+    if (problem) throw conflict(problem);
+    await found.provider.createTxt(found.zone, fqdn, content, RECORD_TTL_SEC);
     return 'written';
   }
 }
@@ -282,6 +328,11 @@ export class CloudflareDnsClient implements DnsProviderClient, DnsAccountProbe {
     for (const record of await this.findRecords(zone, fqdn)) {
       await this.api('DELETE', `/zones/${zone.id}/dns_records/${record.id}`);
     }
+  }
+
+  async recordTypes(zone: DnsZone, name: string): Promise<string[]> {
+    const records = await this.api<{ type: string }[]>('GET', `/zones/${zone.id}/dns_records?name=${encodeURIComponent(name)}&per_page=100`);
+    return records.map((r) => r.type);
   }
 
   async listTxt(zone: DnsZone, fqdn: string): Promise<DnsTxtRecord[]> {

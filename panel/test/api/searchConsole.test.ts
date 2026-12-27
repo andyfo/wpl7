@@ -149,6 +149,21 @@ describe("Search Console: a site's link", () => {
     expect(world.db.select().from(siteSearchConsole).get()).toMatchObject({ property: 'sc-domain:example.com', linkedBy: 'admin' });
   });
 
+  it('adds no TXT record for a site only a wildcard record reaches', async () => {
+    const { world, google, dns, call, connect } = await panel();
+    await connect();
+    dns.zones = ['example.com'];
+    dns.records.set('*.example.com', '203.0.113.9');
+    addSite(world, 'acme', ['shop.example.com']);
+
+    const queued = await call('POST', '/api/sites/acme/search-console/add', { method: 'dns' });
+    const job = await runJob(world, queued.json().job.id);
+    expect(job.status).toBe('failed');
+    expect(job.error).toContain('Only the wildcard record *.example.com answers for shop.example.com.');
+    expect(dns.txt.size).toBe(0);
+    expect(google.properties.size).toBe(0);
+  });
+
   it('adds a site by a file in its web root', async () => {
     const { world, google, call, connect } = await panel();
     await connect();
