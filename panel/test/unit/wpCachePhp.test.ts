@@ -12,7 +12,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { MAX_KEEP_SECONDS, NOT_FOUND_SECONDS, type CacheRule } from '../../shared/cacheRules.js';
 import { PAGE_CACHE_DIR_IN_CONTAINER, REDIS_SOCKET_IN_CONTAINER } from '../../src/services/siteStack.js';
-import { phpLiteral, renderWpCachePhp } from '../../src/services/wpCachePhp.js';
+import { phpLiteral, redisDownCheck, renderWpCachePhp } from '../../src/services/wpCachePhp.js';
 
 const HAS_PHP = spawnSync('php', ['-v']).status === 0;
 const HAS_DOCKER_PHP = !HAS_PHP && spawnSync('docker', ['image', 'inspect', 'php:8.4-cli-alpine']).status === 0;
@@ -150,10 +150,45 @@ describe('the file', () => {
       expect(code).toContain("if (!defined('WP_REDIS_SCHEME')) define('WP_REDIS_SCHEME', 'unix');");
       expect(code).toContain(`if (!defined('WP_REDIS_PATH')) define('WP_REDIS_PATH', '${REDIS_SOCKET_IN_CONTAINER}');`);
       expect(code).toContain("if (!defined('WP_REDIS_CLIENT')) define('WP_REDIS_CLIENT', 'phpredis');");
-      expect(code).toContain("if (!defined('WP_REDIS_GRACEFUL')) define('WP_REDIS_GRACEFUL', true);");
       expect(code).toContain("if (!defined('WP_REDIS_MAXTTL')) define('WP_REDIS_MAXTTL', 14400);");
       expect(code).toContain("if (!defined('WP_REDIS_DISABLE_BANNERS')) define('WP_REDIS_DISABLE_BANNERS', true);");
       expect(code).toContain("if (!defined('WP_REDIS_DISABLE_COMMENT')) define('WP_REDIS_DISABLE_COMMENT', true);");
+      // Gone since the plugin's 3.1.0, which only warns of it now; the drop-in stands aside by redisDownCheck instead.
+      expect(code).not.toContain('WP_REDIS_GRACEFUL');
+      expect(code).toContain(redisDownCheck(REDIS_SOCKET_IN_CONTAINER).join('\n'));
+    }
+  });
+
+  it.skipIf(!HAS_PHP)('stands the drop-in aside while nothing answers on Redis’s socket, and only then', async () => {
+    // Short: a socket's path has to fit in about a hundred bytes.
+    const socket = `/tmp/wpl7-redis-${process.pid}.sock`;
+    const disabled = (before = '') => {
+      const res = spawnSync('php', ['-n', '-r', `${before}${redisDownCheck(socket).join('\n')} echo json_encode(defined('WP_REDIS_DISABLED') ? WP_REDIS_DISABLED : null);`], {
+        encoding: 'utf8',
+      });
+      expect(res.status, res.stderr).toBe(0);
+      return JSON.parse(res.stdout) as boolean | null;
+    };
+    fs.rmSync(socket, { force: true });
+    try {
+      // Switched off or stopped: no socket.
+      expect(disabled()).toBe(true);
+      // Gone, its socket file left behind.
+      fs.writeFileSync(socket, '');
+      expect(disabled()).toBe(true);
+      fs.rmSync(socket);
+      // Running.
+      const server = net.createServer((conn) => conn.end());
+      await new Promise<void>((resolve) => server.listen(socket, resolve));
+      try {
+        expect(disabled()).toBeNull();
+      } finally {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+      // A site's own word stands.
+      expect(disabled("define('WP_REDIS_DISABLED', false); ")).toBe(false);
+    } finally {
+      fs.rmSync(socket, { force: true });
     }
   });
 
