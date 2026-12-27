@@ -401,22 +401,24 @@ async function carryDuplicatorKey(
 
 /**
  * What Duplicator's installer clears on a moved site: every transient and every login, then the
- * plugin's own tables and options `plan` names.
+ * plugin's own tables, records and options `plan` names.
  */
 const CLEAR_OLD_RECORDS_PHP = String.raw`global $wpdb;
 $run = function ($sql) use ($wpdb) { if ($wpdb->query($sql) === false) { fwrite(STDERR, $wpdb->last_error); exit(1); } };
 $run($wpdb->prepare("DELETE FROM {$wpdb->options} WHERE option_name LIKE %s OR option_name LIKE %s", $wpdb->esc_like('_transient_') . '%', $wpdb->esc_like('_site_transient_') . '%'));
 $run($wpdb->prepare("DELETE FROM {$wpdb->usermeta} WHERE meta_key = %s", 'session_tokens'));
-foreach ($plan['tables'] as $table) {
+$clear = function ($table, $where = '') use ($wpdb, $run) {
   // WordPress allows letters, digits and _ in a prefix: a name that needs no quoting.
   $table = $wpdb->prefix . $table;
-  if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($table))) === $table) $run('DELETE FROM ' . $table);
-}
+  if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($table))) === $table) $run('DELETE FROM ' . $table . $where);
+};
+foreach ($plan['tables'] as $table) $clear($table);
+foreach ($plan['entities'] as $type) $clear('duplicator_entities', $wpdb->prepare(' WHERE type = %s', $type));
 foreach ($plan['options'] as $option) delete_option($option);`;
 
 /** The PHP that clears what `plan` names, with the transients and logins every package's site loses. */
 export function clearOldRecordsPhp(plan: DuplicatorAfterInstall | null): string {
-  return `$plan = ${phpLiteral({ tables: plan?.tables ?? [], options: plan?.options ?? [] })};\n${CLEAR_OLD_RECORDS_PHP}`;
+  return `$plan = ${phpLiteral({ tables: plan?.tables ?? [], entities: plan?.entities ?? [], options: plan?.options ?? [] })};\n${CLEAR_OLD_RECORDS_PHP}`;
 }
 
 async function clearOldSiteRecords(

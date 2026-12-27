@@ -171,7 +171,7 @@ describe('a new site from a Duplicator package', () => {
     expect(log).not.toContain(OLD_DUPLICATOR_KEY);
     // The old site's backups, their log, its transients and logins cleared before the address changes.
     const clearAt = callAt(execs, 'eval', '$plan = ');
-    expect(execs[clearAt]!.argv[2]).toContain("'tables' => ['duplicator_backups', 'duplicator_activity_logs']");
+    expect(execs[clearAt]!.argv[2]).toContain("'tables' => ['duplicator_backups', 'duplicator_activity_logs'], 'entities' => ['Telemetry_Entity']");
     expect(execs[clearAt]!.argv[2]).toContain("'options' => ['dupli_opt_plugin_data_stats', 'dupli_opt_unique_id', 'dupli_opt_ui_view_state', 'dupli_opt_settings']");
     expect(keyAt).toBeLessThan(clearAt);
     expect(clearAt).toBeLessThan(callAt(execs, 'search-replace'));
@@ -254,7 +254,7 @@ describe('a new site from a Duplicator package', () => {
     // 1.x's own names: one table, the options its archive.txt lists in a JSON string, and no key.
     const execs = siteExecs(w, site.containerName);
     expect(execs[callAt(execs, 'eval', '$plan = ')]!.argv[2]).toContain(
-      "['tables' => ['duplicator_packages'], 'options' => ['duplicator_plugin_data_stats', 'duplicator_ui_view_state', 'duplicator_package_active', 'duplicator_settings']]",
+      "['tables' => ['duplicator_packages'], 'entities' => [], 'options' => ['duplicator_plugin_data_stats', 'duplicator_ui_view_state', 'duplicator_package_active', 'duplicator_settings']]",
     );
     expect(execs[callAt(execs, 'eval', '$finish = ')]!.argv[2]).toContain("'option' => 'duplicator_first_login_after_install'");
     expect(execs.some((e) => e.argv[2] === DUPLICATOR_KEY_PHP)).toBe(false);

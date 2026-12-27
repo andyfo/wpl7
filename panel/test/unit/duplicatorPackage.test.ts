@@ -206,6 +206,8 @@ describe("what Duplicator's installer does to its plugin's records, by the versi
   it('names 5.x tables, options and key, and the first-login data its installer writes', async () => {
     const plan = duplicatorAfterInstall(await contentsOf(asZip(packageEntries({ layout: 'new' }))))!;
     expect(plan.tables).toEqual(['duplicator_backups', 'duplicator_activity_logs']);
+    // Only its usage numbers of the table that holds the plugin's settings and storages as well.
+    expect(plan.entities).toEqual(['Telemetry_Entity']);
     expect(plan.options).toEqual(['dupli_opt_plugin_data_stats', 'dupli_opt_unique_id', 'dupli_opt_ui_view_state', 'dupli_opt_settings']);
     expect(plan.keyNames).toEqual(['DUPLICATOR_AUTH_KEY', 'DUP_SECURE_KEY']);
     expect(plan.firstLogin).toMatchObject({ option: 'dupli_opt_first_login_after_install', dataOption: 'dupli_opt_migration_data', timeField: 'installTime' });
@@ -229,7 +231,7 @@ describe("what Duplicator's installer does to its plugin's records, by the versi
 
   it("names 1.x's, its options listed in a JSON string, with no key and no package id", async () => {
     const plan = duplicatorAfterInstall(await contentsOf(asDaf(packageEntries({ layout: 'legacy' }), '1.0.0')))!;
-    expect(plan.tables).toEqual(['duplicator_packages']);
+    expect([plan.tables, plan.entities]).toEqual([['duplicator_packages'], []]);
     expect(plan.options).toEqual(['duplicator_plugin_data_stats', 'duplicator_ui_view_state', 'duplicator_package_active', 'duplicator_settings']);
     expect(plan.keyNames).toEqual([]);
     expect(plan.firstLogin).toMatchObject({ option: 'duplicator_first_login_after_install', dataOption: 'duplicator_migration_data', timeField: 'time' });

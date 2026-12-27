@@ -68,8 +68,8 @@ The `site.create` job brings the site in the way an [import](/docs/sites/import/
   run in the SQL mode WordPress gives its own queries. Duplicator does not record the one they
   were made with.
 - What Duplicator's own installer clears is cleared too: transients, everyone's logins, and the
-  Duplicator plugin's list of the old site's backups with its activity log. The plugin's key comes
-  over from the old `wp-config.php`, so its settings stay readable.
+  Duplicator plugin's list of the old site's backups, with its activity log and usage numbers. The
+  plugin's key comes over from the old `wp-config.php`, so its settings stay readable.
 - A first backup is taken and a malware scan is queued.
 
 The upload is deleted once the site is made. A failed create keeps it for a day, so **Back to the
