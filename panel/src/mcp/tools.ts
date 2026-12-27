@@ -257,8 +257,13 @@ export function registerTools(server: McpServer, c: ToolContext): void {
       description:
         "Read from the WPL7 hosting panel's REST API: sites, servers, jobs, backups, the WordPress inventory, mail, " +
         'visitor traffic and settings. Takes an API path such as /api/sites or /api/sites/my-shop/wp/status (find paths ' +
-        'with wpl7_api_docs). Changes nothing. Answers {status, endpoint, body}; `select` trims long lists to the fields ' +
-        'you need.',
+        "with wpl7_api_docs). With Manage access, a site's own pages, posts, media, menus and users too, drafts included: " +
+        'path /api/sites/my-shop/wp/rest, query {"route": "wp/v2/pages?status=any&per_page=100&_fields=id,slug,status,title"}. ' +
+        "Changes nothing in the panel or in a site's database. But WordPress renders a page whose content you read, so " +
+        'whatever the page does when opened happens, such as sending an email. To read only its source, which renders ' +
+        'nothing, put context=edit&_fields=id,title.raw,content.raw into the route; WordPress before 5.3 answers that ' +
+        'with the id alone. ' +
+        'Answers {status, endpoint, body}; `select` trims long lists to the fields you need.',
       inputSchema: z.object({ path: apiPath, query: queryField.optional(), select: selectField.optional() }).strict(),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
@@ -339,7 +344,7 @@ export function registerTools(server: McpServer, c: ToolContext): void {
     server.registerTool(
       'wpl7_api_dangerous',
       {
-        title: 'Destructive WPL7 call',
+        title: 'Run, delete or overwrite in WPL7',
         description:
           "Call the endpoints of the WPL7 hosting panel's REST API that it marks destructive - whatever runs a " +
           'command, deletes, overwrites or takes a safety net away: WP-CLI, shell commands and WordPress REST ' +
@@ -349,7 +354,8 @@ export function registerTools(server: McpServer, c: ToolContext): void {
           'throughout its database; applying recipes; stopping sites; restoring backups; cancelling jobs - and, with ' +
           'Full access, deleting sites, backups, servers and offsite destinations, settings, DNS records and mail ' +
           'keys, setting servers up, switching backups off and updating the panel. Much of this cannot be undone: ' +
-          `tell the user exactly what you are about to do before you do it. ${reachNote(access)}`,
+          "tell the user exactly what you are about to do before you do it. To list or read a site's pages, posts, " +
+          `media, menus or users, use wpl7_api_get on /api/sites/{site}/wp/rest instead. ${reachNote(access)}`,
         inputSchema: z
           .object({
             method: z.enum(['POST', 'PUT', 'PATCH', 'DELETE']),

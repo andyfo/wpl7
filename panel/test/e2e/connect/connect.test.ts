@@ -243,7 +243,36 @@ add_action('init', function () {
         );
         return $commands;
     });
+    // A post type its plugin answers for itself, and a page that writes as it is rendered, and once more when the request ends.
+    register_post_type('e2e_own', array('public' => true, 'show_in_rest' => true, 'rest_controller_class' => 'E2E_Own_Controller', 'label' => 'Own'));
+    add_shortcode('e2e-writes', function () {
+        add_action('shutdown', function () {
+            update_option('e2e_wrote_later', microtime());
+        });
+        return 'wrote: ' . json_encode(update_option('e2e_wrote', microtime()));
+    });
 });
+// Whatever WordPress calls of its route leaves a mark: the checks of what is asked and of who asks, and the answer.
+class E2E_Own_Controller extends WP_REST_Posts_Controller
+{
+    public static function ran($answer)
+    {
+        touch(WP_CONTENT_DIR . '/e2e-own-ran');
+        return $answer;
+    }
+    public function get_collection_params()
+    {
+        return array('e2e' => array('validate_callback' => array(__CLASS__, 'ran'), 'sanitize_callback' => array(__CLASS__, 'ran'))) + parent::get_collection_params();
+    }
+    public function get_items_permissions_check($request)
+    {
+        return self::ran(parent::get_items_permissions_check($request));
+    }
+    public function get_items($request)
+    {
+        return self::ran(parent::get_items($request));
+    }
+}
 `;
 
 const pluginFile = (slug: string, version: string, body = '') =>
@@ -652,7 +681,9 @@ describe.skipIf(!ENABLED).each(cases)('a site on $wp with $db, through WPL7 Conn
       expect(list.json().help).toContain('e2e-notes');
       const rest = await api('POST', '/api/sites/shop/wp/rest', { method: 'GET', route: 'wp/v2/e2e_note' });
       expect(rest.json(), rest.body).toMatchObject({ status: 200, body: '[]' });
-      expect(viaQuery).toEqual(expect.arrayContaining(['run', 'help', 'rest']));
+      const read = await api('GET', '/api/sites/shop/wp/rest?route=wp/v2/e2e_note');
+      expect(read.json(), read.body).toMatchObject({ status: 200, total: 0, body: [] });
+      expect(viaQuery).toEqual(expect.arrayContaining(['run', 'help', 'rest', 'read']));
     } finally {
       w.core.connections.transport = transport;
       // The tests after this one go the usual way in again.
@@ -665,6 +696,24 @@ describe.skipIf(!ENABLED).each(cases)('a site on $wp with $db, through WPL7 Conn
     expect(res.statusCode, res.body).toBe(200);
     expect(res.json().status).toBe(200);
     expect(JSON.parse(res.json().body)).toMatchObject({ slug: 'admin' });
+  }, 20 * 60_000);
+
+  it('reads its content as the administrator it acts as, and its database stays as it was', async () => {
+    const read = (route: string) => api('GET', `/api/sites/shop/wp/rest?${new URLSearchParams({ route })}`);
+    await wp(['post', 'create', '--post_type=page', '--post_status=draft', '--post_title=Quince', '--post_content=[e2e-writes]']);
+    const pages = await read('wp/v2/pages?status=draft&search=Quince&_embed');
+    expect(pages.json(), pages.body).toMatchObject({ status: 200, total: 1, body: [{ status: 'draft', content: { rendered: expect.stringContaining('wrote: false') } }] });
+    for (const option of ['e2e_wrote', 'e2e_wrote_later']) expect((await wp(['option', 'get', option], { allowFail: true })).status, option).not.toBe(0);
+    expect((await read('wp/v2/users/me?context=edit')).json()).toMatchObject({ status: 200, body: { username: 'admin' } });
+
+    const ran = async () => (await docker(['exec', names.wp, 'test', '-e', '/var/www/html/wp-content/e2e-own-ran'], { allowFail: true })).status === 0;
+    const own = await read('wp/v2/e2e_own?e2e=1');
+    expect(own.statusCode, own.body).toBe(400);
+    expect(own.json().error.message).toMatch(/^A plugin answers this route/);
+    expect(await ran()).toBe(false);
+    // Asked for by name, it does run: with the request that asks first.
+    expect((await api('POST', '/api/sites/shop/wp/rest', { method: 'GET', route: 'wp/v2/e2e_own?e2e=1' })).json()).toMatchObject({ status: 200, body: '[]' });
+    expect(await ran()).toBe(true);
   }, 20 * 60_000);
 
   it('logs in to wp-admin once through a login link', async () => {

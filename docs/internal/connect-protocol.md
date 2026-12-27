@@ -27,6 +27,8 @@ The differences from the import protocol, in short:
   theme changes, the REST API, registered commands, login links and disconnecting.
 - From plugin version 1.1.0, actions for the site's files and its database: the panel's Files tab
   and database browser (section 6, Files and Database).
+- From plugin version 1.2.0, an action that reads the site's content with its database read-only
+  (section 6, read).
 - A must-use loader lets the panel reach a site that a plugin or theme update broke.
 
 ## 1. The download
@@ -64,8 +66,8 @@ answering byte for byte the same:
 - **Query**: `{home}/?wpl7-connect={action}`, handled on WordPress's `init` at priority 0, before
   page caches, for hosts that block `/wp-json/`. Only a POST that carries the query variable is the
   plugin's; a GET with it is the site's ordinary page. It defines `DONOTCACHEPAGE`. `commands`,
-  `help`, `run` and `rest` run other plugins' code, which may need what plugins set up on `init`
-  (post types, and some of them their commands): those four are answered on `wp_loaded` at its
+  `help`, `run`, `rest` and `read` run other plugins' code, which may need what plugins set up on
+  `init` (post types, and some of them their commands): those five are answered on `wp_loaded` at its
   earliest priority instead, as the REST transport answers after WordPress has loaded. What
   plugins print in between is buffered from `init` on and dropped with the answer (from plugin
   version 1.0.2).
@@ -418,6 +420,37 @@ with `_embed` when the query asks for it), JSON-encoded, cut at 1 MiB (`truncate
 `headers` holds `content-type`, `x-wp-total`, `x-wp-totalpages`, `link` and `allow` when the
 response has them.
 
+### read
+
+From plugin version 1.2.0. A GET for the panel's read tool, which an AI app may use without asking:
+
+`{ "route": "/wp/v2/pages", "query"?: "status=any&per_page=100", "user": "<login, email or id>" }`
+
+It runs and answers as `rest` does, with three differences:
+
+- **The database takes no changes.** Before the user is signed in, the session is made read-only
+  (`SET SESSION TRANSACTION READ ONLY`) and a change that would do nothing is tried: unless it is
+  refused, the answer is **422** with `detail: "database"`. WordPress renders a page as it reads it,
+  and that may write: an empty Navigation block publishes a menu. The session takes changes again for
+  the request's log row only, and is read-only from the start of WordPress's `shutdown` action on, to
+  which code may have put a change off. A lost connection is not opened again. WordPress's cron is
+  left to another request, as it could not take its lock.
+- **Only WordPress's own controllers answer**: a method of a class in `wp-includes/rest-api/`. A post
+  type can bring its plugin's controller into `wp/v2`. For the route itself, that is **422** with
+  `detail: "plugin_route"`; for what `_embed` adds, an error in its place. None of the refused
+  route's callbacks runs: its handler is swapped in the `rest_endpoints` filter, before WordPress
+  checks what was asked. What a page asks the REST API for as it is rendered is part of the page,
+  and runs.
+- **`user` is required**, and must be able to `manage_options`, as with `login`: else **422** with
+  `detail: "user"`. `rest` takes any user.
+
+WordPress notes an option it deletes as gone in its object cache, also where the database kept it.
+After a read in which one was deleted, the cached `alloptions` and `notoptions` are dropped, or a site
+with a cache that lasts would go without the option.
+
+The panel reads the sites it hosts the same way, through WP-CLI (`panel/src/services/wpRest.ts`): a
+fix to one is made in the other in the same change.
+
 ### commands, help, run
 
 The registered commands (section 8).
@@ -755,7 +788,7 @@ As the import protocol's, plus:
 | 409 | `file` (+ `reason`, `path`) | Files |
 | 409 | `database` (+ `message`) | Database |
 | 413 | `too_large` | `run`'s args or stdin; `fs_read`'s `length` (+ `max_bytes`) |
-| 422 | `unsupported` | `detail`: `filesystem`, `file_mods`, `source`, `user`, or the parameter |
+| 422 | `unsupported` | `detail`: `filesystem`, `file_mods`, `source`, `user`, `database` and `plugin_route` (`read`), or the parameter |
 
 ## 7. Paths and excludes
 

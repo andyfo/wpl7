@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { eq } from 'drizzle-orm';
+import { siteConnections } from '../../src/db/schema.js';
 import { makeApp } from '../helpers.js';
 import { externalWorld, runJob } from '../connectWorld.js';
 
@@ -155,6 +157,63 @@ describe('commands and requests on a site hosted elsewhere', () => {
     expect(res.statusCode, res.body).toBe(200);
     expect(res.json()).toMatchObject({ status: 200, contentType: 'application/json; charset=UTF-8', body: '{"id":1,"name":"Admin"}', truncated: false });
     expect(fake.restCalls).toEqual([{ method: 'GET', route: '/wp/v2/users/me', query: 'context=edit', body: undefined, user: 'admin' }]);
+  });
+
+  const pages = [{ id: 2, slug: 'home', status: 'publish' }, { id: 9, slug: 'pricing', status: 'draft' }];
+  const reader = async (opts: Parameters<typeof app>[0] = {}) => {
+    const site = await app({ pluginVersion: '1.2.0', ...opts });
+    site.fake.restAnswers.set('GET /wp/v2/pages', { status: 200, body: pages, headers: { 'x-wp-total': '2', 'x-wp-totalpages': '1' } });
+    const read = async (route: string) => {
+      const res = await site.app.inject({ method: 'GET', url: `/api/sites/shop/wp/rest?${new URLSearchParams({ route })}`, headers: site.headers });
+      return { status: res.statusCode, body: res.json(), error: res.json().error?.message as string | undefined };
+    };
+    return { ...site, read };
+  };
+
+  it("reads the site's content with the action that keeps its database read-only, as the administrator it acts as", async () => {
+    const { fake, read } = await reader();
+    expect(await read('wp/v2/pages/?status=any&_method=DELETE')).toMatchObject({ status: 200, body: { status: 200, total: 2, totalPages: 1, body: pages } });
+    expect(fake.requests.at(-1)).toBe('read');
+    expect(fake.restCalls).toEqual([{ method: 'GET', route: '/wp/v2/pages', query: 'status=any&_method=DELETE', body: undefined, user: 'admin' }]);
+    // WordPress's own refusal is the answer, as on a hosted site.
+    expect((await read('wp/v2/pages/99')).body).toMatchObject({ status: 404, total: null, body: { code: 'rest_no_route' } });
+    expect((await read('wc/v3/orders')).status).toBe(400);
+    expect(fake.restCalls).toHaveLength(2);
+  });
+
+  it('says why nothing was read: an older WPL7 Connect, a plugin that answers, a database that stays writable', async () => {
+    const { fake, read } = await reader({ pluginVersion: '1.1.0' });
+    expect(await read('wp/v2/pages')).toMatchObject({ status: 409, error: 'WPL7 Connect on the site is too old for this: update it to 1.2.0 or later' });
+
+    fake.plugins.get('wpl7-connect')!.version = '1.2.0';
+    fake.readRefusals.set('/wp/v2/notes', 'plugin_route').set('/wp/v2/tags', 'database');
+    expect(await read('wp/v2/notes')).toMatchObject({ status: 400, error: expect.stringMatching(/^A plugin answers this route, .* POST \/api\/sites\/\{slug\}\/wp\/rest instead\.$/) });
+    expect(await read('wp/v2/tags')).toMatchObject({ status: 409, error: "The site's database cannot be made read-only, so nothing was read" });
+    // Neither was tried again as a request that could change something.
+    expect(fake.restCalls).toEqual([]);
+    expect(fake.requests).not.toContain('rest');
+    expect((await read('wp/v2/pages')).status).toBe(200);
+  });
+
+  it('acts as the administrator chosen, also when their login is a number: reads, updates and logins', async () => {
+    const admins = [{ id: 1, login: 'admin', name: 'Admin' }, { id: 2, login: '1', name: 'One' }];
+    const { app: a, headers, fake, w, site, read } = await reader({ fake: { admins } });
+    expect((await a.inject({ method: 'PATCH', url: '/api/sites/shop/connection', headers, payload: { actAs: 2 } })).statusCode).toBe(200);
+
+    expect((await read('wp/v2/pages')).status).toBe(200);
+    expect(fake.restCalls.at(-1)).toMatchObject({ user: '1' });
+    expect((await a.inject({ method: 'POST', url: '/api/sites/shop/wp/admin-login', headers })).json()).toMatchObject({ user: '1' });
+    const job = w.worker.enqueue('wp.bulkTask', { siteId: site.id, ops: [{ kind: 'plugin', slug: 'hello', action: 'activate' }], backupFirst: false, healthCheck: false }, { id: site.id, slug: site.slug, serverId: site.serverId });
+    expect((await runJob(w, job.id)).job.status).toBe('succeeded');
+    expect(fake.actedAs).toEqual(['activate:plugin:hello=1']);
+
+    // One the site no longer has, and none chosen.
+    fake.extra.admins = [admins[0]!];
+    const nobody = { status: 409, error: '"shop" has no administrator to act as. Choose one on its Settings tab.' };
+    expect(await read('wp/v2/pages')).toMatchObject(nobody);
+    w.db.update(siteConnections).set({ actAsUserId: null, actAsLogin: null }).where(eq(siteConnections.siteId, site.id)).run();
+    expect(await read('wp/v2/pages')).toMatchObject(nobody);
+    expect(fake.restCalls).toHaveLength(1);
   });
 
   it('mints a login link as the administrator the site acts as', async () => {

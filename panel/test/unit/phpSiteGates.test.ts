@@ -47,6 +47,7 @@ describe('a PHP site and the WordPress endpoints', () => {
       ['POST', '/api/sites/plain/wp/cli', { args: ['plugin', 'list'] }],
       ['GET', '/api/sites/plain/wp/cli/help'],
       ['POST', '/api/sites/plain/wp/rest', { method: 'GET', route: '/wp/v2/posts' }],
+      ['GET', '/api/sites/plain/wp/rest?route=wp/v2/posts'],
       ['GET', '/api/sites/plain/godmode/agents'],
       ['GET', '/api/sites/plain/wp/recipes'],
       ['POST', '/api/sites/plain/wp/recipes/apply', { hook: 'afterInstall' }],

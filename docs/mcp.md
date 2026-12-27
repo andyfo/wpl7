@@ -123,14 +123,16 @@ between sites, or keeps them safe.
 The rule of thumb is *GET reads, and a change needs what its group of endpoints says*: Manage for
 sites, WordPress, files, FTP, the fleet, backups, jobs and schedules; Full for offsite
 destinations, servers, mail, the catalog, recipes, settings, keys, MCP, accounts and updates.
-Twenty-three endpoints are deliberate exceptions, each with its reason in `panel/shared/apiDocs.ts`:
+Some endpoints are deliberate exceptions, each with its reason in `panel/shared/apiDocs.ts` and pinned in
+`panel/test/unit/apiAccess.test.ts`:
 
 - **Inside a site, and still Full**: deleting the site, moving it to another server, deleting a
   backup, switching its backups or offsite copies off, lifting its mail suspension. That is the
   site itself and the nets under it, not what is in it.
 - **Reads above Read only**: a file's contents, a content search, file and backup downloads, WP
-  Godmode's chats and agents — a command's output, which can quote anything the site holds (Manage);
-  a server's terminal (Full).
+  Godmode's chats and agents — a command's output, which can quote anything the site holds — and the
+  site's content as its administrator sees it, drafts and users' addresses included (Manage); a
+  server's terminal (Full).
 - **The panel's, but only a nudge**, so Manage: re-testing a server or an offsite destination,
   reading the relay logs now, retrying the mail queue, re-checking a domain's DNS, re-copying the
   DKIM keys, fetching the catalog or checking for an update now — what the panel does on its own
@@ -191,7 +193,7 @@ and Full all eight. What tells Manage from Full is the gate, call by call.
 | Tool | From | What it does |
 |---|---|---|
 | `wpl7_api_docs` | Read only | The API reference: the conventions, a search, a group, or one endpoint with the JSON Schema of its input — taken from the live route, so it is what the route really takes. Each endpoint names the tool that reaches it |
-| `wpl7_api_get` | Read only | Any GET the level reaches. `select` keeps only the fields asked for |
+| `wpl7_api_get` | Read only | Any GET the level reaches, [a site's own pages and posts](#reading-a-sites-content) from Manage up. `select` keeps only the fields asked for |
 | `wpl7_wait_for_job` | Read only | Waits up to 50 s for a job: its status, result, new log lines and the cursor for the next wait |
 | `wpl7_api_change` | Manage | Any change the level reaches that deletes and overwrites nothing and runs no command |
 | `wpl7_api_dangerous` | Manage | Anything the API marks destructive — running a command (a schedule's and a recipe's included), deleting, restoring, stopping, saving over, going live or changing domains (which rewrites the site's address in its database), a bulk run, taking a safety net away — that the level reaches; marked destructive for the app |
@@ -209,6 +211,40 @@ accounts, API keys and the activity log (a connection must not mint panel creden
 it, or erase its own trail), the Cloudflare token in Settings → DNS (setting, checking and removing
 it - a credential, which a check sends to Cloudflare), binary downloads, the terminal, uploads other
 than a site's files, the feedback form (it leaves the box), and the MCP page's own endpoints.
+
+## Reading a site's content
+
+`GET /api/sites/{site}/wp/rest?route=…` lists and reads a site's pages, posts, media, menus, users and
+settings through WordPress's own REST API, so an app does it with `wpl7_api_get`. WP-CLI and
+`POST …/wp/rest` go through `wpl7_api_dangerous` even to list something. They run whatever they are
+given, and the arguments do not say what that does: `wp post list --exec=<php>` runs the PHP.
+
+WordPress answers as the site's administrator, with no application password: drafts, private pages
+and users' email addresses are in it, so it needs Manage.
+
+A GET can change a site: WordPress renders a page as it reads it, and an empty Navigation block
+publishes a menu when there is none. A read is kept from that by how it runs
+(`panel/src/services/wpRest.ts`, and WPL7 Connect's `read` on a site hosted elsewhere):
+
+- **The database is read-only** from before anyone is signed in until the request ends, WPL7
+  Connect's log of the request aside. That is tried first, and where the database still takes
+  changes nothing is read. What plugins do as WordPress loads comes before it, as on every request.
+- **Only WordPress's own code answers.** A plugin can put a route of its own into `wp/v2`, and a GET
+  there does what its author liked. It is refused before any of its callbacks runs, naming
+  `POST …/wp/rest`, which asks first.
+- **Only `wp/v2` is taken**, without `block-renderer` (`isWpReadRoute`, `panel/shared/schemas.ts`):
+  that one draws any block, and a block can fetch whatever address it is given.
+- **It is no HTTP request**, but `rest_do_request()` inside WordPress. Over HTTP, WordPress takes
+  `?_method=DELETE` on a GET.
+
+What a page does outside the database as it is rendered still happens, as when a visitor opens it:
+it may fetch a feed, write a file or send an email. So does what a plugin changes over a second
+database connection of its own. `context=edit&_fields=id,title.raw,content.raw` reads a page as it
+was written, and renders nothing; WordPress before 5.3 answers it with the id alone. The tool's
+description tells the app this, too.
+
+An answer over 1 MB is refused, saying how to ask for less. What this relies on in WordPress is in
+docs/internal/watchlist.md.
 
 ## Uploading files
 

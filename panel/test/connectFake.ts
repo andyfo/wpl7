@@ -5,6 +5,7 @@ const sha256 = (b: Buffer) => crypto.createHash('sha256').update(b).digest('hex'
 import type { PullRequest, PullResponse } from '../src/services/pluginClient.js';
 import { connectCanonical } from '../src/services/connectClient.js';
 import type { ExternalProbe } from '../src/lib/httpProbe.js';
+import { compareVersions } from '../src/lib/wpVersions.js';
 import { FakeSourceSite, type FakeFile, type FakeTable } from './importFake.js';
 
 /**
@@ -64,6 +65,8 @@ export class FakeConnectedSite extends FakeSourceSite {
   restCalls: { method: string; route: string; query: string; body: unknown; user: string | null }[] = [];
   /** Answers of the REST bridge, by `METHOD route`. */
   restAnswers = new Map<string, { status: number; body: unknown; headers?: Record<string, string> }>();
+  /** Why `read` refuses a route (`detail`): `plugin_route`, or `database` where that cannot be made read-only. */
+  readRefusals = new Map<string, string>();
   /** Login links minted, with the user. */
   logins: { user: string; url: string }[] = [];
   /** Updates the site ran, as `kind:slug`, and rollbacks and clean-ups the panel asked for. */
@@ -305,8 +308,15 @@ export class FakeConnectedSite extends FakeSourceSite {
         return this.json(200, { ok: true });
       case 'component':
         return this.component(p);
+      case 'read':
+        // An action an older plugin does not know.
+        if (compareVersions(this.plugins.get('wpl7-connect')!.version, '1.2.0') < 0) return this.error(404, 'not_found', { detail: 'action' });
+        if (this.readRefusals.has(String(p.route))) return this.error(422, 'unsupported', { detail: this.readRefusals.get(String(p.route)) });
+      // falls through
       case 'rest': {
-        const call = { method: String(p.method), route: String(p.route), query: String(p.query ?? ''), body: p.body, user: typeof p.user === 'string' ? p.user : null };
+        const user = this.who(p.user);
+        if (user === undefined) return this.error(422, 'unsupported', { detail: 'user' });
+        const call = { method: action === 'read' ? 'GET' : String(p.method), route: String(p.route), query: String(p.query ?? ''), body: p.body, user };
         this.restCalls.push(call);
         const answer = this.restAnswers.get(`${call.method} ${call.route}`) ?? { status: 404, body: { code: 'rest_no_route', message: 'No route was found matching the URL and request method.' } };
         return this.json(200, { status: answer.status, headers: { 'content-type': 'application/json; charset=UTF-8', ...(answer.headers ?? {}) }, body: JSON.stringify(answer.body), truncated: false });
@@ -330,7 +340,8 @@ export class FakeConnectedSite extends FakeSourceSite {
         return this.json(200, { stdout: res.stdout, stderr: res.stderr, exit_code: res.exitCode });
       }
       case 'login': {
-        const user = typeof p.user === 'string' ? p.user : 'admin';
+        const user = this.who(p.user ?? '1');
+        if (!user) return this.error(422, 'unsupported', { detail: 'user' });
         const url = `${this.currentHome}/?wpl7-connect-login=${crypto.randomBytes(12).toString('hex')}.${crypto.randomBytes(32).toString('base64url')}`;
         this.logins.push({ user, url });
         return this.json(200, { url, user, expires_in: 120 });
@@ -342,6 +353,13 @@ export class FakeConnectedSite extends FakeSourceSite {
         if (action.startsWith('fs_') || action.startsWith('db_')) return this.lost(action, this.filesAndDb(action, p));
         return super.answer(action, p, now, via);
     }
+  }
+
+  /** The login of the administrator `user` names, as the plugin finds one: digits are an id, not a login. Null for no one. */
+  private who(user: unknown): string | null | undefined {
+    if (user === undefined || user === null) return null;
+    const admins = this.report().admins as { id: number; login: string }[];
+    return admins.find((a) => (/^\d+$/.test(String(user)) ? a.id === Number(user) : a.login === user))?.login;
   }
 
   /** The answer, or - when a test says so - the work done and its answer lost on the way. */
@@ -694,7 +712,7 @@ export class FakeConnectedSite extends FakeSourceSite {
   }
 
   private update(p: Record<string, unknown>): PullResponse {
-    this.actedAs.push(`update:${String(p.kind)}:${String(p.slug ?? p.version ?? '')}=${typeof p.user === 'string' ? p.user : '-'}`);
+    this.actedAs.push(`update:${String(p.kind)}:${String(p.slug ?? p.version ?? '')}=${this.who(p.user) ?? '-'}`);
     const op = String(p.op ?? '');
     if (!/^[a-z0-9]{16,64}$/.test(op)) return this.error(422, 'unsupported', { detail: 'op' });
     if ((this.extra.fs_method ?? 'direct') !== 'direct') return this.error(422, 'unsupported', { detail: 'filesystem' });
@@ -740,7 +758,7 @@ export class FakeConnectedSite extends FakeSourceSite {
     const kind = String(p.kind);
     const slug = String(p.slug);
     const action = String(p.action);
-    this.actedAs.push(`${action}:${kind}:${slug}=${typeof p.user === 'string' ? p.user : '-'}`);
+    this.actedAs.push(`${action}:${kind}:${slug}=${this.who(p.user) ?? '-'}`);
     const scripted = this.componentAnswers.get(`${action}:${kind}:${slug}`);
     if (scripted) return this.json(200, scripted);
     if (kind === 'plugin' && slug === 'wpl7-connect' && (action === 'deactivate' || action === 'delete')) {

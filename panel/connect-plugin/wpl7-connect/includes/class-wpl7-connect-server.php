@@ -16,7 +16,7 @@ final class WPL7_Connect_Server
 {
     const REST_NAMESPACE = 'wpl7-connect/v1';
     const ACTIONS = ['ping', 'info', 'snapshot', 'files', 'range', 'bundle', 'tables', 'sql', 'inventory', 'update', 'op',
-        'rollback', 'cleanup', 'component', 'rest', 'commands', 'help', 'run', 'login', 'disconnect',
+        'rollback', 'cleanup', 'component', 'rest', 'read', 'commands', 'help', 'run', 'login', 'disconnect',
         'fs_list', 'fs_stat', 'fs_read', 'fs_bundle', 'fs_walk', 'fs_search', 'fs_upload', 'fs_abort', 'fs_mkdir', 'fs_move',
         'fs_copy', 'fs_delete', 'fs_chmod', 'fs_extract', 'fs_compress', 'db_info', 'db_query', 'db_kill'];
     /**
@@ -25,7 +25,7 @@ final class WPL7_Connect_Server
      * wp_loaded, as the REST transport does, and not on init at priority 0 with the rest: plugins
      * register their post types there, and some of them their commands.
      */
-    const AFTER_LOAD = ['commands', 'help', 'run', 'rest'];
+    const AFTER_LOAD = ['commands', 'help', 'run', 'rest', 'read'];
     /**
      * Actions that write no row to the activity log: the panel's reading and polling. `snapshot`
      * writes one at `start`; `fs_upload` once the file is in place; `fs_delete` and `fs_extract`
@@ -216,6 +216,8 @@ final class WPL7_Connect_Server
                 return self::json(200, WPL7_Connect_Updates::component($params));
             case 'rest':
                 return self::json(200, WPL7_Connect_Rest::action($params));
+            case 'read':
+                return self::json(200, WPL7_Connect_Rest::read($params));
             case 'commands':
                 return self::json(200, WPL7_Connect_Commands::list_action());
             case 'help':
@@ -534,6 +536,7 @@ final class WPL7_Connect_Server
             case 'run':
                 return isset($data['exit_code']) && $data['exit_code'] === 0;
             case 'rest':
+            case 'read':
                 return isset($data['status']) && $data['status'] < 400;
             case 'db_query':
                 foreach (isset($data['results']) && is_array($data['results']) ? $data['results'] : [] as $result) {
@@ -596,9 +599,10 @@ final class WPL7_Connect_Server
                 $text = isset($verbs[$verb]) ? ($ok ? $verbs[$verb] . ' ' . $what : 'Could not ' . $verb . ' ' . $what) : 'Change ' . $what;
                 break;
             case 'rest':
+            case 'read':
                 $route = isset($params['route']) && is_string($params['route']) ? $params['route'] : '';
                 $cut = strcspn($route, '?#');
-                $text = 'REST ' . $name('method') . ' ' . self::word(substr($route, 0, $cut));
+                $text = 'REST ' . ($action === 'read' ? 'GET' : $name('method')) . ' ' . self::word(substr($route, 0, $cut));
                 break;
             case 'commands':
                 $text = 'Listed commands';
